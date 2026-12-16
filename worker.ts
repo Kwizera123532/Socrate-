@@ -873,7 +873,7 @@ export default {
         })
         .filter((m: { text: string }) => m.text.length > 0);
       if (messages.length === 0) {
-        return json({ error: 'Please write a message to Chat with DOBE.' }, 400);
+        return json({ error: 'Please write a message to Chat with Team.' }, 400);
       }
       try {
         const result = await askDobeAssistant(env.GEMINI_API_KEY, messages);
@@ -884,7 +884,7 @@ export default {
             error:
               err instanceof Error
                 ? err.message
-                : 'DOBE AI Concierge could not respond right now. Please try again shortly.',
+                : 'VYBZ Team Concierge could not respond right now. Please try again shortly.',
           },
           502,
         );

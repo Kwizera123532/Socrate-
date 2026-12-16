@@ -379,7 +379,7 @@ export function Layout({
               <p>
                 Assistant:{' '}
                 <span className="text-[#25F4EE] font-semibold">
-                  Chat with DOBE (Online 24 Hours)
+                  Chat with Team (Online 24 Hours)
                 </span>
               </p>
               <p>Email: {CONTACT_PLACEHOLDERS.email}</p>
@@ -398,7 +398,7 @@ export function Layout({
                 onClick={() => navigate('/admin')}
                 className="font-mono text-[11px] tracking-widest text-white/35 hover:text-[#25F4EE] transition-colors"
               >
-                DEBENJO
+                VYBZ
               </button>
             </div>
           </div>

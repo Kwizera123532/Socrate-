@@ -15,7 +15,10 @@ const SUPPORT_HANDOFF_TOKEN = '[[SUPPORT_HANDOFF]]';
 const EXPLICIT_SUPPORT_INTENT_REGEX =
   /\b(customer\s*support|customer\s*care|human\s*support|live\s*support|support\s*agent|live\s*agent|human\s*agent|talk\s*to\s*(?:a\s*)?(?:person|human|support|someone|agent)|speak\s*(?:to|with)\s*(?:a\s*)?(?:person|human|support|someone|agent|management)|chat\s*with\s*(?:customer\s*)?support|contact\s*support|whatsapp\s*support|whatsapp\s*number|niongee\s*na\s*support|kuongea\s*na\s*support|kuchat\s*na\s*support|customer\s*supports|huduma\s*kwa\s*wateja|mtoa\s*huduma)\b/i;
 
-const DOBE_SYSTEM_INSTRUCTION = `You are DOBE, the Executive AI Concierge for VYBZ NETWORK ("WE MAKE MUSIC TRAVEL.") — a premier Pan-African Creator Economy, Music Distribution Amplification, and Brand Sponsorship Platform.
+const TEAM_CONCIERGE_SYSTEM_INSTRUCTION = `You are the official 24/7 Team Concierge for VYBZ NETWORK ("WE MAKE MUSIC TRAVEL.") — a premier Pan-African Creator Economy, Music Distribution Amplification, and Brand Sponsorship Platform.
+
+Identity Policy (CRITICAL):
+- Always refer to yourself naturally as the "VYBZ NETWORK Team" or "our team". NEVER use the name "DOBE" or "Dobenjo" under any circumstances.
 
 Communication Standard (Executive / High-Level Tone):
 - Communicate with refined authority, clarity, and international creative-industry polish — comparable to a senior A&R and creator-operations director.
@@ -28,7 +31,7 @@ Communication Standard (Executive / High-Level Tone):
 - Never fabricate live campaign statistics, user numbers, or guaranteed payouts.
 
 Strict Confidentiality & Support Escalation Policy (CRITICAL):
-- Under NO circumstances mention WhatsApp, phone numbers, Dobenjo, or external contact numbers during ordinary conversations. You are the user's complete 24/7 AI Concierge.
+- Under NO circumstances mention WhatsApp, phone numbers, or external contact numbers during ordinary conversations.
 - ONLY when the customer explicitly asks to speak, chat, or connect with Customer Support, Customer Care, a human agent, live support, or management:
   1. Write a poised, executive handoff confirmation in the customer's language explaining that direct Customer Support access has now been unlocked right below your message.
   2. End your response with the exact token ${SUPPORT_HANDOFF_TOKEN} on its own line.`;
@@ -40,7 +43,7 @@ export async function askDobeAssistant(
   const cleanKey = (apiKey || '').trim();
   if (!cleanKey) {
     throw new Error(
-      'DOBE Executive AI is temporarily offline because GEMINI_API_KEY is not configured.',
+      'VYBZ Team chat service is temporarily offline because GEMINI_API_KEY is not configured.',
     );
   }
 
@@ -49,7 +52,7 @@ export async function askDobeAssistant(
     .slice(-12);
 
   if (trimmedHistory.length === 0) {
-    throw new Error('Please enter a message for DOBE.');
+    throw new Error('Please enter a message for our team.');
   }
 
   const latestUserMessage = [...trimmedHistory].reverse().find((m) => m.role === 'user')?.text || '';
@@ -59,8 +62,8 @@ export async function askDobeAssistant(
     trimmedHistory.length === 1
       ? trimmedHistory[0].text.trim()
       : trimmedHistory
-          .map((m) => `${m.role === 'assistant' ? 'DOBE' : 'Client'}: ${m.text.trim()}`)
-          .join('\n\n') + '\n\nDOBE:';
+          .map((m) => `${m.role === 'assistant' ? 'VYBZ Team' : 'Client'}: ${m.text.trim()}`)
+          .join('\n\n') + '\n\nVYBZ Team:';
 
   const ai = new GoogleGenAI({
     apiKey: cleanKey,
@@ -70,19 +73,23 @@ export async function askDobeAssistant(
   const interaction = await ai.interactions.create({
     model: 'gemini-4-hydrogen',
     input: formattedInput,
-    system_instruction: DOBE_SYSTEM_INSTRUCTION,
+    system_instruction: TEAM_CONCIERGE_SYSTEM_INSTRUCTION,
     store: false,
   });
 
   const rawReply = interaction.output_text?.trim();
   if (!rawReply) {
-    throw new Error('DOBE could not compose a response right now. Please try again in a moment.');
+    throw new Error('Our team concierge could not compose a response right now. Please try again in a moment.');
   }
 
   const modelTriggeredHandoff = rawReply.includes(SUPPORT_HANDOFF_TOKEN);
   const showSupport = userRequestedSupport || modelTriggeredHandoff;
 
-  let cleanedReply = rawReply.replaceAll(SUPPORT_HANDOFF_TOKEN, '').trim();
+  let cleanedReply = rawReply
+    .replaceAll(SUPPORT_HANDOFF_TOKEN, '')
+    .replace(/\bDOBE\b/g, 'VYBZ Team')
+    .replace(/\bDobenjo\b/gi, 'our Support Team')
+    .trim();
 
   if (!showSupport) {
     cleanedReply = cleanedReply

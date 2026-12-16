@@ -150,7 +150,7 @@ async function createServer() {
         .filter((m: { text: string }) => m.text.length > 0);
 
       if (messages.length === 0) {
-        res.status(400).json({ error: 'Please write a message to Chat with DOBE.' });
+        res.status(400).json({ error: 'Please write a message to Chat with Team.' });
         return;
       }
 
@@ -161,7 +161,7 @@ async function createServer() {
         error:
           err instanceof Error
             ? err.message
-            : 'DOBE AI Concierge could not respond right now. Please try again shortly.',
+            : 'VYBZ Team Concierge could not respond right now. Please try again shortly.',
       });
     }
   });

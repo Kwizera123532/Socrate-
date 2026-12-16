@@ -9,7 +9,7 @@ interface ChatMessage {
 }
 
 const WHATSAPP_URL =
-  'https://wa.me/256761374126?text=Hello%20Dobenjo%2C%20I%20would%20like%20Customer%20Support%20on%20VYBZ%20NETWORK.';
+  'https://wa.me/256761374126?text=Hello%20VYBZ%20NETWORK%20Team%2C%20I%20would%20like%20Customer%20Support.';
 
 const SUPPORT_REQUEST_REGEX =
   /\b(customer\s*support|customer\s*care|human\s*support|live\s*support|support\s*agent|live\s*agent|human\s*agent|talk\s*to\s*(?:a\s*)?(?:person|human|support|someone|agent)|speak\s*(?:to|with)\s*(?:a\s*)?(?:person|human|support|someone|agent|management)|chat\s*with\s*(?:customer\s*)?support|contact\s*support|whatsapp|niongee\s*na\s*support|kuongea\s*na\s*support|kuchat\s*na\s*support|customer\s*supports|huduma\s*kwa\s*wateja|mtoa\s*huduma)\b/i;
@@ -28,9 +28,9 @@ export function DobeChatWidget() {
   const [errorNeedsSupport, setErrorNeedsSupport] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
-      id: 'welcome-dobe',
+      id: 'welcome-team',
       role: 'assistant',
-      text: 'Welcome to VYBZ NETWORK. I am DOBE — your 24/7 Executive AI Concierge.\n\nWhether you are an Artist preparing a release campaign, a Creator scaling verified views ahead of our 26th monthly payout cycle, or a Brand Partner exploring African music culture, ask anything in English or Swahili.',
+      text: 'Welcome to VYBZ NETWORK. You are connected with the VYBZ Team.\n\nWhether you are an Artist preparing a release campaign, a Creator scaling verified views ahead of our 26th monthly payout cycle, or a Brand Partner exploring African music culture, ask anything in English or Swahili.',
       showSupport: false,
     },
   ]);
@@ -72,7 +72,7 @@ export function DobeChatWidget() {
       const data = await res.json();
       if (!res.ok || !data.reply) {
         throw new Error(
-          data.error || 'DOBE AI Concierge is momentarily busy. Please try again in a moment.',
+          data.error || 'VYBZ Team Concierge is momentarily busy. Please try again in a moment.',
         );
       }
       setMessages((prev) => [
@@ -88,7 +88,7 @@ export function DobeChatWidget() {
       setErrorMsg(
         err instanceof Error
           ? err.message
-          : 'Unable to reach DOBE AI Concierge right now. Please try again shortly.',
+          : 'Unable to reach VYBZ Team Concierge right now. Please try again shortly.',
       );
       setErrorNeedsSupport(askedForSupport);
     } finally {
@@ -107,7 +107,7 @@ export function DobeChatWidget() {
         <button
           type="button"
           onClick={() => setIsOpen(true)}
-          aria-label="Open Chat with DOBE"
+          aria-label="Open Chat with Team"
           className="group flex items-center gap-2 rounded-xl border border-white/15 bg-[#07090D]/95 backdrop-blur-md px-3 py-2 shadow-lg hover:border-[#25F4EE]/70 hover:bg-[#0D1017] transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#25F4EE]"
         >
           <span className="relative flex h-6 w-6 items-center justify-center rounded-lg bg-black border border-white/15 p-0.5 shrink-0">
@@ -122,13 +122,13 @@ export function DobeChatWidget() {
             />
           </span>
           <span className="font-display text-xs font-bold tracking-tight text-white group-hover:text-[#25F4EE] transition-colors whitespace-nowrap">
-            Chat with DOBE
+            Chat with Team
           </span>
         </button>
       ) : (
         <div
           role="dialog"
-          aria-label="Chat with DOBE"
+          aria-label="Chat with Team"
           className="w-[calc(100vw-2rem)] sm:w-[410px] max-h-[84vh] flex flex-col rounded-2xl border border-white/15 bg-[#080A0F] shadow-[0_28px_80px_rgba(0,0,0,0.85)] overflow-hidden"
         >
           {/* Executive Header */}
@@ -144,11 +144,8 @@ export function DobeChatWidget() {
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
                   <h2 className="font-display text-sm font-extrabold tracking-tight text-white truncate">
-                    Chat with DOBE
+                    Chat with Team
                   </h2>
-                  <span className="inline-flex items-center rounded-md bg-[#25F4EE]/10 border border-[#25F4EE]/30 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#25F4EE]">
-                    AI
-                  </span>
                 </div>
                 <p className="text-[11px] text-white/60 flex items-center gap-1.5 mt-0.5">
                   <span
@@ -162,7 +159,7 @@ export function DobeChatWidget() {
             <button
               type="button"
               onClick={() => setIsOpen(false)}
-              aria-label="Close Chat with DOBE"
+              aria-label="Close Chat with Team"
               className="w-8 h-8 rounded-lg border border-white/10 text-white/65 hover:text-white hover:bg-white/10 flex items-center justify-center transition-colors shrink-0"
             >
               <X className="w-4 h-4" aria-hidden="true" />
@@ -196,7 +193,7 @@ export function DobeChatWidget() {
                           <span>Direct Customer Support Unlocked</span>
                         </p>
                         <p className="text-[11px] text-white/70 mt-1">
-                          Connect directly with Dobenjo on WhatsApp:{' '}
+                          Connect directly with our Support Team on WhatsApp:{' '}
                           <span className="font-mono font-semibold text-white">
                             +256 761 374126
                           </span>
@@ -241,7 +238,7 @@ export function DobeChatWidget() {
             {loading && (
               <div className="flex justify-start">
                 <div className="rounded-2xl rounded-bl-sm bg-[#121620] border border-white/10 px-4 py-2.5 text-xs font-medium text-[#25F4EE]">
-                  DOBE is composing a response...
+                  VYBZ Team is typing...
                 </div>
               </div>
             )}
@@ -279,13 +276,13 @@ export function DobeChatWidget() {
               type="text"
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              placeholder="Ask DOBE anything (English / Swahili)..."
+              placeholder="Message VYBZ Team (English / Swahili)..."
               className="flex-1 rounded-xl border border-white/15 bg-[#10131C] px-3.5 py-2.5 text-xs text-white placeholder:text-white/40 focus:border-[#25F4EE] focus:outline-none"
             />
             <button
               type="submit"
               disabled={loading || !input.trim()}
-              aria-label="Send message to DOBE"
+              aria-label="Send message to VYBZ Team"
               className="h-10 w-10 rounded-xl bg-[#25F4EE] text-black flex items-center justify-center hover:bg-[#52F7F2] disabled:opacity-40 transition-colors shrink-0"
             >
               <Send className="w-4 h-4" aria-hidden="true" />

@@ -555,10 +555,10 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
           <div className="rounded-2xl border border-white/15 bg-[#0B0C10] p-7 sm:p-8 space-y-5">
             <div className="flex items-center gap-2 text-xs font-bold text-[#25F4EE]">
               <Shield className="w-4 h-4" aria-hidden="true" />
-              <span>DEBENJO Control Access</span>
+              <span>VYBZ Control Access</span>
             </div>
             <h1 className="font-display text-2xl font-extrabold text-white">
-              {needsFirstRunClaim ? 'Set DEBENJO Admin Password' : 'DEBENJO Sign In'}
+              {needsFirstRunClaim ? 'Set VYBZ Admin Password' : 'VYBZ Sign In'}
             </h1>
             <p className="text-xs text-white/65 leading-relaxed">
               {needsFirstRunClaim
@@ -617,7 +617,7 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-8">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-6 border-b border-white/10">
           <div>
-            <p className="text-xs font-bold text-[#FE2C55]">DEBENJO · Full Platform Control</p>
+            <p className="text-xs font-bold text-[#FE2C55]">VYBZ · Full Platform Control</p>
             <h1 className="mt-1 font-display text-2xl sm:text-4xl font-extrabold text-white">
               VYBZ Control Center
             </h1>
