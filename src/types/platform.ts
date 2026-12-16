@@ -230,6 +230,10 @@ export interface SiteContentConfig {
   cards: HomePortalCardConfig[];
   featuredSectionEyebrow: string;
   featuredSectionTitle: string;
+  officialShowcaseEyebrow: string;
+  officialShowcaseTitle: string;
+  officialShowcaseBody: string;
+  officialShowcaseImageUrl: string;
   finalCtaTitle: string;
   finalCtaSubtitle: string;
   finalCtaPrimaryBtn: string;

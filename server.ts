@@ -555,6 +555,10 @@ async function createServer() {
       'heroBadgeRight',
       'featuredSectionEyebrow',
       'featuredSectionTitle',
+      'officialShowcaseEyebrow',
+      'officialShowcaseTitle',
+      'officialShowcaseBody',
+      'officialShowcaseImageUrl',
       'finalCtaTitle',
       'finalCtaSubtitle',
       'finalCtaPrimaryBtn',
@@ -566,7 +570,12 @@ async function createServer() {
     for (const key of stringFields) {
       if (typeof body[key] === 'string') {
         const val = cleanStr(body[key], 500);
-        if ((key === 'heroImageUrl' || key === 'sponsorshipHeroImageUrl') && !isValidImageUrl(val)) {
+        if (
+          (key === 'heroImageUrl' ||
+            key === 'sponsorshipHeroImageUrl' ||
+            key === 'officialShowcaseImageUrl') &&
+          !isValidImageUrl(val)
+        ) {
           res.status(400).json({ error: 'Image URL must be an uploaded /api/uploads/... path, asset path, or http(s) URL.' });
           return;
         }

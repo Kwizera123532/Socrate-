@@ -2043,6 +2043,112 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                 </div>
               </div>
 
+              {/* Official Brand Photo & Showcase (Below Featured Slides) */}
+              <div className="rounded-xl border border-white/10 bg-[#12141A] p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-bold text-white">
+                    Official Brand Photo (Below Featured Slides)
+                  </span>
+                  <label className="inline-flex items-center gap-1.5 rounded-lg bg-white/10 hover:bg-white/15 px-3 py-1.5 font-semibold text-white cursor-pointer">
+                    <Upload className="w-3.5 h-3.5 text-[#25F4EE]" aria-hidden="true" />
+                    <span>
+                      {uploadingKey === 'official-showcase'
+                        ? 'Uploading...'
+                        : 'Upload Official Photo'}
+                    </span>
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp,image/gif"
+                      className="sr-only"
+                      onChange={(e) =>
+                        uploadAdminImage(e.target.files?.[0], 'official-showcase', (url) => {
+                          setSiteConfigDirty(true);
+                          setSiteForm((prev) => ({
+                            ...prev,
+                            officialShowcaseImageUrl: url,
+                          }));
+                        })
+                      }
+                    />
+                  </label>
+                </div>
+                <div className="flex flex-col sm:flex-row items-start sm:items-center gap-3">
+                  {siteForm.officialShowcaseImageUrl && (
+                    <img
+                      src={siteForm.officialShowcaseImageUrl}
+                      alt="Official VYBZ showcase preview"
+                      className="w-20 h-24 rounded-lg object-cover border border-white/15 shrink-0"
+                    />
+                  )}
+                  <input
+                    type="text"
+                    value={siteForm.officialShowcaseImageUrl}
+                    onChange={(e) => {
+                      setSiteConfigDirty(true);
+                      setSiteForm({
+                        ...siteForm,
+                        officialShowcaseImageUrl: e.target.value,
+                      });
+                    }}
+                    placeholder="/assets/aistudio/... or /api/uploads/..."
+                    className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                  />
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
+                  <div>
+                    <label className="block font-semibold text-white/75 mb-1">
+                      Official Showcase Eyebrow
+                    </label>
+                    <input
+                      type="text"
+                      value={siteForm.officialShowcaseEyebrow}
+                      onChange={(e) => {
+                        setSiteConfigDirty(true);
+                        setSiteForm({
+                          ...siteForm,
+                          officialShowcaseEyebrow: e.target.value,
+                        });
+                      }}
+                      className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-white/75 mb-1">
+                      Official Showcase Title
+                    </label>
+                    <input
+                      type="text"
+                      value={siteForm.officialShowcaseTitle}
+                      onChange={(e) => {
+                        setSiteConfigDirty(true);
+                        setSiteForm({
+                          ...siteForm,
+                          officialShowcaseTitle: e.target.value,
+                        });
+                      }}
+                      className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                    />
+                  </div>
+                  <div className="md:col-span-2">
+                    <label className="block font-semibold text-white/75 mb-1">
+                      Official Showcase Description
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={siteForm.officialShowcaseBody}
+                      onChange={(e) => {
+                        setSiteConfigDirty(true);
+                        setSiteForm({
+                          ...siteForm,
+                          officialShowcaseBody: e.target.value,
+                        });
+                      }}
+                      className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                    />
+                  </div>
+                </div>
+              </div>
+
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
                   <label className="block font-semibold text-white/75 mb-1">Hero Eyebrow</label>

@@ -290,6 +290,104 @@ export function HomePage({
         </div>
       </section>
 
+      {/* OFFICIAL VYBZ BRAND SHOWCASE (BELOW FEATURED SLIDES) */}
+      <section className="relative overflow-hidden bg-[#050608] text-white py-16 lg:py-20 border-b border-white/10">
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -top-24 left-1/4 h-80 w-80 rounded-full bg-[#25F4EE]/12 blur-[120px]"
+        />
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -bottom-24 right-1/4 h-80 w-80 rounded-full bg-[#FE2C55]/12 blur-[120px]"
+        />
+
+        <div className="relative z-10 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+          <div className="grid grid-cols-1 lg:grid-cols-12 items-center gap-10 lg:gap-12">
+            {/* Official Headquarters Portrait Frame */}
+            <div className="lg:col-span-6">
+              <div className="max-w-lg mx-auto w-full rounded-2xl p-[1px] bg-gradient-to-br from-[#25F4EE]/75 via-white/15 to-[#FE2C55]/75 shadow-[0_0_45px_-12px_rgba(37,244,238,0.35)]">
+                <div className="rounded-[15px] overflow-hidden bg-[#0A0C10] aspect-[4/5] max-h-[580px] w-full">
+                  <EditorialImage
+                    src={
+                      siteConfig.officialShowcaseImageUrl ||
+                      '/assets/aistudio/WhatsApp_Image_2026-12-16_at_02.09.27_985cd71c.jpeg'
+                    }
+                    alt="VYBZ NETWORK Official Headquarters — We Make Music Travel"
+                    className="w-full h-full object-cover object-center"
+                    fallbackTitle="VYBZ NETWORK"
+                    fallbackSubtitle="WE MAKE MUSIC TRAVEL."
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Official Copy & Highlights */}
+            <div className="lg:col-span-6">
+              <p className="text-xs font-bold tracking-wide text-[#25F4EE]">
+                {siteConfig.officialShowcaseEyebrow || 'Official Brand Identity'}
+              </p>
+              <h2 className="mt-2 font-display text-3xl sm:text-4xl font-extrabold tracking-tight text-white leading-[1.12]">
+                {siteConfig.officialShowcaseTitle ||
+                  'VYBZ NETWORK — Built for African Music & Creators.'}
+              </h2>
+              <p className="mt-4 text-sm sm:text-base text-white/75 leading-relaxed">
+                {siteConfig.officialShowcaseBody ||
+                  'From studio collaboration to global creator campaigns, VYBZ NETWORK connects emerging and established talent with verified opportunities, transparent 15-minute to 24-hour link checks, and scheduled monthly payouts every 26th.'}
+              </p>
+
+              <div className="mt-7 divide-y divide-white/10 border-y border-white/10">
+                <div className="py-3.5 flex items-start gap-3">
+                  <span className="text-xs font-bold text-[#25F4EE] mt-0.5 shrink-0">01</span>
+                  <div>
+                    <h3 className="text-sm font-bold text-white">Direct Admin Verification</h3>
+                    <p className="mt-0.5 text-xs text-white/65">
+                      15m–24h link checks before live view counting starts.
+                    </p>
+                  </div>
+                </div>
+                <div className="py-3.5 flex items-start gap-3">
+                  <span className="text-xs font-bold text-[#FE2C55] mt-0.5 shrink-0">02</span>
+                  <div>
+                    <h3 className="text-sm font-bold text-white">Scheduled Monthly Payouts</h3>
+                    <p className="mt-0.5 text-xs text-white/65">
+                      Every 26th of the month to verified creator accounts.
+                    </p>
+                  </div>
+                </div>
+                <div className="py-3.5 flex items-start gap-3">
+                  <span className="text-xs font-bold text-[#25F4EE] mt-0.5 shrink-0">03</span>
+                  <div>
+                    <h3 className="text-sm font-bold text-white">
+                      Pan-African Brand &amp; Artist Reach
+                    </h3>
+                    <p className="mt-0.5 text-xs text-white/65">
+                      Structured campaigns, collaborations, and sponsorships.
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              <div className="mt-7 flex flex-wrap items-center gap-3.5">
+                <button
+                  type="button"
+                  onClick={() => onNavigate('/about')}
+                  className="rounded-lg bg-[#25F4EE] px-5 py-2.5 text-sm font-extrabold text-black hover:bg-[#52F7F2] transition-colors"
+                >
+                  Explore About Us
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('/industry-partners')}
+                  className="rounded-lg border border-white/20 bg-white/5 px-5 py-2.5 text-sm font-bold text-white hover:border-[#FE2C55] hover:bg-white/10 transition-colors"
+                >
+                  Industry Partnerships
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
       {/* MINIMAL FINAL CTA */}
       <section className="bg-[#0B0C10] text-white py-14">
         <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 text-center">

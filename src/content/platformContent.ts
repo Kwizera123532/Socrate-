@@ -47,6 +47,11 @@ export const DEFAULT_SITE_CONFIG: SiteContentConfig = {
   ],
   featuredSectionEyebrow: 'VYBZ Featured Creators',
   featuredSectionTitle: 'Sample Creator Showcase',
+  officialShowcaseEyebrow: 'Official Brand Identity',
+  officialShowcaseTitle: 'VYBZ NETWORK — Built for African Music & Creators.',
+  officialShowcaseBody:
+    'From studio collaboration to global creator campaigns, VYBZ NETWORK connects emerging and established talent with verified opportunities, transparent 15-minute to 24-hour link checks, and scheduled monthly payouts every 26th.',
+  officialShowcaseImageUrl: '/assets/aistudio/WhatsApp_Image_2026-12-16_at_02.09.27_985cd71c.jpeg',
   finalCtaTitle: 'Ready to start?',
   finalCtaSubtitle:
     'Create your Creator account to track live earnings, or sign in as an Artist to submit your track link for review.',
