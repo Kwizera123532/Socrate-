@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ArrowUpRight, MessageCircle, Send, ShieldCheck, X } from 'lucide-react';
+import { AppInstallButton, OfflineBanner } from './AppInstallButton';
 
 interface ChatMessage {
   id: string;
@@ -102,30 +103,35 @@ export function DobeChatWidget() {
   };
 
   return (
-    <div className="fixed bottom-4 right-4 sm:bottom-6 sm:right-6 z-50">
-      {!isOpen ? (
-        <button
-          type="button"
-          onClick={() => setIsOpen(true)}
-          aria-label="Open Chat with Team"
-          className="group flex items-center gap-2 rounded-xl border border-white/15 bg-[#07090D]/95 backdrop-blur-md px-3 py-2 shadow-lg hover:border-[#25F4EE]/70 hover:bg-[#0D1017] transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#25F4EE]"
-        >
-          <span className="relative flex h-6 w-6 items-center justify-center rounded-lg bg-black border border-white/15 p-0.5 shrink-0">
-            <img
-              src="/assets/vybz-mark.png"
-              alt="VYBZ"
-              className="h-full w-full object-contain"
-            />
-            <span
-              className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-emerald-400 border border-[#07090D]"
-              aria-hidden="true"
-            />
-          </span>
-          <span className="font-display text-xs font-bold tracking-tight text-white group-hover:text-[#25F4EE] transition-colors whitespace-nowrap">
-            Chat with Team
-          </span>
-        </button>
-      ) : (
+    <>
+      <OfflineBanner />
+      <div className="fixed bottom-4 right-4 sm:bottom-6 sm:right-6 z-50">
+        {!isOpen ? (
+          <div className="flex flex-col items-end gap-2">
+            <button
+              type="button"
+              onClick={() => setIsOpen(true)}
+              aria-label="Open Chat with Team"
+              className="group flex items-center gap-2 rounded-xl border border-white/15 bg-[#07090D]/95 backdrop-blur-md px-3 py-2 shadow-lg hover:border-[#25F4EE]/70 hover:bg-[#0D1017] transition-all focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#25F4EE]"
+            >
+              <span className="relative flex h-6 w-6 items-center justify-center rounded-lg bg-black border border-white/15 p-0.5 shrink-0">
+                <img
+                  src="/assets/vybz-mark.png"
+                  alt="VYBZ"
+                  className="h-full w-full object-contain"
+                />
+                <span
+                  className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-emerald-400 border border-[#07090D]"
+                  aria-hidden="true"
+                />
+              </span>
+              <span className="font-display text-xs font-bold tracking-tight text-white group-hover:text-[#25F4EE] transition-colors whitespace-nowrap">
+                Chat with Team
+              </span>
+            </button>
+            <AppInstallButton />
+          </div>
+        ) : (
         <div
           role="dialog"
           aria-label="Chat with Team"
@@ -290,6 +296,7 @@ export function DobeChatWidget() {
           </form>
         </div>
       )}
-    </div>
+      </div>
+    </>
   );
 }
