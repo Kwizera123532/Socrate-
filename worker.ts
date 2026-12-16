@@ -876,15 +876,15 @@ export default {
         return json({ error: 'Please write a message to Chat with DOBE.' }, 400);
       }
       try {
-        const reply = await askDobeAssistant(env.GEMINI_API_KEY, messages);
-        return json({ ok: true, reply });
+        const result = await askDobeAssistant(env.GEMINI_API_KEY, messages);
+        return json({ ok: true, reply: result.reply, showSupport: result.showSupport });
       } catch (err) {
         return json(
           {
             error:
               err instanceof Error
                 ? err.message
-                : 'DOBE AI Assistant could not respond right now. Please contact WhatsApp Support (+256 761 374126).',
+                : 'DOBE AI Concierge could not respond right now. Please try again shortly.',
           },
           502,
         );

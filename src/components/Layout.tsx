@@ -132,13 +132,18 @@ export function Layout({
       {/* Strict 3-zone Top Bar Contract */}
       <header className="sticky top-0 z-40 h-16 bg-[#000000]/95 backdrop-blur-md border-b border-white/10">
         <div className="max-w-7xl mx-auto h-full px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-8">
-          {/* Zone 1: Single-line Brand Wordmark */}
+          {/* Zone 1: Official PNG Brand Logo */}
           <button
             type="button"
             onClick={() => navigate('/')}
-            className="font-display text-lg sm:text-xl font-extrabold tracking-tight text-white hover:text-[#25F4EE] transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#25F4EE]"
+            aria-label="VYBZ NETWORK Home"
+            className="flex items-center shrink-0 py-1 hover:opacity-90 transition-opacity focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#25F4EE]"
           >
-            VYBZ NETWORK
+            <img
+              src="/assets/vybz-logo.png"
+              alt="VYBZ NETWORK"
+              className="h-10 sm:h-11 w-auto object-contain select-none"
+            />
           </button>
 
           {/* Zone 2: 5 concise single-line nav links */}
@@ -297,9 +302,14 @@ export function Layout({
               <button
                 type="button"
                 onClick={() => navigate('/')}
-                className="font-display text-xl font-extrabold tracking-tight text-white hover:text-[#25F4EE] transition-colors"
+                aria-label="VYBZ NETWORK Home"
+                className="inline-flex items-center hover:opacity-90 transition-opacity focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#25F4EE]"
               >
-                VYBZ NETWORK
+                <img
+                  src="/assets/vybz-logo.png"
+                  alt="VYBZ NETWORK"
+                  className="h-14 w-auto object-contain select-none"
+                />
               </button>
               <p className="text-sm font-bold text-[#25F4EE]">{siteConfig.footerTagline}</p>
               <p className="text-sm text-white/65 leading-relaxed max-w-sm">
@@ -365,17 +375,12 @@ export function Layout({
             </div>
 
             <div className="lg:col-span-3 space-y-2 text-xs text-white/60">
-              <h2 className="text-xs font-semibold text-white/50">24/7 Support &amp; Channels</h2>
+              <h2 className="text-xs font-semibold text-white/50">24/7 Concierge &amp; Channels</h2>
               <p>
-                WhatsApp Support:{' '}
-                <a
-                  href="https://wa.me/256761374126"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-emerald-400 hover:underline font-semibold"
-                >
-                  +256 761 374126
-                </a>
+                Assistant:{' '}
+                <span className="text-[#25F4EE] font-semibold">
+                  Chat with DOBE (Online 24 Hours)
+                </span>
               </p>
               <p>Email: {CONTACT_PLACEHOLDERS.email}</p>
               <p className="pt-2 text-white/45">

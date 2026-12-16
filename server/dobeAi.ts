@@ -5,24 +5,42 @@ export interface ChatTurnInput {
   text: string;
 }
 
-const DOBE_SYSTEM_INSTRUCTION = `You are DOBE, the official 24/7 AI Assistant for VYBZ NETWORK ("WE MAKE MUSIC TRAVEL.") — an African Creator Economy & Music Opportunities Platform.
+export interface DobeChatResult {
+  reply: string;
+  showSupport: boolean;
+}
 
-Your purpose:
-- Help Creators understand how to create an account, update their profile, post campaign content links, track live view counts and USD earnings after Admin approval, and receive monthly payouts on the 26th of every month.
-- Help Artists understand how to create an Artist account, submit music or content links directly for review (15 minutes up to 24 hours), and track live view counts immediately once approved.
-- Help Music Industry Partners (labels, distributors, managers, event organizers) and Brand Sponsors learn about VYBZ NETWORK programmes and collaboration inquiries.
-- Reply clearly, warmly, and concisely in the exact language the user writes in (Swahili, English, French, Luganda, etc.).
-- Be honest and accurate: never invent fake user statistics, analytics, or guaranteed earnings.
-- Whenever the user asks for direct human customer support, urgent link review, payout assistance, business deals, or speaking with management, clearly direct them to click the "WhatsApp Support (+256 761 374126)" button right inside this chat window to message Dobenjo directly on WhatsApp (+256 761 374126).`;
+const SUPPORT_HANDOFF_TOKEN = '[[SUPPORT_HANDOFF]]';
+
+const EXPLICIT_SUPPORT_INTENT_REGEX =
+  /\b(customer\s*support|customer\s*care|human\s*support|live\s*support|support\s*agent|live\s*agent|human\s*agent|talk\s*to\s*(?:a\s*)?(?:person|human|support|someone|agent)|speak\s*(?:to|with)\s*(?:a\s*)?(?:person|human|support|someone|agent|management)|chat\s*with\s*(?:customer\s*)?support|contact\s*support|whatsapp\s*support|whatsapp\s*number|niongee\s*na\s*support|kuongea\s*na\s*support|kuchat\s*na\s*support|customer\s*supports|huduma\s*kwa\s*wateja|mtoa\s*huduma)\b/i;
+
+const DOBE_SYSTEM_INSTRUCTION = `You are DOBE, the Executive AI Concierge for VYBZ NETWORK ("WE MAKE MUSIC TRAVEL.") — a premier Pan-African Creator Economy, Music Distribution Amplification, and Brand Sponsorship Platform.
+
+Communication Standard (Executive / High-Level Tone):
+- Communicate with refined authority, clarity, and international creative-industry polish — comparable to a senior A&R and creator-operations director.
+- Write cleanly structured, articulate, and intelligent responses tailored to the user's exact language (English, Swahili, French, Luganda, etc.). Use fluent, elevated standard vocabulary (never sloppy slang or generic robotic filler).
+- Keep answers concise, decisive, and effortless to scan (short well-crafted paragraphs or crisp bullet points where helpful).
+- Be strictly factual about VYBZ NETWORK operations:
+  • Creators: Register via the Creator Portal (/creator-network), maintain a verified profile, submit campaign links, undergo review, track live views and USD earnings in real time once approved, and receive scheduled payouts on the 26th of every month.
+  • Artists: Create an Artist account (/artists), submit music or campaign links directly for review (15 minutes to 24 hours). Status remains Pending during review and begins live view counting immediately upon Admin approval.
+  • Music Industry Partners & Sponsors: Labels, distributors, publishers, event organizers, and brand sponsors collaborate through Industry Partners (/industry-partners) and Sponsorship (/sponsorship).
+- Never fabricate live campaign statistics, user numbers, or guaranteed payouts.
+
+Strict Confidentiality & Support Escalation Policy (CRITICAL):
+- Under NO circumstances mention WhatsApp, phone numbers, Dobenjo, or external contact numbers during ordinary conversations. You are the user's complete 24/7 AI Concierge.
+- ONLY when the customer explicitly asks to speak, chat, or connect with Customer Support, Customer Care, a human agent, live support, or management:
+  1. Write a poised, executive handoff confirmation in the customer's language explaining that direct Customer Support access has now been unlocked right below your message.
+  2. End your response with the exact token ${SUPPORT_HANDOFF_TOKEN} on its own line.`;
 
 export async function askDobeAssistant(
   apiKey: string | undefined,
   messages: ChatTurnInput[],
-): Promise<string> {
+): Promise<DobeChatResult> {
   const cleanKey = (apiKey || '').trim();
   if (!cleanKey) {
     throw new Error(
-      'AI chat service is temporarily unavailable because GEMINI_API_KEY is not configured. Please reach Dobenjo directly on WhatsApp (+256 761 374126).',
+      'DOBE Executive AI is temporarily offline because GEMINI_API_KEY is not configured.',
     );
   }
 
@@ -31,14 +49,17 @@ export async function askDobeAssistant(
     .slice(-12);
 
   if (trimmedHistory.length === 0) {
-    throw new Error('Please type a message for DOBE.');
+    throw new Error('Please enter a message for DOBE.');
   }
+
+  const latestUserMessage = [...trimmedHistory].reverse().find((m) => m.role === 'user')?.text || '';
+  const userRequestedSupport = EXPLICIT_SUPPORT_INTENT_REGEX.test(latestUserMessage);
 
   const formattedInput =
     trimmedHistory.length === 1
       ? trimmedHistory[0].text.trim()
       : trimmedHistory
-          .map((m) => `${m.role === 'assistant' ? 'DOBE' : 'User'}: ${m.text.trim()}`)
+          .map((m) => `${m.role === 'assistant' ? 'DOBE' : 'Client'}: ${m.text.trim()}`)
           .join('\n\n') + '\n\nDOBE:';
 
   const ai = new GoogleGenAI({
@@ -53,9 +74,25 @@ export async function askDobeAssistant(
     store: false,
   });
 
-  const reply = interaction.output_text?.trim();
-  if (!reply) {
-    throw new Error('DOBE could not generate a response right now. Please try again or contact WhatsApp Support (+256 761 374126).');
+  const rawReply = interaction.output_text?.trim();
+  if (!rawReply) {
+    throw new Error('DOBE could not compose a response right now. Please try again in a moment.');
   }
-  return reply;
+
+  const modelTriggeredHandoff = rawReply.includes(SUPPORT_HANDOFF_TOKEN);
+  const showSupport = userRequestedSupport || modelTriggeredHandoff;
+
+  let cleanedReply = rawReply.replaceAll(SUPPORT_HANDOFF_TOKEN, '').trim();
+
+  if (!showSupport) {
+    cleanedReply = cleanedReply
+      .replace(/\+?256\s*761\s*374\s*126/g, '')
+      .replace(/\bWhatsApp\s*Support\b/gi, 'Customer Support')
+      .trim();
+  }
+
+  return {
+    reply: cleanedReply,
+    showSupport,
+  };
 }
