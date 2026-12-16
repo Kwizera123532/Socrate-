@@ -1,0 +1,6 @@
+{
+  "name": "VYBZ NETWORK",
+  "description": "African Creator Economy and Music Opportunities Platform connecting artists, creators, music industry partners, and sponsors across Africa.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

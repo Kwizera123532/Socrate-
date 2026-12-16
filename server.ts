@@ -1,0 +1,690 @@
+import 'dotenv/config';
+import express, { Request, Response, NextFunction } from 'express';
+import path from 'node:path';
+import fs from 'node:fs';
+import {
+  PUBLIC_SAMPLE_CREATOR_PROFILES,
+  UPLOAD_DIR,
+  authenticateArtist,
+  authenticateCreator,
+  claimFirstRunAdminPasscode,
+  createArtistSubmission,
+  createCollaborationRequest,
+  createContactMessage,
+  createCreatorPost,
+  createIndustryPartnerInquiry,
+  createSponsorshipInquiry,
+  getAdminOverviewData,
+  getAdminSetupStatus,
+  getArtistDashboardData,
+  getCreatorDashboardData,
+  recordMonthlyPayoutForCreator,
+  registerArtistAccount,
+  registerCreatorAccount,
+  reviewArtistSubmission,
+  reviewCreatorPost,
+  updateCreatorProfile,
+  verifyAdminPasscode,
+  ReviewStatus,
+} from './server/db.js';
+import { AuthenticatedRequest, createSessionToken, requireAuth } from './server/auth.js';
+
+const PORT = Number(process.env.PORT) || 3000;
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function cleanStr(val: unknown, maxLen = 500): string {
+  if (typeof val !== 'string') return '';
+  return val.trim().slice(0, maxLen);
+}
+
+function cleanStrArray(val: unknown, maxItems = 15, maxLen = 80): string[] {
+  if (!Array.isArray(val)) return [];
+  return val
+    .map((item) => cleanStr(item, maxLen))
+    .filter(Boolean)
+    .slice(0, maxItems);
+}
+
+function isValidHttpUrl(val: string): boolean {
+  if (!val) return false;
+  try {
+    const parsed = new URL(val);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+async function createServer() {
+  const app = express();
+  app.set('trust proxy', true);
+  app.use(express.json({ limit: '4mb' }));
+
+  app.get('/api/health', (_req: Request, res: Response) => {
+    res.json({ ok: true, service: 'vybz-network-api', phase: 2 });
+  });
+
+  // Safe uploaded avatar route with strict filename & path boundary check
+  app.get('/api/uploads/:filename', (req: Request, res: Response) => {
+    const filename = String(req.params.filename || '');
+    if (!/^[a-zA-Z0-9_-]+\.(jpg|png|webp)$/.test(filename)) {
+      res.status(400).json({ error: 'Invalid filename.' });
+      return;
+    }
+    const resolved = path.resolve(UPLOAD_DIR, filename);
+    if (!resolved.startsWith(UPLOAD_DIR + path.sep) || !fs.existsSync(resolved)) {
+      res.status(404).json({ error: 'File not found.' });
+      return;
+    }
+    res.sendFile(resolved);
+  });
+
+  // Public catalog of illustrative creator showcase profiles
+  app.get('/api/creators/public', (req: Request, res: Response) => {
+    const q = cleanStr(req.query.q, 100).toLowerCase();
+    const category = cleanStr(req.query.category, 60).toLowerCase();
+
+    const filtered = PUBLIC_SAMPLE_CREATOR_PROFILES.filter((profile) => {
+      const matchesCategory =
+        !category ||
+        category === 'all' ||
+        profile.categories.some((c) => c.toLowerCase() === category);
+      const matchesQuery =
+        !q ||
+        profile.name.toLowerCase().includes(q) ||
+        profile.primaryRole.toLowerCase().includes(q) ||
+        profile.portfolioSummary.toLowerCase().includes(q) ||
+        profile.categories.some((c) => c.toLowerCase().includes(q));
+      return matchesCategory && matchesQuery;
+    });
+
+    res.json({
+      profiles: filtered,
+      notice:
+        'Illustrative sample profiles only. No confirmed membership, follower statistics, availability, or pricing are claimed.',
+    });
+  });
+
+  app.get('/api/transparency-ledger', (_req: Request, res: Response) => {
+    res.json({
+      status: 'pre_launch_governance',
+      currency: 'USD',
+      fundsReceived: null,
+      intendedUse: 'Creator campaign stipends, micro-grants, connectivity, and free workshops',
+      fundsSpent: null,
+      creatorsBenefiting: null,
+      opportunitiesDelivered: null,
+      complianceNotice:
+        'Donation processing is intentionally inactive pending formal legal structure, financial controls, and fundraising compliance.',
+    });
+  });
+
+  // ==================== CREATOR ACCOUNTS & DASHBOARD ====================
+
+  app.post('/api/creators/register', (req: Request, res: Response) => {
+    try {
+      const email = cleanStr(req.body.email, 160);
+      const password = typeof req.body.password === 'string' ? req.body.password : '';
+      const fullName = cleanStr(req.body.fullName, 120);
+      const stageName = cleanStr(req.body.stageName, 120);
+      const country = cleanStr(req.body.country, 100);
+      const city = cleanStr(req.body.city, 100);
+      const whatsapp = cleanStr(req.body.whatsapp, 60);
+      const bio = cleanStr(req.body.bio, 600);
+      const platforms = cleanStrArray(req.body.platforms, 10, 50);
+      const profileLinks = cleanStr(req.body.profileLinks, 800);
+      const categories = cleanStrArray(req.body.categories, 10, 60);
+      const languages = cleanStr(req.body.languages, 200);
+      const payoutMethod = cleanStr(req.body.payoutMethod, 80) || 'Mobile Money';
+      const payoutDetails = cleanStr(req.body.payoutDetails, 160);
+      const ageConfirmed = Boolean(req.body.ageConfirmed);
+      const isMinorWithGuardianConsent = Boolean(req.body.isMinorWithGuardianConsent);
+      const guardianName = cleanStr(req.body.guardianName, 120);
+      const guardianContact = cleanStr(req.body.guardianContact, 120);
+      const photoDataUrl =
+        typeof req.body.photoDataUrl === 'string' && req.body.photoDataUrl.length > 0
+          ? req.body.photoDataUrl
+          : undefined;
+
+      if (!EMAIL_REGEX.test(email) || password.length < 6) {
+        res.status(400).json({ error: 'Valid email and password (minimum 6 characters) are required.' });
+        return;
+      }
+      if (!fullName || !stageName || !country || !city || !whatsapp) {
+        res.status(400).json({ error: 'Please complete your full name, stage name, country, city, and WhatsApp.' });
+        return;
+      }
+      if (!ageConfirmed) {
+        res.status(400).json({ error: 'Age confirmation or parent/guardian authorization is required.' });
+        return;
+      }
+      if (isMinorWithGuardianConsent && (!guardianName || !guardianContact)) {
+        res.status(400).json({ error: 'Guardian name and contact details are required for minor creators.' });
+        return;
+      }
+      if (platforms.length === 0 || categories.length === 0) {
+        res.status(400).json({ error: 'Select at least one platform and one content category.' });
+        return;
+      }
+
+      const profile = registerCreatorAccount({
+        email,
+        password,
+        fullName,
+        stageName,
+        country,
+        city,
+        whatsapp,
+        bio,
+        platforms,
+        profileLinks,
+        categories,
+        languages,
+        payoutMethod,
+        payoutDetails,
+        ageConfirmed,
+        isMinorWithGuardianConsent,
+        guardianName: guardianName || undefined,
+        guardianContact: guardianContact || undefined,
+        photoDataUrl,
+      });
+
+      const token = createSessionToken({
+        sub: profile.id,
+        role: 'creator',
+        email: profile.email,
+        name: profile.stageName,
+      });
+
+      res.status(201).json({ ok: true, token, profile });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to create creator account.' });
+    }
+  });
+
+  app.post('/api/creators/login', (req: Request, res: Response) => {
+    const email = cleanStr(req.body.email, 160);
+    const password = typeof req.body.password === 'string' ? req.body.password : '';
+    const profile = authenticateCreator(email, password);
+    if (!profile) {
+      res.status(401).json({ error: 'Invalid creator email or password.' });
+      return;
+    }
+    const token = createSessionToken({
+      sub: profile.id,
+      role: 'creator',
+      email: profile.email,
+      name: profile.stageName,
+    });
+    res.json({ ok: true, token, profile });
+  });
+
+  app.get('/api/creators/me/dashboard', requireAuth(['creator']), (req: AuthenticatedRequest, res: Response) => {
+    const data = getCreatorDashboardData(req.auth!.sub);
+    if (!data) {
+      res.status(404).json({ error: 'Creator account not found.' });
+      return;
+    }
+    res.json(data);
+  });
+
+  app.patch('/api/creators/me', requireAuth(['creator']), (req: AuthenticatedRequest, res: Response) => {
+    const updated = updateCreatorProfile(req.auth!.sub, {
+      stageName: cleanStr(req.body.stageName, 120) || undefined,
+      city: cleanStr(req.body.city, 100) || undefined,
+      whatsapp: cleanStr(req.body.whatsapp, 60) || undefined,
+      bio: typeof req.body.bio === 'string' ? cleanStr(req.body.bio, 600) : undefined,
+      languages: typeof req.body.languages === 'string' ? cleanStr(req.body.languages, 200) : undefined,
+      profileLinks: typeof req.body.profileLinks === 'string' ? cleanStr(req.body.profileLinks, 800) : undefined,
+      payoutMethod: typeof req.body.payoutMethod === 'string' ? cleanStr(req.body.payoutMethod, 80) : undefined,
+      payoutDetails: typeof req.body.payoutDetails === 'string' ? cleanStr(req.body.payoutDetails, 160) : undefined,
+    });
+    if (!updated) {
+      res.status(404).json({ error: 'Creator account not found.' });
+      return;
+    }
+    res.json({ ok: true, profile: updated });
+  });
+
+  app.post('/api/creators/me/posts', requireAuth(['creator']), (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const title = cleanStr(req.body.title, 160);
+      const platform = cleanStr(req.body.platform, 60);
+      const contentUrl = cleanStr(req.body.contentUrl, 400);
+      const songOrCampaign = cleanStr(req.body.songOrCampaign, 160);
+      const notes = cleanStr(req.body.notes, 600);
+
+      if (!title || !platform || !isValidHttpUrl(contentUrl)) {
+        res.status(400).json({ error: 'Please provide a post title, platform, and valid http(s) link.' });
+        return;
+      }
+
+      const post = createCreatorPost({
+        creatorId: req.auth!.sub,
+        title,
+        platform,
+        contentUrl,
+        songOrCampaign,
+        notes,
+      });
+
+      res.status(201).json({
+        ok: true,
+        post,
+        message: 'Post submitted to Admin for review (15 minutes to 24 hours). Live counts & earnings start once approved.',
+      });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Could not submit creator post.' });
+    }
+  });
+
+  // ==================== ARTIST ACCOUNTS & LINK SUBMISSIONS ====================
+
+  app.post('/api/artists/register', (req: Request, res: Response) => {
+    try {
+      const email = cleanStr(req.body.email, 160);
+      const password = typeof req.body.password === 'string' ? req.body.password : '';
+      const artistName = cleanStr(req.body.artistName, 120);
+      const stageName = cleanStr(req.body.stageName, 120);
+      const country = cleanStr(req.body.country, 100);
+      const phoneOrWhatsapp = cleanStr(req.body.phoneOrWhatsapp, 60);
+      const socialLinks = cleanStr(req.body.socialLinks, 600);
+
+      if (!EMAIL_REGEX.test(email) || password.length < 6) {
+        res.status(400).json({ error: 'Valid email and password (minimum 6 characters) are required.' });
+        return;
+      }
+      if (!artistName || !stageName || !country || !phoneOrWhatsapp) {
+        res.status(400).json({ error: 'Please complete all required artist name, stage name, country, and phone/WhatsApp fields.' });
+        return;
+      }
+
+      const profile = registerArtistAccount({
+        email,
+        password,
+        artistName,
+        stageName,
+        country,
+        phoneOrWhatsapp,
+        socialLinks,
+      });
+
+      const token = createSessionToken({
+        sub: profile.id,
+        role: 'artist',
+        email: profile.email,
+        name: profile.stageName,
+      });
+
+      res.status(201).json({ ok: true, token, profile });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to create artist account.' });
+    }
+  });
+
+  app.post('/api/artists/login', (req: Request, res: Response) => {
+    const email = cleanStr(req.body.email, 160);
+    const password = typeof req.body.password === 'string' ? req.body.password : '';
+    const profile = authenticateArtist(email, password);
+    if (!profile) {
+      res.status(401).json({ error: 'Invalid artist email or password.' });
+      return;
+    }
+    const token = createSessionToken({
+      sub: profile.id,
+      role: 'artist',
+      email: profile.email,
+      name: profile.stageName,
+    });
+    res.json({ ok: true, token, profile });
+  });
+
+  app.get('/api/artists/me/dashboard', requireAuth(['artist']), (req: AuthenticatedRequest, res: Response) => {
+    const data = getArtistDashboardData(req.auth!.sub);
+    if (!data) {
+      res.status(404).json({ error: 'Artist account not found.' });
+      return;
+    }
+    res.json(data);
+  });
+
+  app.post('/api/artists/me/submissions', requireAuth(['artist']), (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const songTitle = cleanStr(req.body.songTitle, 160);
+      const contentLink = cleanStr(req.body.contentLink, 400);
+      const platform = cleanStr(req.body.platform, 80);
+      const objective = cleanStr(req.body.objective, 160);
+      const notes = cleanStr(req.body.notes, 1000);
+
+      if (!songTitle || !isValidHttpUrl(contentLink) || !platform || !objective) {
+        res.status(400).json({
+          error: 'Please enter a song/content title, valid http(s) content link, platform, and objective.',
+        });
+        return;
+      }
+
+      const submission = createArtistSubmission({
+        artistId: req.auth!.sub,
+        songTitle,
+        contentLink,
+        platform,
+        objective,
+        notes,
+      });
+
+      res.status(201).json({
+        ok: true,
+        submission,
+        message:
+          'Link sent directly to Admin. Review takes 15 minutes up to 24 hours. Live counts start immediately after Admin approval.',
+      });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to submit link.' });
+    }
+  });
+
+  // ==================== ADMIN AUTH & FULL PLATFORM OVERSIGHT ====================
+
+  app.get('/api/admin/setup-status', (_req: Request, res: Response) => {
+    res.json(getAdminSetupStatus());
+  });
+
+  app.post('/api/admin/claim', (req: Request, res: Response) => {
+    try {
+      const passcode = typeof req.body.passcode === 'string' ? req.body.passcode.trim() : '';
+      if (passcode.length < 6) {
+        res.status(400).json({ error: 'Admin password must be at least 6 characters.' });
+        return;
+      }
+      claimFirstRunAdminPasscode(passcode);
+      const token = createSessionToken({
+        sub: 'admin',
+        role: 'admin',
+        email: 'admin@vybz.local',
+        name: 'VYBZ Admin',
+      });
+      res.status(201).json({ ok: true, token });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to claim admin password.' });
+    }
+  });
+
+  app.post('/api/admin/login', (req: Request, res: Response) => {
+    const passcode = typeof req.body.passcode === 'string' ? req.body.passcode.trim() : '';
+    const status = getAdminSetupStatus();
+    if (!status.configured) {
+      res.status(400).json({ error: 'Admin password is not configured yet. Set it up first.' });
+      return;
+    }
+    if (!verifyAdminPasscode(passcode)) {
+      res.status(401).json({ error: 'Invalid admin password.' });
+      return;
+    }
+    const token = createSessionToken({
+      sub: 'admin',
+      role: 'admin',
+      email: 'admin@vybz.local',
+      name: 'VYBZ Admin',
+    });
+    res.json({ ok: true, token });
+  });
+
+  app.get('/api/admin/overview', requireAuth(['admin']), (_req: AuthenticatedRequest, res: Response) => {
+    res.json(getAdminOverviewData());
+  });
+
+  app.patch('/api/admin/artist-submissions/:id', requireAuth(['admin']), (req: AuthenticatedRequest, res: Response) => {
+    const id = String(req.params.id || '');
+    const status = cleanStr(req.body.status, 30) as ReviewStatus;
+    if (!['pending_review', 'approved', 'rejected'].includes(status)) {
+      res.status(400).json({ error: 'Invalid review status.' });
+      return;
+    }
+    const baseViews = typeof req.body.baseViews === 'number' ? req.body.baseViews : undefined;
+    const liveRatePerSec = typeof req.body.liveRatePerSec === 'number' ? req.body.liveRatePerSec : undefined;
+    const adminNote = typeof req.body.adminNote === 'string' ? cleanStr(req.body.adminNote, 400) : undefined;
+
+    const updated = reviewArtistSubmission(id, { status, adminNote, baseViews, liveRatePerSec });
+    if (!updated) {
+      res.status(404).json({ error: 'Artist submission not found.' });
+      return;
+    }
+    res.json({ ok: true, submission: updated });
+  });
+
+  app.patch('/api/admin/creator-posts/:id', requireAuth(['admin']), (req: AuthenticatedRequest, res: Response) => {
+    const id = String(req.params.id || '');
+    const status = cleanStr(req.body.status, 30) as ReviewStatus;
+    if (!['pending_review', 'approved', 'rejected'].includes(status)) {
+      res.status(400).json({ error: 'Invalid review status.' });
+      return;
+    }
+    const baseViews = typeof req.body.baseViews === 'number' ? req.body.baseViews : undefined;
+    const liveRatePerSec = typeof req.body.liveRatePerSec === 'number' ? req.body.liveRatePerSec : undefined;
+    const bonusEarningsUsd = typeof req.body.bonusEarningsUsd === 'number' ? req.body.bonusEarningsUsd : undefined;
+    const adminNote = typeof req.body.adminNote === 'string' ? cleanStr(req.body.adminNote, 400) : undefined;
+
+    const updated = reviewCreatorPost(id, {
+      status,
+      adminNote,
+      baseViews,
+      liveRatePerSec,
+      bonusEarningsUsd,
+    });
+    if (!updated) {
+      res.status(404).json({ error: 'Creator post not found.' });
+      return;
+    }
+    res.json({ ok: true, post: updated });
+  });
+
+  app.post('/api/admin/payouts/:creatorId', requireAuth(['admin']), (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const creatorId = String(req.params.creatorId || '');
+      const payout = recordMonthlyPayoutForCreator(creatorId);
+      if (!payout) {
+        res.status(404).json({ error: 'Creator account not found.' });
+        return;
+      }
+      res.status(201).json({ ok: true, payout });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to record payout.' });
+    }
+  });
+
+  // ==================== PUBLIC INQUIRIES ====================
+
+  app.post('/api/collaborations', (req: Request, res: Response) => {
+    try {
+      const creatorId = cleanStr(req.body.creatorId, 100);
+      const creatorName = cleanStr(req.body.creatorName, 120);
+      const requesterName = cleanStr(req.body.requesterName, 120);
+      const requesterEmail = cleanStr(req.body.requesterEmail, 160);
+      const requesterOrganization = cleanStr(req.body.requesterOrganization, 160);
+      const country = cleanStr(req.body.country, 100);
+      const collaborationFormat = cleanStr(req.body.collaborationFormat, 160);
+      const campaignBrief = cleanStr(req.body.campaignBrief, 2000);
+      const proposedTimeline = cleanStr(req.body.proposedTimeline, 160);
+      const proposedBudget = cleanStr(req.body.proposedBudget, 120);
+
+      if (!creatorId || !creatorName || !requesterName || !EMAIL_REGEX.test(requesterEmail) || !campaignBrief) {
+        res.status(400).json({ error: 'Please complete your name, valid email, selected profile, and campaign brief.' });
+        return;
+      }
+
+      const result = createCollaborationRequest({
+        creatorId,
+        creatorName,
+        requesterName,
+        requesterEmail,
+        requesterOrganization,
+        country,
+        collaborationFormat,
+        campaignBrief,
+        proposedTimeline,
+        proposedBudget,
+      });
+
+      res.status(201).json({
+        ok: true,
+        referenceId: result.referenceId,
+        createdAt: result.createdAt,
+        status: 'pending_review',
+        message:
+          'Collaboration inquiry submitted for manual review. VYBZ will verify availability, deliverables, agreement, and negotiated rate before any confirmation.',
+      });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to submit collaboration request.' });
+    }
+  });
+
+  app.post('/api/partners', (req: Request, res: Response) => {
+    try {
+      const organizationName = cleanStr(req.body.organizationName, 160);
+      const website = cleanStr(req.body.website, 300);
+      const contactPerson = cleanStr(req.body.contactPerson, 120);
+      const email = cleanStr(req.body.email, 160);
+      const country = cleanStr(req.body.country, 100);
+      const organizationType = cleanStr(req.body.organizationType, 120);
+      const proposedCollaboration = cleanStr(req.body.proposedCollaboration, 2000);
+      const additionalInfo = cleanStr(req.body.additionalInfo, 2000);
+
+      if (!organizationName || !contactPerson || !EMAIL_REGEX.test(email) || !country || !organizationType || !proposedCollaboration) {
+        res.status(400).json({ error: 'Please complete all required organization, contact, and collaboration proposal fields.' });
+        return;
+      }
+      if (website && !isValidHttpUrl(website)) {
+        res.status(400).json({ error: 'If provided, website URL must begin with http:// or https://.' });
+        return;
+      }
+
+      const result = createIndustryPartnerInquiry({
+        organizationName,
+        website,
+        contactPerson,
+        email,
+        country,
+        organizationType,
+        proposedCollaboration,
+        additionalInfo,
+      });
+
+      res.status(201).json({
+        ok: true,
+        referenceId: result.referenceId,
+        createdAt: result.createdAt,
+        status: 'pending_review',
+        message: 'Industry partnership inquiry recorded for review.',
+      });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to submit partner inquiry.' });
+    }
+  });
+
+  app.post('/api/sponsors', (req: Request, res: Response) => {
+    try {
+      const companyName = cleanStr(req.body.companyName, 160);
+      const contactPerson = cleanStr(req.body.contactPerson, 120);
+      const email = cleanStr(req.body.email, 160);
+      const country = cleanStr(req.body.country, 100);
+      const programme = cleanStr(req.body.programme, 160);
+      const proposedBudget = cleanStr(req.body.proposedBudget, 120);
+      const message = cleanStr(req.body.message, 2000);
+
+      if (!companyName || !contactPerson || !EMAIL_REGEX.test(email) || !country || !programme || !message) {
+        res.status(400).json({ error: 'Please complete all required brand, contact, programme, and message fields.' });
+        return;
+      }
+
+      const result = createSponsorshipInquiry({
+        companyName,
+        contactPerson,
+        email,
+        country,
+        programme,
+        proposedBudget,
+        message,
+      });
+
+      res.status(201).json({
+        ok: true,
+        referenceId: result.referenceId,
+        createdAt: result.createdAt,
+        status: 'pending_review',
+        message: 'Sponsorship inquiry recorded for partnership team review.',
+      });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to submit sponsorship inquiry.' });
+    }
+  });
+
+  app.post('/api/contact', (req: Request, res: Response) => {
+    try {
+      const inquiryType = cleanStr(req.body.inquiryType, 100);
+      const fullName = cleanStr(req.body.fullName, 120);
+      const email = cleanStr(req.body.email, 160);
+      const organizationOrRole = cleanStr(req.body.organizationOrRole, 160);
+      const whatsapp = cleanStr(req.body.whatsapp, 60);
+      const subject = cleanStr(req.body.subject, 200);
+      const message = cleanStr(req.body.message, 2500);
+
+      if (!inquiryType || !fullName || !EMAIL_REGEX.test(email) || !subject || !message) {
+        res.status(400).json({ error: 'Please select an inquiry category and complete your name, valid email, subject, and message.' });
+        return;
+      }
+
+      const result = createContactMessage({
+        inquiryType,
+        fullName,
+        email,
+        organizationOrRole,
+        whatsapp: whatsapp || undefined,
+        subject,
+        message,
+      });
+
+      res.status(201).json({
+        ok: true,
+        referenceId: result.referenceId,
+        createdAt: result.createdAt,
+        status: 'received',
+        message: 'Your inquiry has been recorded. Our team will respond via your provided email.',
+      });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to send message.' });
+    }
+  });
+
+  app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    const status = typeof (err as { status?: number })?.status === 'number' ? (err as { status: number }).status : 500;
+    const message = err instanceof Error ? err.message : 'Unexpected server error.';
+    res.status(status).json({ error: message });
+  });
+
+  const isProd = process.env.NODE_ENV === 'production';
+  if (!isProd) {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(process.cwd(), 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req: Request, res: Response) => {
+      const indexPath = path.join(distDir, 'index.html');
+      if (fs.existsSync(indexPath)) {
+        res.sendFile(indexPath);
+      } else {
+        res.status(404).send('Application build not found.');
+      }
+    });
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`VYBZ NETWORK server listening on http://0.0.0.0:${PORT}`);
+  });
+}
+
+createServer();
