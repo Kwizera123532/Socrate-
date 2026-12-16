@@ -171,3 +171,58 @@ export interface TransparencyLedgerData {
   opportunitiesDelivered: number | null;
   complianceNotice: string;
 }
+
+export type SectionTarget =
+  | 'home'
+  | 'artists'
+  | 'creator-network'
+  | 'featured-creators'
+  | 'industry-partners'
+  | 'sponsorship';
+
+export interface HomePortalCardConfig {
+  id: string;
+  eyebrow: string;
+  title: string;
+  description: string;
+  ctaLabel: string;
+  path: RoutePath;
+}
+
+export interface SiteContentConfig {
+  heroEyebrow: string;
+  heroTitle: string;
+  heroSubtitle: string;
+  heroPrimaryBtn: string;
+  heroSecondaryBtn: string;
+  heroTertiaryBtn: string;
+  heroBadgeLeft: string;
+  heroBadgeRight: string;
+  cards: HomePortalCardConfig[];
+  featuredSectionEyebrow: string;
+  featuredSectionTitle: string;
+  finalCtaTitle: string;
+  finalCtaSubtitle: string;
+  finalCtaPrimaryBtn: string;
+  finalCtaSecondaryBtn: string;
+  footerTagline: string;
+  footerSubtext: string;
+}
+
+export interface AdminSectionPost {
+  id: string;
+  section: SectionTarget;
+  badge: string;
+  title: string;
+  description: string;
+  linkLabel?: string;
+  linkUrl?: string;
+  isActive: boolean;
+  createdAt: string;
+}
+
+export interface SiteContentResponse {
+  siteConfig: SiteContentConfig;
+  sectionPosts: AdminSectionPost[];
+}
+

@@ -1,9 +1,60 @@
-import { RoutePath } from '../types/platform';
+import { RoutePath, SiteContentConfig } from '../types/platform';
 
 export interface PageMeta {
   title: string;
   description: string;
 }
+
+export const DEFAULT_SITE_CONFIG: SiteContentConfig = {
+  heroEyebrow: 'African Creator Economy & Music Platform',
+  heroTitle: 'WE MAKE MUSIC TRAVEL.',
+  heroSubtitle:
+    'Connecting African music, creators, brands and opportunities. Create your account, submit content links, track live counts, and get paid every 26th of the month.',
+  heroPrimaryBtn: 'Creator Account & Dashboard',
+  heroSecondaryBtn: 'For Artists',
+  heroTertiaryBtn: 'Featured Creators',
+  heroBadgeLeft: 'Monthly Creator Payouts · Every 26th',
+  heroBadgeRight: '15m–24h Link Review · 24/7 Live',
+  cards: [
+    {
+      id: 'card-creators',
+      eyebrow: '01 · Creators',
+      title: 'Creator Profile & Live Earnings',
+      description:
+        'Create your creator account, post campaign links, view your live views and earnings counter, and receive monthly payouts on the 26th of every month.',
+      ctaLabel: 'Open Creator Portal',
+      path: '/creator-network',
+    },
+    {
+      id: 'card-artists',
+      eyebrow: '02 · For Artists',
+      title: '15m–24h Link Review & Live Counts',
+      description:
+        'Submit your music or content link for review. Status stays pending during the 15-minute to 24-hour check, then starts live counting once approved.',
+      ctaLabel: 'Open Artist Portal',
+      path: '/artists',
+    },
+    {
+      id: 'card-partners',
+      eyebrow: '03 · Brands & Sponsors',
+      title: 'Industry Partners & Sponsorship',
+      description:
+        'Collaborate with labels, distributors, brands, and sponsors to fund emerging African creators and coordinated music movement campaigns.',
+      ctaLabel: 'Explore Partnerships',
+      path: '/sponsorship',
+    },
+  ],
+  featuredSectionEyebrow: 'VYBZ Featured Creators',
+  featuredSectionTitle: 'Sample Creator Showcase',
+  finalCtaTitle: 'Ready to start?',
+  finalCtaSubtitle:
+    'Create your Creator account to track live earnings, or sign in as an Artist to submit your track link for review.',
+  finalCtaPrimaryBtn: 'Create Creator Account',
+  finalCtaSecondaryBtn: 'Submit Artist Link',
+  footerTagline: 'WE MAKE MUSIC TRAVEL.',
+  footerSubtext:
+    'African Creator Economy & Music Opportunities Platform. Creator payouts processed monthly on the 26th of every month.',
+};
 
 export const ROUTE_META: Record<RoutePath | '404', PageMeta> = {
   '/': {

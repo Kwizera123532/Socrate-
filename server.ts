@@ -8,26 +8,39 @@ import {
   authenticateArtist,
   authenticateCreator,
   claimFirstRunAdminPasscode,
+  createAdminSectionPost,
   createArtistSubmission,
   createCollaborationRequest,
   createContactMessage,
   createCreatorPost,
   createIndustryPartnerInquiry,
   createSponsorshipInquiry,
+  deleteAdminSectionPost,
+  deleteArtistAccount,
+  deleteArtistSubmission,
+  deleteCreatorAccount,
+  deleteCreatorPost,
   getAdminOverviewData,
   getAdminSetupStatus,
   getArtistDashboardData,
   getCreatorDashboardData,
+  getPublicSiteContent,
   recordMonthlyPayoutForCreator,
   registerArtistAccount,
   registerCreatorAccount,
   reviewArtistSubmission,
   reviewCreatorPost,
+  reviewInquiryRecord,
+  updateAdminSectionPost,
   updateCreatorProfile,
+  updateSiteContentConfig,
   verifyAdminPasscode,
   ReviewStatus,
+  SectionTarget,
+  SiteContentConfig,
 } from './server/db.js';
 import { AuthenticatedRequest, createSessionToken, requireAuth } from './server/auth.js';
+import { askDobeAssistant } from './server/dobeAi.js';
 
 const PORT = Number(process.env.PORT) || 3000;
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -117,6 +130,40 @@ async function createServer() {
       complianceNotice:
         'Donation processing is intentionally inactive pending formal legal structure, financial controls, and fundraising compliance.',
     });
+  });
+
+  app.get('/api/site-content', (_req: Request, res: Response) => {
+    res.json(getPublicSiteContent());
+  });
+
+  app.post('/api/dobe-chat', async (req: Request, res: Response) => {
+    try {
+      const rawMessages = Array.isArray(req.body?.messages) ? req.body.messages : [];
+      const messages = rawMessages
+        .map((m: unknown) => {
+          const item = (m || {}) as { role?: unknown; text?: unknown };
+          return {
+            role: (item.role === 'assistant' ? 'assistant' : 'user') as 'user' | 'assistant',
+            text: cleanStr(item.text, 2000),
+          };
+        })
+        .filter((m: { text: string }) => m.text.length > 0);
+
+      if (messages.length === 0) {
+        res.status(400).json({ error: 'Please write a message to Chat with DOBE.' });
+        return;
+      }
+
+      const reply = await askDobeAssistant(process.env.GEMINI_API_KEY, messages);
+      res.json({ ok: true, reply });
+    } catch (err) {
+      res.status(502).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : 'DOBE AI Assistant could not respond right now. Please contact WhatsApp Support (+256 761 374126).',
+      });
+    }
   });
 
   // ==================== CREATOR ACCOUNTS & DASHBOARD ====================
@@ -433,6 +480,141 @@ async function createServer() {
     res.json(getAdminOverviewData());
   });
 
+  app.patch('/api/admin/site-config', requireAuth(['admin']), (req: AuthenticatedRequest, res: Response) => {
+    const allowedPaths = new Set([
+      '/',
+      '/artists',
+      '/creator-network',
+      '/featured-creators',
+      '/industry-partners',
+      '/sponsorship',
+      '/support-african-creators',
+      '/about',
+      '/contact',
+    ]);
+    const body = req.body || {};
+    const updates: Partial<SiteContentConfig> = {};
+    const stringFields: Array<keyof SiteContentConfig> = [
+      'heroEyebrow',
+      'heroTitle',
+      'heroSubtitle',
+      'heroPrimaryBtn',
+      'heroSecondaryBtn',
+      'heroTertiaryBtn',
+      'heroBadgeLeft',
+      'heroBadgeRight',
+      'featuredSectionEyebrow',
+      'featuredSectionTitle',
+      'finalCtaTitle',
+      'finalCtaSubtitle',
+      'finalCtaPrimaryBtn',
+      'finalCtaSecondaryBtn',
+      'footerTagline',
+      'footerSubtext',
+    ];
+    for (const key of stringFields) {
+      if (typeof body[key] === 'string') {
+        (updates as Record<string, unknown>)[key] = cleanStr(body[key], 500);
+      }
+    }
+    if (Array.isArray(body.cards)) {
+      updates.cards = body.cards.slice(0, 6).map((c: Record<string, unknown>, idx: number) => {
+        const rawPath = cleanStr(c.path, 80);
+        return {
+          id: cleanStr(c.id, 60) || `card-${idx + 1}`,
+          eyebrow: cleanStr(c.eyebrow, 80),
+          title: cleanStr(c.title, 120),
+          description: cleanStr(c.description, 400),
+          ctaLabel: cleanStr(c.ctaLabel, 80),
+          path: allowedPaths.has(rawPath) ? rawPath : '/creator-network',
+        };
+      });
+    }
+    const siteConfig = updateSiteContentConfig(updates);
+    res.json({ ok: true, siteConfig });
+  });
+
+  app.post('/api/admin/section-posts', requireAuth(['admin']), (req: AuthenticatedRequest, res: Response) => {
+    const validSections = new Set<SectionTarget>([
+      'home',
+      'artists',
+      'creator-network',
+      'featured-creators',
+      'industry-partners',
+      'sponsorship',
+    ]);
+    const section = cleanStr(req.body?.section, 50) as SectionTarget;
+    const badge = cleanStr(req.body?.badge, 80) || 'Official Update';
+    const title = cleanStr(req.body?.title, 160);
+    const description = cleanStr(req.body?.description, 800);
+    const linkLabel = cleanStr(req.body?.linkLabel, 80);
+    const linkUrl = cleanStr(req.body?.linkUrl, 400);
+    const isActive = req.body?.isActive !== false;
+
+    if (!validSections.has(section) || !title || !description) {
+      res.status(400).json({ error: 'Valid section, title, and description are required.' });
+      return;
+    }
+    if (linkUrl && !linkUrl.startsWith('/') && !isValidHttpUrl(linkUrl)) {
+      res.status(400).json({ error: 'Optional link must be a site path (/...) or http(s) URL.' });
+      return;
+    }
+    const post = createAdminSectionPost({
+      section,
+      badge,
+      title,
+      description,
+      linkLabel: linkLabel || undefined,
+      linkUrl: linkUrl || undefined,
+      isActive,
+    });
+    res.status(201).json({ ok: true, post });
+  });
+
+  app.patch('/api/admin/section-posts/:id', requireAuth(['admin']), (req: AuthenticatedRequest, res: Response) => {
+    const id = String(req.params.id || '');
+    const validSections = new Set<SectionTarget>([
+      'home',
+      'artists',
+      'creator-network',
+      'featured-creators',
+      'industry-partners',
+      'sponsorship',
+    ]);
+    const updates: Record<string, unknown> = {};
+    const section = cleanStr(req.body?.section, 50) as SectionTarget;
+    if (section && validSections.has(section)) updates.section = section;
+    if (typeof req.body?.badge === 'string') updates.badge = cleanStr(req.body.badge, 80);
+    if (typeof req.body?.title === 'string') updates.title = cleanStr(req.body.title, 160);
+    if (typeof req.body?.description === 'string') updates.description = cleanStr(req.body.description, 800);
+    if (typeof req.body?.linkLabel === 'string') updates.linkLabel = cleanStr(req.body.linkLabel, 80);
+    if (typeof req.body?.linkUrl === 'string') {
+      const linkUrl = cleanStr(req.body.linkUrl, 400);
+      if (linkUrl && !linkUrl.startsWith('/') && !isValidHttpUrl(linkUrl)) {
+        res.status(400).json({ error: 'Optional link must be a site path (/...) or http(s) URL.' });
+        return;
+      }
+      updates.linkUrl = linkUrl;
+    }
+    if (typeof req.body?.isActive === 'boolean') updates.isActive = req.body.isActive;
+
+    const updated = updateAdminSectionPost(id, updates);
+    if (!updated) {
+      res.status(404).json({ error: 'Section post not found.' });
+      return;
+    }
+    res.json({ ok: true, post: updated });
+  });
+
+  app.delete('/api/admin/section-posts/:id', requireAuth(['admin']), (req: AuthenticatedRequest, res: Response) => {
+    const id = String(req.params.id || '');
+    if (!deleteAdminSectionPost(id)) {
+      res.status(404).json({ error: 'Section post not found.' });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
   app.patch('/api/admin/artist-submissions/:id', requireAuth(['admin']), (req: AuthenticatedRequest, res: Response) => {
     const id = String(req.params.id || '');
     const status = cleanStr(req.body.status, 30) as ReviewStatus;
@@ -443,13 +625,37 @@ async function createServer() {
     const baseViews = typeof req.body.baseViews === 'number' ? req.body.baseViews : undefined;
     const liveRatePerSec = typeof req.body.liveRatePerSec === 'number' ? req.body.liveRatePerSec : undefined;
     const adminNote = typeof req.body.adminNote === 'string' ? cleanStr(req.body.adminNote, 400) : undefined;
+    const songTitle = typeof req.body.songTitle === 'string' ? cleanStr(req.body.songTitle, 160) : undefined;
+    const platform = typeof req.body.platform === 'string' ? cleanStr(req.body.platform, 80) : undefined;
+    const contentLink = typeof req.body.contentLink === 'string' ? cleanStr(req.body.contentLink, 400) : undefined;
+    if (contentLink && !isValidHttpUrl(contentLink)) {
+      res.status(400).json({ error: 'Content link must begin with http:// or https://.' });
+      return;
+    }
 
-    const updated = reviewArtistSubmission(id, { status, adminNote, baseViews, liveRatePerSec });
+    const updated = reviewArtistSubmission(id, {
+      status,
+      adminNote,
+      baseViews,
+      liveRatePerSec,
+      songTitle: songTitle || undefined,
+      platform: platform || undefined,
+      contentLink: contentLink || undefined,
+    });
     if (!updated) {
       res.status(404).json({ error: 'Artist submission not found.' });
       return;
     }
     res.json({ ok: true, submission: updated });
+  });
+
+  app.delete('/api/admin/artist-submissions/:id', requireAuth(['admin']), (req: AuthenticatedRequest, res: Response) => {
+    const id = String(req.params.id || '');
+    if (!deleteArtistSubmission(id)) {
+      res.status(404).json({ error: 'Artist submission not found.' });
+      return;
+    }
+    res.json({ ok: true });
   });
 
   app.patch('/api/admin/creator-posts/:id', requireAuth(['admin']), (req: AuthenticatedRequest, res: Response) => {
@@ -462,7 +668,15 @@ async function createServer() {
     const baseViews = typeof req.body.baseViews === 'number' ? req.body.baseViews : undefined;
     const liveRatePerSec = typeof req.body.liveRatePerSec === 'number' ? req.body.liveRatePerSec : undefined;
     const bonusEarningsUsd = typeof req.body.bonusEarningsUsd === 'number' ? req.body.bonusEarningsUsd : undefined;
+    const earningPer1kViewsUsd = typeof req.body.earningPer1kViewsUsd === 'number' ? req.body.earningPer1kViewsUsd : undefined;
     const adminNote = typeof req.body.adminNote === 'string' ? cleanStr(req.body.adminNote, 400) : undefined;
+    const title = typeof req.body.title === 'string' ? cleanStr(req.body.title, 160) : undefined;
+    const platform = typeof req.body.platform === 'string' ? cleanStr(req.body.platform, 60) : undefined;
+    const contentUrl = typeof req.body.contentUrl === 'string' ? cleanStr(req.body.contentUrl, 400) : undefined;
+    if (contentUrl && !isValidHttpUrl(contentUrl)) {
+      res.status(400).json({ error: 'Content URL must begin with http:// or https://.' });
+      return;
+    }
 
     const updated = reviewCreatorPost(id, {
       status,
@@ -470,12 +684,64 @@ async function createServer() {
       baseViews,
       liveRatePerSec,
       bonusEarningsUsd,
+      earningPer1kViewsUsd,
+      title: title || undefined,
+      platform: platform || undefined,
+      contentUrl: contentUrl || undefined,
     });
     if (!updated) {
       res.status(404).json({ error: 'Creator post not found.' });
       return;
     }
     res.json({ ok: true, post: updated });
+  });
+
+  app.delete('/api/admin/creator-posts/:id', requireAuth(['admin']), (req: AuthenticatedRequest, res: Response) => {
+    const id = String(req.params.id || '');
+    if (!deleteCreatorPost(id)) {
+      res.status(404).json({ error: 'Creator post not found.' });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  app.delete('/api/admin/creators/:id', requireAuth(['admin']), (req: AuthenticatedRequest, res: Response) => {
+    const id = String(req.params.id || '');
+    if (!deleteCreatorAccount(id)) {
+      res.status(404).json({ error: 'Creator account not found.' });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  app.delete('/api/admin/artists/:id', requireAuth(['admin']), (req: AuthenticatedRequest, res: Response) => {
+    const id = String(req.params.id || '');
+    if (!deleteArtistAccount(id)) {
+      res.status(404).json({ error: 'Artist account not found.' });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  app.patch('/api/admin/inquiries/:kind/:id', requireAuth(['admin']), (req: AuthenticatedRequest, res: Response) => {
+    const kind = String(req.params.kind || '') as 'collaboration' | 'partner' | 'sponsor';
+    const id = String(req.params.id || '');
+    if (!['collaboration', 'partner', 'sponsor'].includes(kind)) {
+      res.status(400).json({ error: 'Invalid inquiry type.' });
+      return;
+    }
+    const status = cleanStr(req.body.status, 30) as ReviewStatus;
+    if (!['pending_review', 'approved', 'rejected'].includes(status)) {
+      res.status(400).json({ error: 'Invalid status.' });
+      return;
+    }
+    const adminNote = typeof req.body.adminNote === 'string' ? cleanStr(req.body.adminNote, 400) : undefined;
+    const updated = reviewInquiryRecord(kind, id, status, adminNote);
+    if (!updated) {
+      res.status(404).json({ error: 'Inquiry not found.' });
+      return;
+    }
+    res.json({ ok: true, inquiry: updated });
   });
 
   app.post('/api/admin/payouts/:creatorId', requireAuth(['admin']), (req: AuthenticatedRequest, res: Response) => {

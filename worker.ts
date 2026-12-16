@@ -1,3 +1,5 @@
+import { askDobeAssistant } from './server/dobeAi';
+
 interface D1PreparedStatementLike {
   bind(...values: unknown[]): D1PreparedStatementLike;
   first<T = Record<string, unknown>>(colName?: string): Promise<T | null>;
@@ -24,6 +26,56 @@ export interface Env {
   KV?: KVNamespaceLike;
   ADMIN_PASSCODE?: string;
   SESSION_SECRET?: string;
+  GEMINI_API_KEY?: string;
+}
+
+type SectionTarget =
+  | 'home'
+  | 'artists'
+  | 'creator-network'
+  | 'featured-creators'
+  | 'industry-partners'
+  | 'sponsorship';
+
+interface HomePortalCardConfig {
+  id: string;
+  eyebrow: string;
+  title: string;
+  description: string;
+  ctaLabel: string;
+  path: string;
+}
+
+interface SiteContentConfig {
+  heroEyebrow: string;
+  heroTitle: string;
+  heroSubtitle: string;
+  heroPrimaryBtn: string;
+  heroSecondaryBtn: string;
+  heroTertiaryBtn: string;
+  heroBadgeLeft: string;
+  heroBadgeRight: string;
+  cards: HomePortalCardConfig[];
+  featuredSectionEyebrow: string;
+  featuredSectionTitle: string;
+  finalCtaTitle: string;
+  finalCtaSubtitle: string;
+  finalCtaPrimaryBtn: string;
+  finalCtaSecondaryBtn: string;
+  footerTagline: string;
+  footerSubtext: string;
+}
+
+interface AdminSectionPost {
+  id: string;
+  section: SectionTarget;
+  badge: string;
+  title: string;
+  description: string;
+  linkLabel?: string;
+  linkUrl?: string;
+  isActive: boolean;
+  createdAt: string;
 }
 
 type ReviewStatus = 'pending_review' | 'approved' | 'rejected';
@@ -131,6 +183,8 @@ interface PayoutRecord {
 
 interface DatabaseSchema {
   adminCredential: { hash: string; salt: string; claimedAt: string } | null;
+  siteConfig: SiteContentConfig;
+  section_posts: AdminSectionPost[];
   creator_accounts: CreatorAccountRecord[];
   creator_posts: CreatorPostRecord[];
   artist_accounts: ArtistAccountRecord[];
@@ -150,7 +204,8 @@ interface DatabaseSchema {
     campaignBrief: string;
     proposedTimeline: string;
     proposedBudget: string;
-    status: 'pending_review';
+    status: ReviewStatus;
+    adminNote?: string;
     createdAt: string;
   }>;
   industry_partners: Array<{
@@ -164,7 +219,8 @@ interface DatabaseSchema {
     organizationType: string;
     proposedCollaboration: string;
     additionalInfo: string;
-    status: 'pending_review';
+    status: ReviewStatus;
+    adminNote?: string;
     createdAt: string;
   }>;
   sponsorship_inquiries: Array<{
@@ -177,7 +233,8 @@ interface DatabaseSchema {
     programme: string;
     proposedBudget: string;
     message: string;
-    status: 'pending_review';
+    status: ReviewStatus;
+    adminNote?: string;
     createdAt: string;
   }>;
   contact_messages: Array<{
@@ -309,9 +366,62 @@ function getSessionSecret(env: Env): string {
   return ephemeralFallbackSecret;
 }
 
+const DEFAULT_SITE_CONFIG: SiteContentConfig = {
+  heroEyebrow: 'African Creator Economy & Music Platform',
+  heroTitle: 'WE MAKE MUSIC TRAVEL.',
+  heroSubtitle:
+    'Connecting African music, creators, brands and opportunities. Create your account, submit content links, track live counts, and get paid every 26th of the month.',
+  heroPrimaryBtn: 'Creator Account & Dashboard',
+  heroSecondaryBtn: 'For Artists',
+  heroTertiaryBtn: 'Featured Creators',
+  heroBadgeLeft: 'Monthly Creator Payouts · Every 26th',
+  heroBadgeRight: '15m–24h Link Review · 24/7 Live',
+  cards: [
+    {
+      id: 'card-creators',
+      eyebrow: '01 · Creators',
+      title: 'Creator Profile & Live Earnings',
+      description:
+        'Create your creator account, post campaign links, view your live views and earnings counter, and receive monthly payouts on the 26th of every month.',
+      ctaLabel: 'Open Creator Portal',
+      path: '/creator-network',
+    },
+    {
+      id: 'card-artists',
+      eyebrow: '02 · For Artists',
+      title: '15m–24h Link Review & Live Counts',
+      description:
+        'Submit your music or content link for review. Status stays pending during the 15-minute to 24-hour check, then starts live counting once approved.',
+      ctaLabel: 'Open Artist Portal',
+      path: '/artists',
+    },
+    {
+      id: 'card-partners',
+      eyebrow: '03 · Brands & Sponsors',
+      title: 'Industry Partners & Sponsorship',
+      description:
+        'Collaborate with labels, distributors, brands, and sponsors to fund emerging African creators and coordinated music movement campaigns.',
+      ctaLabel: 'Explore Partnerships',
+      path: '/sponsorship',
+    },
+  ],
+  featuredSectionEyebrow: 'VYBZ Featured Creators',
+  featuredSectionTitle: 'Sample Creator Showcase',
+  finalCtaTitle: 'Ready to start?',
+  finalCtaSubtitle:
+    'Create your Creator account to track live earnings, or sign in as an Artist to submit your track link for review.',
+  finalCtaPrimaryBtn: 'Create Creator Account',
+  finalCtaSecondaryBtn: 'Submit Artist Link',
+  footerTagline: 'WE MAKE MUSIC TRAVEL.',
+  footerSubtext:
+    'African Creator Economy & Music Opportunities Platform. Creator payouts processed monthly on the 26th of every month.',
+};
+
 function createEmptyDb(): DatabaseSchema {
   return {
     adminCredential: null,
+    siteConfig: DEFAULT_SITE_CONFIG,
+    section_posts: [],
     creator_accounts: [],
     creator_posts: [],
     artist_accounts: [],
@@ -322,6 +432,23 @@ function createEmptyDb(): DatabaseSchema {
     industry_partners: [],
     sponsorship_inquiries: [],
     contact_messages: [],
+  };
+}
+
+function hydrateDb(parsed: Partial<DatabaseSchema>): DatabaseSchema {
+  const base = createEmptyDb();
+  return {
+    ...base,
+    ...parsed,
+    siteConfig: {
+      ...DEFAULT_SITE_CONFIG,
+      ...(parsed.siteConfig || {}),
+      cards:
+        Array.isArray(parsed.siteConfig?.cards) && parsed.siteConfig.cards.length > 0
+          ? parsed.siteConfig.cards
+          : DEFAULT_SITE_CONFIG.cards,
+    },
+    section_posts: Array.isArray(parsed.section_posts) ? parsed.section_posts : [],
   };
 }
 
@@ -341,7 +468,7 @@ async function readStore(env: Env): Promise<DatabaseSchema> {
       .first<{ value: string }>();
     if (!row?.value) return createEmptyDb();
     try {
-      return { ...createEmptyDb(), ...(JSON.parse(row.value) as Partial<DatabaseSchema>) };
+      return hydrateDb(JSON.parse(row.value) as Partial<DatabaseSchema>);
     } catch {
       return createEmptyDb();
     }
@@ -351,7 +478,7 @@ async function readStore(env: Env): Promise<DatabaseSchema> {
     const raw = await env.KV.get('vybz_state_main');
     if (!raw) return createEmptyDb();
     try {
-      return { ...createEmptyDb(), ...(JSON.parse(raw) as Partial<DatabaseSchema>) };
+      return hydrateDb(JSON.parse(raw) as Partial<DatabaseSchema>);
     } catch {
       return createEmptyDb();
     }
@@ -720,6 +847,48 @@ export default {
         complianceNotice:
           'Donation processing is intentionally inactive pending formal legal structure, financial controls, and fundraising compliance.',
       });
+    }
+
+    if (method === 'GET' && pathname === '/api/site-content') {
+      const db = await readStore(env);
+      return json({
+        siteConfig: db.siteConfig,
+        sectionPosts: db.section_posts
+          .filter((p) => p.isActive)
+          .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)),
+      });
+    }
+
+    if (method === 'POST' && pathname === '/api/dobe-chat') {
+      const body = await readJsonBody(request);
+      if (!body) return json({ error: 'Invalid JSON request.' }, 400);
+      const rawMessages = Array.isArray(body.messages) ? body.messages : [];
+      const messages = rawMessages
+        .map((m: unknown) => {
+          const item = (m || {}) as { role?: unknown; text?: unknown };
+          return {
+            role: (item.role === 'assistant' ? 'assistant' : 'user') as 'user' | 'assistant',
+            text: cleanStr(item.text, 2000),
+          };
+        })
+        .filter((m: { text: string }) => m.text.length > 0);
+      if (messages.length === 0) {
+        return json({ error: 'Please write a message to Chat with DOBE.' }, 400);
+      }
+      try {
+        const reply = await askDobeAssistant(env.GEMINI_API_KEY, messages);
+        return json({ ok: true, reply });
+      } catch (err) {
+        return json(
+          {
+            error:
+              err instanceof Error
+                ? err.message
+                : 'DOBE AI Assistant could not respond right now. Please contact WhatsApp Support (+256 761 374126).',
+          },
+          502,
+        );
+      }
     }
 
     // ==================== CREATOR ACCOUNTS ====================
@@ -1208,6 +1377,8 @@ export default {
         });
 
       return json({
+        siteConfig: db.siteConfig,
+        sectionPosts: db.section_posts.slice().sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)),
         payoutSchedule: getNext26thPayoutInfo(),
         summary: {
           totalCreators: creators.length,
@@ -1233,10 +1404,172 @@ export default {
       });
     }
 
-    if (method === 'PATCH' && pathname.startsWith('/api/admin/artist-submissions/')) {
+    if (method === 'PATCH' && pathname === '/api/admin/site-config') {
+      const auth = await authenticateRequest(request, env, ['admin']);
+      if (auth instanceof Response) return auth;
+      const body = await readJsonBody(request);
+      if (!body) return json({ error: 'Invalid JSON request.' }, 400);
+
+      const allowedPaths = new Set([
+        '/',
+        '/artists',
+        '/creator-network',
+        '/featured-creators',
+        '/industry-partners',
+        '/sponsorship',
+        '/support-african-creators',
+        '/about',
+        '/contact',
+      ]);
+      const db = await readStore(env);
+      const stringFields: Array<keyof SiteContentConfig> = [
+        'heroEyebrow',
+        'heroTitle',
+        'heroSubtitle',
+        'heroPrimaryBtn',
+        'heroSecondaryBtn',
+        'heroTertiaryBtn',
+        'heroBadgeLeft',
+        'heroBadgeRight',
+        'featuredSectionEyebrow',
+        'featuredSectionTitle',
+        'finalCtaTitle',
+        'finalCtaSubtitle',
+        'finalCtaPrimaryBtn',
+        'finalCtaSecondaryBtn',
+        'footerTagline',
+        'footerSubtext',
+      ];
+      for (const key of stringFields) {
+        if (typeof body[key] === 'string') {
+          (db.siteConfig as unknown as Record<string, unknown>)[key] = cleanStr(body[key], 500);
+        }
+      }
+      if (Array.isArray(body.cards)) {
+        db.siteConfig.cards = body.cards.slice(0, 6).map((c: unknown, idx: number) => {
+          const item = (c || {}) as Record<string, unknown>;
+          const rawPath = cleanStr(item.path, 80);
+          return {
+            id: cleanStr(item.id, 60) || `card-${idx + 1}`,
+            eyebrow: cleanStr(item.eyebrow, 80),
+            title: cleanStr(item.title, 120),
+            description: cleanStr(item.description, 400),
+            ctaLabel: cleanStr(item.ctaLabel, 80),
+            path: allowedPaths.has(rawPath) ? rawPath : '/creator-network',
+          };
+        });
+      }
+      await writeStore(env, db);
+      return json({ ok: true, siteConfig: db.siteConfig });
+    }
+
+    if (method === 'POST' && pathname === '/api/admin/section-posts') {
+      const auth = await authenticateRequest(request, env, ['admin']);
+      if (auth instanceof Response) return auth;
+      const body = await readJsonBody(request);
+      if (!body) return json({ error: 'Invalid JSON request.' }, 400);
+
+      const validSections = new Set<SectionTarget>([
+        'home',
+        'artists',
+        'creator-network',
+        'featured-creators',
+        'industry-partners',
+        'sponsorship',
+      ]);
+      const section = cleanStr(body.section, 50) as SectionTarget;
+      const badge = cleanStr(body.badge, 80) || 'Official Update';
+      const title = cleanStr(body.title, 160);
+      const description = cleanStr(body.description, 800);
+      const linkLabel = cleanStr(body.linkLabel, 80);
+      const linkUrl = cleanStr(body.linkUrl, 400);
+      const isActive = body.isActive !== false;
+
+      if (!validSections.has(section) || !title || !description) {
+        return json({ error: 'Valid section, title, and description are required.' }, 400);
+      }
+      if (linkUrl && !linkUrl.startsWith('/') && !isValidHttpUrl(linkUrl)) {
+        return json({ error: 'Optional link must be a site path (/...) or http(s) URL.' }, 400);
+      }
+
+      const db = await readStore(env);
+      const post: AdminSectionPost = {
+        id: crypto.randomUUID(),
+        section,
+        badge,
+        title,
+        description,
+        linkLabel: linkLabel || undefined,
+        linkUrl: linkUrl || undefined,
+        isActive,
+        createdAt: new Date().toISOString(),
+      };
+      db.section_posts.push(post);
+      await writeStore(env, db);
+      return json({ ok: true, post }, 201);
+    }
+
+    if ((method === 'PATCH' || method === 'DELETE') && pathname.startsWith('/api/admin/section-posts/')) {
+      const auth = await authenticateRequest(request, env, ['admin']);
+      if (auth instanceof Response) return auth;
+      const id = pathname.slice('/api/admin/section-posts/'.length);
+      const db = await readStore(env);
+
+      if (method === 'DELETE') {
+        const before = db.section_posts.length;
+        db.section_posts = db.section_posts.filter((p) => p.id !== id);
+        if (db.section_posts.length === before) return json({ error: 'Section post not found.' }, 404);
+        await writeStore(env, db);
+        return json({ ok: true });
+      }
+
+      const body = await readJsonBody(request);
+      if (!body) return json({ error: 'Invalid JSON request.' }, 400);
+      const target = db.section_posts.find((p) => p.id === id);
+      if (!target) return json({ error: 'Section post not found.' }, 404);
+
+      const validSections = new Set<SectionTarget>([
+        'home',
+        'artists',
+        'creator-network',
+        'featured-creators',
+        'industry-partners',
+        'sponsorship',
+      ]);
+      const section = cleanStr(body.section, 50) as SectionTarget;
+      if (section && validSections.has(section)) target.section = section;
+      if (typeof body.badge === 'string') target.badge = cleanStr(body.badge, 80);
+      if (typeof body.title === 'string') target.title = cleanStr(body.title, 160);
+      if (typeof body.description === 'string') target.description = cleanStr(body.description, 800);
+      if (typeof body.linkLabel === 'string') target.linkLabel = cleanStr(body.linkLabel, 80) || undefined;
+      if (typeof body.linkUrl === 'string') {
+        const linkUrl = cleanStr(body.linkUrl, 400);
+        if (linkUrl && !linkUrl.startsWith('/') && !isValidHttpUrl(linkUrl)) {
+          return json({ error: 'Optional link must be a site path (/...) or http(s) URL.' }, 400);
+        }
+        target.linkUrl = linkUrl || undefined;
+      }
+      if (typeof body.isActive === 'boolean') target.isActive = body.isActive;
+      await writeStore(env, db);
+      return json({ ok: true, post: target });
+    }
+
+    if ((method === 'PATCH' || method === 'DELETE') && pathname.startsWith('/api/admin/artist-submissions/')) {
       const auth = await authenticateRequest(request, env, ['admin']);
       if (auth instanceof Response) return auth;
       const id = pathname.slice('/api/admin/artist-submissions/'.length);
+      const db = await readStore(env);
+
+      if (method === 'DELETE') {
+        const before = db.artist_submissions.length;
+        db.artist_submissions = db.artist_submissions.filter((s) => s.id !== id);
+        if (db.artist_submissions.length === before) {
+          return json({ error: 'Artist submission not found.' }, 404);
+        }
+        await writeStore(env, db);
+        return json({ ok: true });
+      }
+
       const body = await readJsonBody(request);
       if (!body) return json({ error: 'Invalid JSON request.' }, 400);
 
@@ -1245,17 +1578,37 @@ export default {
         return json({ error: 'Invalid review status.' }, 400);
       }
 
-      const db = await readStore(env);
       const target = db.artist_submissions.find((s) => s.id === id);
       if (!target) return json({ error: 'Artist submission not found.' }, 404);
 
       target.status = status;
       if (typeof body.adminNote === 'string') target.adminNote = cleanStr(body.adminNote, 400);
+      if (typeof body.songTitle === 'string' && cleanStr(body.songTitle, 160)) {
+        target.songTitle = cleanStr(body.songTitle, 160);
+      }
+      if (typeof body.platform === 'string' && cleanStr(body.platform, 80)) {
+        target.platform = cleanStr(body.platform, 80);
+      }
+      if (typeof body.contentLink === 'string' && cleanStr(body.contentLink, 400)) {
+        const link = cleanStr(body.contentLink, 400);
+        if (!isValidHttpUrl(link)) return json({ error: 'Content link must begin with http:// or https://.' }, 400);
+        target.contentLink = link;
+      }
 
       if (status === 'approved') {
         if (!target.approvedAt) target.approvedAt = new Date().toISOString();
-        target.baseViews = target.baseViews > 0 ? target.baseViews : 1;
-        target.liveRatePerSec = target.liveRatePerSec > 0 ? target.liveRatePerSec : 0.4;
+        target.baseViews =
+          typeof body.baseViews === 'number' && body.baseViews >= 0
+            ? body.baseViews
+            : target.baseViews > 0
+              ? target.baseViews
+              : 1;
+        target.liveRatePerSec =
+          typeof body.liveRatePerSec === 'number' && body.liveRatePerSec >= 0
+            ? body.liveRatePerSec
+            : target.liveRatePerSec > 0
+              ? target.liveRatePerSec
+              : 0.4;
       } else {
         target.approvedAt = undefined;
         target.baseViews = 0;
@@ -1266,10 +1619,22 @@ export default {
       return json({ ok: true, submission: { ...target, liveViews: computeLiveViews(target) } });
     }
 
-    if (method === 'PATCH' && pathname.startsWith('/api/admin/creator-posts/')) {
+    if ((method === 'PATCH' || method === 'DELETE') && pathname.startsWith('/api/admin/creator-posts/')) {
       const auth = await authenticateRequest(request, env, ['admin']);
       if (auth instanceof Response) return auth;
       const id = pathname.slice('/api/admin/creator-posts/'.length);
+      const db = await readStore(env);
+
+      if (method === 'DELETE') {
+        const before = db.creator_posts.length;
+        db.creator_posts = db.creator_posts.filter((p) => p.id !== id);
+        if (db.creator_posts.length === before) {
+          return json({ error: 'Creator post not found.' }, 404);
+        }
+        await writeStore(env, db);
+        return json({ ok: true });
+      }
+
       const body = await readJsonBody(request);
       if (!body) return json({ error: 'Invalid JSON request.' }, 400);
 
@@ -1278,18 +1643,45 @@ export default {
         return json({ error: 'Invalid review status.' }, 400);
       }
 
-      const db = await readStore(env);
       const target = db.creator_posts.find((p) => p.id === id);
       if (!target) return json({ error: 'Creator post not found.' }, 404);
 
       target.status = status;
       if (typeof body.adminNote === 'string') target.adminNote = cleanStr(body.adminNote, 400);
+      if (typeof body.title === 'string' && cleanStr(body.title, 160)) {
+        target.title = cleanStr(body.title, 160);
+      }
+      if (typeof body.platform === 'string' && cleanStr(body.platform, 60)) {
+        target.platform = cleanStr(body.platform, 60);
+      }
+      if (typeof body.contentUrl === 'string' && cleanStr(body.contentUrl, 400)) {
+        const link = cleanStr(body.contentUrl, 400);
+        if (!isValidHttpUrl(link)) return json({ error: 'Content URL must begin with http:// or https://.' }, 400);
+        target.contentUrl = link;
+      }
 
       if (status === 'approved') {
         if (!target.approvedAt) target.approvedAt = new Date().toISOString();
-        target.baseViews = target.baseViews > 0 ? target.baseViews : 1;
-        target.liveRatePerSec = target.liveRatePerSec > 0 ? target.liveRatePerSec : 0.5;
-        if (target.bonusEarningsUsd === 0) target.bonusEarningsUsd = 3.0;
+        target.baseViews =
+          typeof body.baseViews === 'number' && body.baseViews >= 0
+            ? body.baseViews
+            : target.baseViews > 0
+              ? target.baseViews
+              : 1;
+        target.liveRatePerSec =
+          typeof body.liveRatePerSec === 'number' && body.liveRatePerSec >= 0
+            ? body.liveRatePerSec
+            : target.liveRatePerSec > 0
+              ? target.liveRatePerSec
+              : 0.5;
+        if (typeof body.bonusEarningsUsd === 'number' && body.bonusEarningsUsd >= 0) {
+          target.bonusEarningsUsd = body.bonusEarningsUsd;
+        } else if (target.bonusEarningsUsd === 0) {
+          target.bonusEarningsUsd = 3.0;
+        }
+        if (typeof body.earningPer1kViewsUsd === 'number' && body.earningPer1kViewsUsd >= 0) {
+          target.earningPer1kViewsUsd = body.earningPer1kViewsUsd;
+        }
       } else {
         target.approvedAt = undefined;
         target.baseViews = 0;
@@ -1306,6 +1698,62 @@ export default {
           earningsUsd: computePostEarningsUsd(target),
         },
       });
+    }
+
+    if (method === 'DELETE' && pathname.startsWith('/api/admin/creators/')) {
+      const auth = await authenticateRequest(request, env, ['admin']);
+      if (auth instanceof Response) return auth;
+      const id = pathname.slice('/api/admin/creators/'.length);
+      const db = await readStore(env);
+      const before = db.creator_accounts.length;
+      db.creator_accounts = db.creator_accounts.filter((c) => c.id !== id);
+      if (db.creator_accounts.length === before) return json({ error: 'Creator account not found.' }, 404);
+      db.creator_posts = db.creator_posts.filter((p) => p.creatorId !== id);
+      await writeStore(env, db);
+      return json({ ok: true });
+    }
+
+    if (method === 'DELETE' && pathname.startsWith('/api/admin/artists/')) {
+      const auth = await authenticateRequest(request, env, ['admin']);
+      if (auth instanceof Response) return auth;
+      const id = pathname.slice('/api/admin/artists/'.length);
+      const db = await readStore(env);
+      const before = db.artist_accounts.length;
+      db.artist_accounts = db.artist_accounts.filter((a) => a.id !== id);
+      if (db.artist_accounts.length === before) return json({ error: 'Artist account not found.' }, 404);
+      db.artist_submissions = db.artist_submissions.filter((s) => s.artistId !== id);
+      await writeStore(env, db);
+      return json({ ok: true });
+    }
+
+    if (method === 'PATCH' && pathname.startsWith('/api/admin/inquiries/')) {
+      const auth = await authenticateRequest(request, env, ['admin']);
+      if (auth instanceof Response) return auth;
+      const rest = pathname.slice('/api/admin/inquiries/'.length).split('/');
+      const kind = rest[0] as 'collaboration' | 'partner' | 'sponsor';
+      const id = rest[1] || '';
+      if (!['collaboration', 'partner', 'sponsor'].includes(kind) || !id) {
+        return json({ error: 'Invalid inquiry path.' }, 400);
+      }
+      const body = await readJsonBody(request);
+      if (!body) return json({ error: 'Invalid JSON request.' }, 400);
+      const status = cleanStr(body.status, 30) as ReviewStatus;
+      if (!['pending_review', 'approved', 'rejected'].includes(status)) {
+        return json({ error: 'Invalid status.' }, 400);
+      }
+      const db = await readStore(env);
+      const list =
+        kind === 'collaboration'
+          ? db.collaboration_requests
+          : kind === 'partner'
+            ? db.industry_partners
+            : db.sponsorship_inquiries;
+      const target = list.find((item) => item.id === id);
+      if (!target) return json({ error: 'Inquiry not found.' }, 404);
+      target.status = status;
+      if (typeof body.adminNote === 'string') target.adminNote = cleanStr(body.adminNote, 400);
+      await writeStore(env, db);
+      return json({ ok: true, inquiry: target });
     }
 
     if (method === 'POST' && pathname.startsWith('/api/admin/payouts/')) {

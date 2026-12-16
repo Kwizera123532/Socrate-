@@ -1,11 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Menu, X, ChevronDown } from 'lucide-react';
-import { RoutePath } from '../types/platform';
-import { CONTACT_PLACEHOLDERS } from '../content/platformContent';
+import { RoutePath, SiteContentConfig } from '../types/platform';
+import { CONTACT_PLACEHOLDERS, DEFAULT_SITE_CONFIG } from '../content/platformContent';
+import { DobeChatWidget } from './DobeChatWidget';
 
 interface LayoutProps {
   currentPath: RoutePath | '404';
   onNavigate: (path: RoutePath) => void;
+  siteConfig?: SiteContentConfig;
   children: React.ReactNode;
 }
 
@@ -72,7 +74,6 @@ const ALL_PAGES: { label: string; path: RoutePath; group: string }[] = [
   { label: 'For Artists', path: '/artists', group: 'Music & Creators' },
   { label: 'Creator Account & Dashboard', path: '/creator-network', group: 'Music & Creators' },
   { label: 'Featured Creators', path: '/featured-creators', group: 'Music & Creators' },
-  { label: 'Admin Console', path: '/admin', group: 'Management' },
   { label: 'Industry Partners', path: '/industry-partners', group: 'Partners & Impact' },
   { label: 'Sponsorship', path: '/sponsorship', group: 'Partners & Impact' },
   { label: 'Support African Creators', path: '/support-african-creators', group: 'Partners & Impact' },
@@ -80,7 +81,12 @@ const ALL_PAGES: { label: string; path: RoutePath; group: string }[] = [
   { label: 'Contact', path: '/contact', group: 'Organization' },
 ];
 
-export function Layout({ currentPath, onNavigate, children }: LayoutProps) {
+export function Layout({
+  currentPath,
+  onNavigate,
+  siteConfig = DEFAULT_SITE_CONFIG,
+  children,
+}: LayoutProps) {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [openDropdown, setOpenDropdown] = useState<'creators' | 'partners' | 'company' | null>(null);
   const navRef = useRef<HTMLDivElement>(null);
@@ -201,14 +207,14 @@ export function Layout({ currentPath, onNavigate, children }: LayoutProps) {
 
             <button
               type="button"
-              onClick={() => navigate('/admin')}
+              onClick={() => navigate('/contact')}
               className={`whitespace-nowrap shrink-0 py-1.5 transition-colors hover:text-white focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#25F4EE] ${
-                currentPath === '/admin'
-                  ? 'text-[#FE2C55] underline underline-offset-8 decoration-2'
+                currentPath === '/contact'
+                  ? 'text-[#25F4EE] underline underline-offset-8 decoration-2'
                   : 'text-white/80'
               }`}
             >
-              Admin
+              Contact
             </button>
           </nav>
 
@@ -239,7 +245,7 @@ export function Layout({ currentPath, onNavigate, children }: LayoutProps) {
       {mobileOpen && (
         <div className="lg:hidden fixed inset-x-0 top-16 bottom-0 z-30 bg-[#000000] border-t border-white/10 overflow-y-auto px-5 py-6">
           <nav aria-label="Mobile navigation" className="max-w-lg mx-auto space-y-6">
-            {['Platform', 'Music & Creators', 'Management', 'Partners & Impact', 'Organization'].map(
+            {['Platform', 'Music & Creators', 'Partners & Impact', 'Organization'].map(
               (groupName) => {
                 const items = ALL_PAGES.filter((p) => p.group === groupName);
                 return (
@@ -295,10 +301,9 @@ export function Layout({ currentPath, onNavigate, children }: LayoutProps) {
               >
                 VYBZ NETWORK
               </button>
-              <p className="text-sm font-bold text-[#25F4EE]">WE MAKE MUSIC TRAVEL.</p>
+              <p className="text-sm font-bold text-[#25F4EE]">{siteConfig.footerTagline}</p>
               <p className="text-sm text-white/65 leading-relaxed max-w-sm">
-                African Creator Economy &amp; Music Opportunities Platform. Creator payouts
-                processed monthly on the 26th of every month.
+                {siteConfig.footerSubtext}
               </p>
             </div>
 
@@ -323,11 +328,6 @@ export function Layout({ currentPath, onNavigate, children }: LayoutProps) {
                 <li>
                   <button type="button" onClick={() => navigate('/featured-creators')} className="hover:text-white transition-colors">
                     Featured Creators
-                  </button>
-                </li>
-                <li>
-                  <button type="button" onClick={() => navigate('/admin')} className="hover:text-[#FE2C55] transition-colors">
-                    Admin Console
                   </button>
                 </li>
               </ul>
@@ -365,9 +365,19 @@ export function Layout({ currentPath, onNavigate, children }: LayoutProps) {
             </div>
 
             <div className="lg:col-span-3 space-y-2 text-xs text-white/60">
-              <h2 className="text-xs font-semibold text-white/50">Channels (Placeholders)</h2>
+              <h2 className="text-xs font-semibold text-white/50">24/7 Support &amp; Channels</h2>
+              <p>
+                WhatsApp Support:{' '}
+                <a
+                  href="https://wa.me/256761374126"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-emerald-400 hover:underline font-semibold"
+                >
+                  +256 761 374126
+                </a>
+              </p>
               <p>Email: {CONTACT_PLACEHOLDERS.email}</p>
-              <p>WhatsApp: {CONTACT_PLACEHOLDERS.whatsapp}</p>
               <p className="pt-2 text-white/45">
                 Creator Payout Cycle: 26th of every month · Artist Review Window: 15 min – 24 hrs
               </p>
@@ -376,10 +386,21 @@ export function Layout({ currentPath, onNavigate, children }: LayoutProps) {
 
           <div className="pt-6 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 text-xs text-white/45">
             <p>&copy; {new Date().getFullYear()} VYBZ NETWORK. All rights reserved.</p>
-            <p>Featured creator showcase cards are illustrative samples only.</p>
+            <div className="flex items-center gap-4">
+              <span>Featured creator showcase cards are illustrative samples only.</span>
+              <button
+                type="button"
+                onClick={() => navigate('/admin')}
+                className="font-mono text-[11px] tracking-widest text-white/35 hover:text-[#25F4EE] transition-colors"
+              >
+                DEBENJO
+              </button>
+            </div>
           </div>
         </div>
       </footer>
+
+      <DobeChatWidget />
     </div>
   );
 }

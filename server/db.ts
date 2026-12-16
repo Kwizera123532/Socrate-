@@ -103,6 +103,55 @@ export interface PayoutRecord {
   createdAt: string;
 }
 
+export type SectionTarget =
+  | 'home'
+  | 'artists'
+  | 'creator-network'
+  | 'featured-creators'
+  | 'industry-partners'
+  | 'sponsorship';
+
+export interface HomePortalCardConfig {
+  id: string;
+  eyebrow: string;
+  title: string;
+  description: string;
+  ctaLabel: string;
+  path: string;
+}
+
+export interface SiteContentConfig {
+  heroEyebrow: string;
+  heroTitle: string;
+  heroSubtitle: string;
+  heroPrimaryBtn: string;
+  heroSecondaryBtn: string;
+  heroTertiaryBtn: string;
+  heroBadgeLeft: string;
+  heroBadgeRight: string;
+  cards: HomePortalCardConfig[];
+  featuredSectionEyebrow: string;
+  featuredSectionTitle: string;
+  finalCtaTitle: string;
+  finalCtaSubtitle: string;
+  finalCtaPrimaryBtn: string;
+  finalCtaSecondaryBtn: string;
+  footerTagline: string;
+  footerSubtext: string;
+}
+
+export interface AdminSectionPost {
+  id: string;
+  section: SectionTarget;
+  badge: string;
+  title: string;
+  description: string;
+  linkLabel?: string;
+  linkUrl?: string;
+  isActive: boolean;
+  createdAt: string;
+}
+
 export interface CollaborationRequestRecord {
   id: string;
   referenceId: string;
@@ -116,7 +165,8 @@ export interface CollaborationRequestRecord {
   campaignBrief: string;
   proposedTimeline: string;
   proposedBudget: string;
-  status: 'pending_review';
+  status: ReviewStatus;
+  adminNote?: string;
   createdAt: string;
 }
 
@@ -131,7 +181,8 @@ export interface IndustryPartnerRecord {
   organizationType: string;
   proposedCollaboration: string;
   additionalInfo: string;
-  status: 'pending_review';
+  status: ReviewStatus;
+  adminNote?: string;
   createdAt: string;
 }
 
@@ -145,7 +196,8 @@ export interface SponsorshipInquiryRecord {
   programme: string;
   proposedBudget: string;
   message: string;
-  status: 'pending_review';
+  status: ReviewStatus;
+  adminNote?: string;
   createdAt: string;
 }
 
@@ -184,6 +236,8 @@ export interface PublicCreatorProfile {
 
 interface DatabaseSchema {
   adminCredential: AdminCredentialRecord | null;
+  siteConfig: SiteContentConfig;
+  section_posts: AdminSectionPost[];
   creator_accounts: CreatorAccountRecord[];
   creator_posts: CreatorPostRecord[];
   artist_accounts: ArtistAccountRecord[];
@@ -199,8 +253,61 @@ const DATA_DIR = path.resolve(process.cwd(), 'data');
 const DB_FILE = path.join(DATA_DIR, 'vybz-network-db.json');
 export const UPLOAD_DIR = path.join(DATA_DIR, 'uploads');
 
+export const DEFAULT_SERVER_SITE_CONFIG: SiteContentConfig = {
+  heroEyebrow: 'African Creator Economy & Music Platform',
+  heroTitle: 'WE MAKE MUSIC TRAVEL.',
+  heroSubtitle:
+    'Connecting African music, creators, brands and opportunities. Create your account, submit content links, track live counts, and get paid every 26th of the month.',
+  heroPrimaryBtn: 'Creator Account & Dashboard',
+  heroSecondaryBtn: 'For Artists',
+  heroTertiaryBtn: 'Featured Creators',
+  heroBadgeLeft: 'Monthly Creator Payouts · Every 26th',
+  heroBadgeRight: '15m–24h Link Review · 24/7 Live',
+  cards: [
+    {
+      id: 'card-creators',
+      eyebrow: '01 · Creators',
+      title: 'Creator Profile & Live Earnings',
+      description:
+        'Create your creator account, post campaign links, view your live views and earnings counter, and receive monthly payouts on the 26th of every month.',
+      ctaLabel: 'Open Creator Portal',
+      path: '/creator-network',
+    },
+    {
+      id: 'card-artists',
+      eyebrow: '02 · For Artists',
+      title: '15m–24h Link Review & Live Counts',
+      description:
+        'Submit your music or content link for review. Status stays pending during the 15-minute to 24-hour check, then starts live counting once approved.',
+      ctaLabel: 'Open Artist Portal',
+      path: '/artists',
+    },
+    {
+      id: 'card-partners',
+      eyebrow: '03 · Brands & Sponsors',
+      title: 'Industry Partners & Sponsorship',
+      description:
+        'Collaborate with labels, distributors, brands, and sponsors to fund emerging African creators and coordinated music movement campaigns.',
+      ctaLabel: 'Explore Partnerships',
+      path: '/sponsorship',
+    },
+  ],
+  featuredSectionEyebrow: 'VYBZ Featured Creators',
+  featuredSectionTitle: 'Sample Creator Showcase',
+  finalCtaTitle: 'Ready to start?',
+  finalCtaSubtitle:
+    'Create your Creator account to track live earnings, or sign in as an Artist to submit your track link for review.',
+  finalCtaPrimaryBtn: 'Create Creator Account',
+  finalCtaSecondaryBtn: 'Submit Artist Link',
+  footerTagline: 'WE MAKE MUSIC TRAVEL.',
+  footerSubtext:
+    'African Creator Economy & Music Opportunities Platform. Creator payouts processed monthly on the 26th of every month.',
+};
+
 const EMPTY_DB: DatabaseSchema = {
   adminCredential: null,
+  siteConfig: DEFAULT_SERVER_SITE_CONFIG,
+  section_posts: [],
   creator_accounts: [],
   creator_posts: [],
   artist_accounts: [],
@@ -331,8 +438,18 @@ function readDb(): DatabaseSchema {
   try {
     const raw = fs.readFileSync(DB_FILE, 'utf8');
     const parsed = JSON.parse(raw) as Partial<DatabaseSchema>;
+    const mergedConfig: SiteContentConfig = {
+      ...DEFAULT_SERVER_SITE_CONFIG,
+      ...(parsed.siteConfig || {}),
+      cards:
+        Array.isArray(parsed.siteConfig?.cards) && parsed.siteConfig.cards.length > 0
+          ? parsed.siteConfig.cards
+          : DEFAULT_SERVER_SITE_CONFIG.cards,
+    };
     return {
       adminCredential: parsed.adminCredential ?? null,
+      siteConfig: mergedConfig,
+      section_posts: Array.isArray(parsed.section_posts) ? parsed.section_posts : [],
       creator_accounts: Array.isArray(parsed.creator_accounts) ? parsed.creator_accounts : [],
       creator_posts: Array.isArray(parsed.creator_posts) ? parsed.creator_posts : [],
       artist_accounts: Array.isArray(parsed.artist_accounts) ? parsed.artist_accounts : [],
@@ -859,6 +976,8 @@ export function getAdminOverviewData() {
     });
 
   return {
+    siteConfig: db.siteConfig,
+    sectionPosts: db.section_posts.slice().sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)),
     payoutSchedule: getNext26thPayoutInfo(),
     summary: {
       totalCreators: creators.length,
@@ -884,6 +1003,80 @@ export function getAdminOverviewData() {
   };
 }
 
+export function getPublicSiteContent() {
+  const db = readDb();
+  return {
+    siteConfig: db.siteConfig,
+    sectionPosts: db.section_posts
+      .filter((p) => p.isActive)
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)),
+  };
+}
+
+export function updateSiteContentConfig(updates: Partial<SiteContentConfig>): SiteContentConfig {
+  const db = readDb();
+  db.siteConfig = {
+    ...db.siteConfig,
+    ...updates,
+    cards: Array.isArray(updates.cards) && updates.cards.length > 0 ? updates.cards : db.siteConfig.cards,
+  };
+  writeDb(db);
+  return db.siteConfig;
+}
+
+export function createAdminSectionPost(input: {
+  section: SectionTarget;
+  badge: string;
+  title: string;
+  description: string;
+  linkLabel?: string;
+  linkUrl?: string;
+  isActive: boolean;
+}): AdminSectionPost {
+  const db = readDb();
+  const post: AdminSectionPost = {
+    id: crypto.randomUUID(),
+    section: input.section,
+    badge: input.badge,
+    title: input.title,
+    description: input.description,
+    linkLabel: input.linkLabel || undefined,
+    linkUrl: input.linkUrl || undefined,
+    isActive: input.isActive,
+    createdAt: new Date().toISOString(),
+  };
+  db.section_posts.push(post);
+  writeDb(db);
+  return post;
+}
+
+export function updateAdminSectionPost(
+  postId: string,
+  updates: Partial<Omit<AdminSectionPost, 'id' | 'createdAt'>>,
+): AdminSectionPost | null {
+  const db = readDb();
+  const target = db.section_posts.find((p) => p.id === postId);
+  if (!target) return null;
+  if (updates.section) target.section = updates.section;
+  if (updates.badge !== undefined) target.badge = updates.badge;
+  if (updates.title !== undefined) target.title = updates.title;
+  if (updates.description !== undefined) target.description = updates.description;
+  if (updates.linkLabel !== undefined) target.linkLabel = updates.linkLabel || undefined;
+  if (updates.linkUrl !== undefined) target.linkUrl = updates.linkUrl || undefined;
+  if (typeof updates.isActive === 'boolean') target.isActive = updates.isActive;
+  writeDb(db);
+  return target;
+}
+
+export function deleteAdminSectionPost(postId: string): boolean {
+  const db = readDb();
+  const before = db.section_posts.length;
+  db.section_posts = db.section_posts.filter((p) => p.id !== postId);
+  if (db.section_posts.length === before) return false;
+  writeDb(db);
+  return true;
+}
+
 export function reviewArtistSubmission(
   submissionId: string,
   decision: {
@@ -891,6 +1084,9 @@ export function reviewArtistSubmission(
     adminNote?: string;
     baseViews?: number;
     liveRatePerSec?: number;
+    songTitle?: string;
+    platform?: string;
+    contentLink?: string;
   },
 ) {
   const db = readDb();
@@ -899,6 +1095,9 @@ export function reviewArtistSubmission(
 
   target.status = decision.status;
   if (decision.adminNote !== undefined) target.adminNote = decision.adminNote;
+  if (decision.songTitle) target.songTitle = decision.songTitle;
+  if (decision.platform) target.platform = decision.platform;
+  if (decision.contentLink) target.contentLink = decision.contentLink;
 
   if (decision.status === 'approved') {
     if (!target.approvedAt) {
@@ -929,6 +1128,15 @@ export function reviewArtistSubmission(
   };
 }
 
+export function deleteArtistSubmission(submissionId: string): boolean {
+  const db = readDb();
+  const before = db.artist_submissions.length;
+  db.artist_submissions = db.artist_submissions.filter((s) => s.id !== submissionId);
+  if (db.artist_submissions.length === before) return false;
+  writeDb(db);
+  return true;
+}
+
 export function reviewCreatorPost(
   postId: string,
   decision: {
@@ -938,6 +1146,9 @@ export function reviewCreatorPost(
     liveRatePerSec?: number;
     bonusEarningsUsd?: number;
     earningPer1kViewsUsd?: number;
+    title?: string;
+    platform?: string;
+    contentUrl?: string;
   },
 ) {
   const db = readDb();
@@ -946,6 +1157,9 @@ export function reviewCreatorPost(
 
   target.status = decision.status;
   if (decision.adminNote !== undefined) target.adminNote = decision.adminNote;
+  if (decision.title) target.title = decision.title;
+  if (decision.platform) target.platform = decision.platform;
+  if (decision.contentUrl) target.contentUrl = decision.contentUrl;
 
   if (decision.status === 'approved') {
     if (!target.approvedAt) {
@@ -966,7 +1180,7 @@ export function reviewCreatorPost(
     if (typeof decision.bonusEarningsUsd === 'number' && decision.bonusEarningsUsd >= 0) {
       target.bonusEarningsUsd = decision.bonusEarningsUsd;
     } else if (target.bonusEarningsUsd === 0) {
-      target.bonusEarningsUsd = 3.0; // Base approved creator post stipend ($3.00) + live view accrual
+      target.bonusEarningsUsd = 3.0;
     }
     if (typeof decision.earningPer1kViewsUsd === 'number' && decision.earningPer1kViewsUsd >= 0) {
       target.earningPer1kViewsUsd = decision.earningPer1kViewsUsd;
@@ -984,6 +1198,56 @@ export function reviewCreatorPost(
     liveViews: computeLiveViews(target),
     earningsUsd: computePostEarningsUsd(target),
   };
+}
+
+export function deleteCreatorPost(postId: string): boolean {
+  const db = readDb();
+  const before = db.creator_posts.length;
+  db.creator_posts = db.creator_posts.filter((p) => p.id !== postId);
+  if (db.creator_posts.length === before) return false;
+  writeDb(db);
+  return true;
+}
+
+export function deleteCreatorAccount(creatorId: string): boolean {
+  const db = readDb();
+  const before = db.creator_accounts.length;
+  db.creator_accounts = db.creator_accounts.filter((c) => c.id !== creatorId);
+  if (db.creator_accounts.length === before) return false;
+  db.creator_posts = db.creator_posts.filter((p) => p.creatorId !== creatorId);
+  writeDb(db);
+  return true;
+}
+
+export function deleteArtistAccount(artistId: string): boolean {
+  const db = readDb();
+  const before = db.artist_accounts.length;
+  db.artist_accounts = db.artist_accounts.filter((a) => a.id !== artistId);
+  if (db.artist_accounts.length === before) return false;
+  db.artist_submissions = db.artist_submissions.filter((s) => s.artistId !== artistId);
+  writeDb(db);
+  return true;
+}
+
+export function reviewInquiryRecord(
+  kind: 'collaboration' | 'partner' | 'sponsor',
+  id: string,
+  status: ReviewStatus,
+  adminNote?: string,
+) {
+  const db = readDb();
+  const list =
+    kind === 'collaboration'
+      ? db.collaboration_requests
+      : kind === 'partner'
+        ? db.industry_partners
+        : db.sponsorship_inquiries;
+  const target = list.find((item) => item.id === id);
+  if (!target) return null;
+  target.status = status;
+  if (adminNote !== undefined) target.adminNote = adminNote;
+  writeDb(db);
+  return target;
 }
 
 export function recordMonthlyPayoutForCreator(creatorId: string) {

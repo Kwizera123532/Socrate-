@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Layout } from './components/Layout';
+import { SectionPostsStrip } from './components/SectionPostsStrip';
 import { HomePage } from './pages/HomePage';
 import { ForArtistsPage } from './pages/ForArtistsPage';
 import { CreatorNetworkPage } from './pages/CreatorNetworkPage';
@@ -12,8 +13,14 @@ import { ContactPage } from './pages/ContactPage';
 import { AdminPage } from './pages/AdminPage';
 import { NotFoundPage } from './pages/NotFoundPage';
 import { useDocumentMeta } from './hooks/useDocumentMeta';
-import { PublicCreatorProfile, RoutePath } from './types/platform';
-import { SAMPLE_FEATURED_CREATORS } from './content/platformContent';
+import {
+  AdminSectionPost,
+  PublicCreatorProfile,
+  RoutePath,
+  SectionTarget,
+  SiteContentConfig,
+} from './types/platform';
+import { DEFAULT_SITE_CONFIG, SAMPLE_FEATURED_CREATORS } from './content/platformContent';
 
 const VALID_ROUTES = new Set<RoutePath>([
   '/',
@@ -28,6 +35,14 @@ const VALID_ROUTES = new Set<RoutePath>([
   '/admin',
 ]);
 
+const ROUTE_TO_SECTION: Partial<Record<RoutePath, SectionTarget>> = {
+  '/artists': 'artists',
+  '/creator-network': 'creator-network',
+  '/featured-creators': 'featured-creators',
+  '/industry-partners': 'industry-partners',
+  '/sponsorship': 'sponsorship',
+};
+
 function resolveRoute(pathname: string): RoutePath | '404' {
   const normalized = pathname.length > 1 && pathname.endsWith('/') ? pathname.slice(0, -1) : pathname;
   return VALID_ROUTES.has(normalized as RoutePath) ? (normalized as RoutePath) : '404';
@@ -40,6 +55,8 @@ export default function App() {
   const [sampleCreators, setSampleCreators] = useState<PublicCreatorProfile[]>(
     SAMPLE_FEATURED_CREATORS,
   );
+  const [siteConfig, setSiteConfig] = useState<SiteContentConfig>(DEFAULT_SITE_CONFIG);
+  const [sectionPosts, setSectionPosts] = useState<AdminSectionPost[]>([]);
 
   // Session Bearer tokens kept strictly in React memory (never persisted to localStorage)
   const [creatorToken, setCreatorToken] = useState<string | null>(null);
@@ -56,7 +73,24 @@ export default function App() {
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
+  const loadSiteContent = useCallback(() => {
+    fetch('/api/site-content')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data?.siteConfig) {
+          setSiteConfig(data.siteConfig as SiteContentConfig);
+        }
+        if (Array.isArray(data?.sectionPosts)) {
+          setSectionPosts(data.sectionPosts as AdminSectionPost[]);
+        }
+      })
+      .catch(() => {
+        // Keep defaults if offline
+      });
+  }, []);
+
   useEffect(() => {
+    loadSiteContent();
     fetch('/api/creators/public')
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
@@ -67,7 +101,7 @@ export default function App() {
       .catch(() => {
         // Keep initial sample profiles if offline
       });
-  }, []);
+  }, [loadSiteContent]);
 
   const navigate = (path: RoutePath) => {
     if (window.location.pathname !== path) {
@@ -80,7 +114,14 @@ export default function App() {
   const renderPage = () => {
     switch (route) {
       case '/':
-        return <HomePage onNavigate={navigate} sampleCreators={sampleCreators} />;
+        return (
+          <HomePage
+            onNavigate={navigate}
+            sampleCreators={sampleCreators}
+            siteConfig={siteConfig}
+            sectionPosts={sectionPosts}
+          />
+        );
       case '/artists':
         return <ForArtistsPage token={artistToken} onAuthToken={setArtistToken} />;
       case '/creator-network':
@@ -98,15 +139,33 @@ export default function App() {
       case '/contact':
         return <ContactPage />;
       case '/admin':
-        return <AdminPage token={adminToken} onAuthToken={setAdminToken} />;
+        return (
+          <AdminPage
+            token={adminToken}
+            onAuthToken={setAdminToken}
+            onSiteContentUpdated={loadSiteContent}
+          />
+        );
       default:
         return <NotFoundPage onNavigate={navigate} />;
     }
   };
 
+  const mappedSection = route !== '404' ? ROUTE_TO_SECTION[route] : undefined;
+  const activePageSectionPosts = mappedSection
+    ? sectionPosts.filter((p) => p.section === mappedSection)
+    : [];
+
   return (
-    <Layout currentPath={route} onNavigate={navigate}>
+    <Layout currentPath={route} onNavigate={navigate} siteConfig={siteConfig}>
       {renderPage()}
+      {activePageSectionPosts.length > 0 && (
+        <SectionPostsStrip
+          posts={activePageSectionPosts}
+          onNavigate={navigate}
+          heading="Featured Updates & Announcements"
+        />
+      )}
     </Layout>
   );
 }
