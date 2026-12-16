@@ -12,12 +12,14 @@ import {
   UserCheck,
   XCircle,
 } from 'lucide-react';
-import { AFRICAN_COUNTRIES } from '../content/platformContent';
-import { CreatorDashboardData } from '../types/platform';
+import { AFRICAN_COUNTRIES, DEFAULT_SITE_CONFIG } from '../content/platformContent';
+import { CreatorDashboardData, SiteContentConfig } from '../types/platform';
+import { EditorialImage } from '../components/EditorialImage';
 
 interface CreatorNetworkPageProps {
   token: string | null;
   onAuthToken: (token: string | null) => void;
+  siteConfig?: SiteContentConfig;
 }
 
 const PLATFORMS = ['TikTok', 'Instagram', 'YouTube', 'Facebook', 'Snapchat', 'X (Twitter)'];
@@ -54,7 +56,8 @@ const INITIAL_REGISTER = {
   photoFilenameLabel: '',
 };
 
-export function CreatorNetworkPage({ token, onAuthToken }: CreatorNetworkPageProps) {
+export function CreatorNetworkPage({ token, onAuthToken, siteConfig }: CreatorNetworkPageProps) {
+  const pageCopy = siteConfig?.pages?.creatorNetwork ?? DEFAULT_SITE_CONFIG.pages.creatorNetwork;
   const [authTab, setAuthTab] = useState<'register' | 'login'>('register');
   const [regForm, setRegForm] = useState(INITIAL_REGISTER);
   const [loginForm, setLoginForm] = useState({ email: '', password: '' });
@@ -755,16 +758,29 @@ export function CreatorNetworkPage({ token, onAuthToken }: CreatorNetworkPagePro
     <div>
       <section className="bg-[#000000] text-white py-14 lg:py-16 border-b border-white/10">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div className="max-w-3xl">
-            <p className="text-xs font-bold text-[#25F4EE]">VYBZ Creator Portal</p>
-            <h1 className="mt-3 font-display text-3xl sm:text-5xl font-extrabold tracking-tight text-white">
-              Create your Creator Account. Track your profile, posts &amp; live earnings.
-            </h1>
-            <p className="mt-4 text-base text-white/75 leading-relaxed">
-              Sign up to open your personal Creator Dashboard, submit promotional content links,
-              monitor live view counts and earnings once approved, and receive monthly payouts
-              every 26th of the month.
-            </p>
+          <div className={pageCopy.imageUrl ? 'grid grid-cols-1 lg:grid-cols-12 gap-8 items-center' : ''}>
+            <div className={pageCopy.imageUrl ? 'lg:col-span-7' : 'max-w-3xl'}>
+              <p className="text-xs font-bold text-[#25F4EE]">{pageCopy.eyebrow}</p>
+              <h1 className="mt-3 font-display text-3xl sm:text-5xl font-extrabold tracking-tight text-white">
+                {pageCopy.title}
+              </h1>
+              <p className="mt-4 text-base text-white/75 leading-relaxed">
+                {pageCopy.subtitle}
+              </p>
+            </div>
+            {pageCopy.imageUrl && (
+              <div className="lg:col-span-5">
+                <div className="aspect-[16/10] rounded-2xl overflow-hidden border border-white/15">
+                  <EditorialImage
+                    src={pageCopy.imageUrl}
+                    alt={pageCopy.title}
+                    className="w-full h-full object-cover"
+                    fallbackTitle={pageCopy.title}
+                    fallbackSubtitle={pageCopy.eyebrow}
+                  />
+                </div>
+              </div>
+            )}
           </div>
         </div>
       </section>

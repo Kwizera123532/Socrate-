@@ -1,26 +1,43 @@
 import { ArrowRight } from 'lucide-react';
-import { PLATFORM_ARCHITECTURE_PHASES } from '../content/platformContent';
-import { RoutePath } from '../types/platform';
+import { DEFAULT_SITE_CONFIG, PLATFORM_ARCHITECTURE_PHASES } from '../content/platformContent';
+import { RoutePath, SiteContentConfig } from '../types/platform';
+import { EditorialImage } from '../components/EditorialImage';
 
 interface AboutPageProps {
   onNavigate: (path: RoutePath) => void;
+  siteConfig?: SiteContentConfig;
 }
 
-export function AboutPage({ onNavigate }: AboutPageProps) {
+export function AboutPage({ onNavigate, siteConfig }: AboutPageProps) {
+  const pageCopy = siteConfig?.pages?.about ?? DEFAULT_SITE_CONFIG.pages.about;
   return (
     <div>
       {/* Header */}
       <section className="bg-[#000000] text-white py-14 lg:py-20 border-b border-white/10">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div className="max-w-3xl">
-            <p className="text-xs font-bold text-[#25F4EE]">About VYBZ NETWORK</p>
-            <h1 className="mt-3 font-display text-3xl sm:text-5xl font-extrabold tracking-tight text-white">
-              An African creator and music opportunities network built on trust and access.
-            </h1>
-            <p className="mt-5 text-base text-white/75 leading-relaxed">
-              VYBZ NETWORK is designed to bridge the gap between talented African musicians,
-              independent digital creators, music industry companies, and forward-looking sponsors.
-            </p>
+          <div className={pageCopy.imageUrl ? 'grid grid-cols-1 lg:grid-cols-12 gap-8 items-center' : ''}>
+            <div className={pageCopy.imageUrl ? 'lg:col-span-7' : 'max-w-3xl'}>
+              <p className="text-xs font-bold text-[#25F4EE]">{pageCopy.eyebrow}</p>
+              <h1 className="mt-3 font-display text-3xl sm:text-5xl font-extrabold tracking-tight text-white">
+                {pageCopy.title}
+              </h1>
+              <p className="mt-5 text-base text-white/75 leading-relaxed">
+                {pageCopy.subtitle}
+              </p>
+            </div>
+            {pageCopy.imageUrl && (
+              <div className="lg:col-span-5">
+                <div className="aspect-[16/10] rounded-2xl overflow-hidden border border-white/15">
+                  <EditorialImage
+                    src={pageCopy.imageUrl}
+                    alt={pageCopy.title}
+                    className="w-full h-full object-cover"
+                    fallbackTitle={pageCopy.title}
+                    fallbackSubtitle={pageCopy.eyebrow}
+                  />
+                </div>
+              </div>
+            )}
           </div>
         </div>
       </section>
@@ -80,12 +97,12 @@ export function AboutPage({ onNavigate }: AboutPageProps) {
           <div className="lg:col-span-7 divide-y divide-black/10 border-t border-b border-black/10">
             {[
               {
-                heading: 'Vision',
-                copy: 'A connected African creative economy where music travels across borders naturally and digital creators of every tier earn fairly from culture.',
+                heading: pageCopy.visionTitle || 'Vision',
+                copy: pageCopy.visionBody,
               },
               {
-                heading: 'Mission',
-                copy: 'To provide accessible music promotion infrastructure for artists, structured paid opportunities for creators, and accountable collaboration rails for labels, partners, and sponsors.',
+                heading: pageCopy.missionTitle || 'Mission',
+                copy: pageCopy.missionBody,
               },
               {
                 heading: 'What makes VYBZ different',

@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
 import { Mail, MessageSquare, Share2 } from 'lucide-react';
-import { ApiSubmissionSuccess } from '../types/platform';
-import { CONTACT_PLACEHOLDERS } from '../content/platformContent';
+import { ApiSubmissionSuccess, SiteContentConfig } from '../types/platform';
+import { CONTACT_PLACEHOLDERS, DEFAULT_SITE_CONFIG } from '../content/platformContent';
 import { FormStatusBanner } from '../components/FormStatusBanner';
+import { EditorialImage } from '../components/EditorialImage';
 
 const INQUIRY_TYPES = [
   'Business inquiry',
@@ -23,7 +24,8 @@ const INITIAL_FORM = {
   message: '',
 };
 
-export function ContactPage() {
+export function ContactPage({ siteConfig }: { siteConfig?: SiteContentConfig }) {
+  const pageCopy = siteConfig?.pages?.contact ?? DEFAULT_SITE_CONFIG.pages.contact;
   const [form, setForm] = useState(INITIAL_FORM);
   const [submitting, setSubmitting] = useState(false);
   const [success, setSuccess] = useState<ApiSubmissionSuccess | null>(null);
@@ -63,16 +65,29 @@ export function ContactPage() {
     <div>
       <section className="bg-[#000000] text-white py-14 lg:py-20 border-b border-white/10">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div className="max-w-3xl">
-            <p className="text-xs font-bold text-[#25F4EE]">Contact VYBZ NETWORK</p>
-            <h1 className="mt-3 font-display text-3xl sm:text-5xl font-extrabold tracking-tight text-white">
-              Direct inquiries for artists, creators, partners, and sponsors.
-            </h1>
-            <p className="mt-4 text-base text-white/75 leading-relaxed">
-              Route your message to the appropriate desk below. All direct contact details shown
-              here are clearly marked editable placeholders ready for your official domain and
-              channels.
-            </p>
+          <div className={pageCopy.imageUrl ? 'grid grid-cols-1 lg:grid-cols-12 gap-8 items-center' : ''}>
+            <div className={pageCopy.imageUrl ? 'lg:col-span-7' : 'max-w-3xl'}>
+              <p className="text-xs font-bold text-[#25F4EE]">{pageCopy.eyebrow}</p>
+              <h1 className="mt-3 font-display text-3xl sm:text-5xl font-extrabold tracking-tight text-white">
+                {pageCopy.title}
+              </h1>
+              <p className="mt-4 text-base text-white/75 leading-relaxed">
+                {pageCopy.subtitle}
+              </p>
+            </div>
+            {pageCopy.imageUrl && (
+              <div className="lg:col-span-5">
+                <div className="aspect-[16/10] rounded-2xl overflow-hidden border border-white/15">
+                  <EditorialImage
+                    src={pageCopy.imageUrl}
+                    alt={pageCopy.title}
+                    className="w-full h-full object-cover"
+                    fallbackTitle={pageCopy.title}
+                    fallbackSubtitle={pageCopy.eyebrow}
+                  />
+                </div>
+              </div>
+            )}
           </div>
         </div>
       </section>
@@ -109,9 +124,10 @@ export function ContactPage() {
                 <div className="flex items-start gap-3">
                   <Mail className="w-4 h-4 text-[#1447E6] shrink-0 mt-1" aria-hidden="true" />
                   <div>
-                    <p className="text-xs font-semibold text-[#111215]/60">Email Placeholders</p>
-                    <p className="font-mono text-xs mt-0.5 text-[#111215]">{CONTACT_PLACEHOLDERS.email}</p>
-                    <p className="font-mono text-xs mt-0.5 text-[#111215]">{CONTACT_PLACEHOLDERS.partnershipsEmail}</p>
+                    <p className="text-xs font-semibold text-[#111215]/60">Official Email</p>
+                    <p className="font-mono text-xs mt-0.5 text-[#111215]">
+                      {pageCopy.contactEmail || 'hello@vybznetwork.com'}
+                    </p>
                   </div>
                 </div>
 

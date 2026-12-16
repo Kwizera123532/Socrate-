@@ -3,16 +3,17 @@ import express, { Request, Response, NextFunction } from 'express';
 import path from 'node:path';
 import fs from 'node:fs';
 import {
-  PUBLIC_SAMPLE_CREATOR_PROFILES,
   UPLOAD_DIR,
   authenticateArtist,
   authenticateCreator,
+  changeAdminPasscode,
   claimFirstRunAdminPasscode,
   createAdminSectionPost,
   createArtistSubmission,
   createCollaborationRequest,
   createContactMessage,
   createCreatorPost,
+  createFeaturedCreatorProfile,
   createIndustryPartnerInquiry,
   createSponsorshipInquiry,
   deleteAdminSectionPost,
@@ -20,10 +21,12 @@ import {
   deleteArtistSubmission,
   deleteCreatorAccount,
   deleteCreatorPost,
+  deleteFeaturedCreatorProfile,
   getAdminOverviewData,
   getAdminSetupStatus,
   getArtistDashboardData,
   getCreatorDashboardData,
+  getPublicFeaturedCreators,
   getPublicSiteContent,
   recordMonthlyPayoutForCreator,
   registerArtistAccount,
@@ -31,8 +34,10 @@ import {
   reviewArtistSubmission,
   reviewCreatorPost,
   reviewInquiryRecord,
+  savePhotoUpload,
   updateAdminSectionPost,
   updateCreatorProfile,
+  updateFeaturedCreatorProfile,
   updateSiteContentConfig,
   verifyAdminPasscode,
   ReviewStatus,
@@ -68,6 +73,14 @@ function isValidHttpUrl(val: string): boolean {
   }
 }
 
+function isValidImageUrl(val: string): boolean {
+  if (!val) return true;
+  if (val.startsWith('/api/uploads/') || val.startsWith('/assets/') || val.startsWith('/src/assets/')) {
+    return true;
+  }
+  return isValidHttpUrl(val);
+}
+
 async function createServer() {
   const app = express();
   app.set('trust proxy', true);
@@ -92,12 +105,12 @@ async function createServer() {
     res.sendFile(resolved);
   });
 
-  // Public catalog of illustrative creator showcase profiles
+  // Public catalog of featured creator showcase profiles
   app.get('/api/creators/public', (req: Request, res: Response) => {
     const q = cleanStr(req.query.q, 100).toLowerCase();
     const category = cleanStr(req.query.category, 60).toLowerCase();
 
-    const filtered = PUBLIC_SAMPLE_CREATOR_PROFILES.filter((profile) => {
+    const filtered = getPublicFeaturedCreators().filter((profile) => {
       const matchesCategory =
         !category ||
         category === 'all' ||
@@ -476,6 +489,42 @@ async function createServer() {
     res.json({ ok: true, token });
   });
 
+  app.post('/api/admin/change-password', requireAuth(['admin']), (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const currentPassword = typeof req.body?.currentPassword === 'string' ? req.body.currentPassword : '';
+      const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword.trim() : '';
+      changeAdminPasscode(currentPassword, newPassword);
+      const token = createSessionToken({
+        sub: 'admin',
+        role: 'admin',
+        email: 'admin@vybz.local',
+        name: 'VYBZ Admin',
+      });
+      res.json({ ok: true, token, message: 'Admin password changed successfully.' });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to change admin password.' });
+    }
+  });
+
+  app.post('/api/admin/upload-image', requireAuth(['admin']), (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const dataUrl = typeof req.body?.dataUrl === 'string' ? req.body.dataUrl : '';
+      const label = cleanStr(req.body?.label, 40) || 'site';
+      if (!dataUrl) {
+        res.status(400).json({ error: 'Please choose a JPEG, PNG, or WebP image file.' });
+        return;
+      }
+      const filename = savePhotoUpload(dataUrl, label);
+      if (!filename) {
+        res.status(400).json({ error: 'Could not save uploaded image.' });
+        return;
+      }
+      res.status(201).json({ ok: true, imageUrl: `/api/uploads/${filename}` });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to upload image.' });
+    }
+  });
+
   app.get('/api/admin/overview', requireAuth(['admin']), (_req: AuthenticatedRequest, res: Response) => {
     res.json(getAdminOverviewData());
   });
@@ -498,6 +547,7 @@ async function createServer() {
       'heroEyebrow',
       'heroTitle',
       'heroSubtitle',
+      'heroImageUrl',
       'heroPrimaryBtn',
       'heroSecondaryBtn',
       'heroTertiaryBtn',
@@ -511,10 +561,16 @@ async function createServer() {
       'finalCtaSecondaryBtn',
       'footerTagline',
       'footerSubtext',
+      'sponsorshipHeroImageUrl',
     ];
     for (const key of stringFields) {
       if (typeof body[key] === 'string') {
-        (updates as Record<string, unknown>)[key] = cleanStr(body[key], 500);
+        const val = cleanStr(body[key], 500);
+        if ((key === 'heroImageUrl' || key === 'sponsorshipHeroImageUrl') && !isValidImageUrl(val)) {
+          res.status(400).json({ error: 'Image URL must be an uploaded /api/uploads/... path, asset path, or http(s) URL.' });
+          return;
+        }
+        (updates as Record<string, unknown>)[key] = val;
       }
     }
     if (Array.isArray(body.cards)) {
@@ -530,8 +586,117 @@ async function createServer() {
         };
       });
     }
+    if (body.pages && typeof body.pages === 'object') {
+      const p = body.pages as Record<string, Record<string, unknown>>;
+      const pageUpdates: Record<string, Record<string, unknown>> = {};
+      const pageKeys = [
+        'artists',
+        'creatorNetwork',
+        'featuredCreators',
+        'industryPartners',
+        'sponsorship',
+        'supportCreators',
+        'about',
+        'contact',
+      ];
+      for (const pk of pageKeys) {
+        if (p[pk] && typeof p[pk] === 'object') {
+          const entry: Record<string, unknown> = {};
+          if (typeof p[pk].eyebrow === 'string') entry.eyebrow = cleanStr(p[pk].eyebrow, 160);
+          if (typeof p[pk].title === 'string') entry.title = cleanStr(p[pk].title, 260);
+          if (typeof p[pk].subtitle === 'string') entry.subtitle = cleanStr(p[pk].subtitle, 800);
+          if (typeof p[pk].imageUrl === 'string') {
+            const img = cleanStr(p[pk].imageUrl, 500);
+            if (img && !isValidImageUrl(img)) {
+              res.status(400).json({ error: `Invalid image URL for ${pk}.` });
+              return;
+            }
+            entry.imageUrl = img;
+          }
+          if (pk === 'about') {
+            if (typeof p[pk].visionTitle === 'string') entry.visionTitle = cleanStr(p[pk].visionTitle, 120);
+            if (typeof p[pk].visionBody === 'string') entry.visionBody = cleanStr(p[pk].visionBody, 600);
+            if (typeof p[pk].missionTitle === 'string') entry.missionTitle = cleanStr(p[pk].missionTitle, 120);
+            if (typeof p[pk].missionBody === 'string') entry.missionBody = cleanStr(p[pk].missionBody, 600);
+          }
+          if (pk === 'contact' && typeof p[pk].contactEmail === 'string') {
+            entry.contactEmail = cleanStr(p[pk].contactEmail, 160);
+          }
+          pageUpdates[pk] = entry;
+        }
+      }
+      updates.pages = pageUpdates as unknown as SiteContentConfig['pages'];
+    }
     const siteConfig = updateSiteContentConfig(updates);
     res.json({ ok: true, siteConfig });
+  });
+
+  app.post('/api/admin/featured-creators', requireAuth(['admin']), (req: AuthenticatedRequest, res: Response) => {
+    const name = cleanStr(req.body?.name, 120);
+    const primaryRole = cleanStr(req.body?.primaryRole, 120);
+    const categories = cleanStrArray(req.body?.categories, 8, 60);
+    const imageUrl = cleanStr(req.body?.imageUrl, 500);
+    const portraitTone = (cleanStr(req.body?.portraitTone, 20) || 'gold') as 'gold' | 'cobalt' | 'ember' | 'stone';
+    const portfolioSummary = cleanStr(req.body?.portfolioSummary, 800);
+    const availableFormats = cleanStrArray(req.body?.availableFormats, 8, 120);
+
+    if (!name || !primaryRole || !portfolioSummary) {
+      res.status(400).json({ error: 'Name, primary role, and profile description are required.' });
+      return;
+    }
+    if (imageUrl && !isValidImageUrl(imageUrl)) {
+      res.status(400).json({ error: 'Image URL must be valid.' });
+      return;
+    }
+    const profile = createFeaturedCreatorProfile({
+      name,
+      primaryRole,
+      categories: categories.length > 0 ? categories : [primaryRole.split('/')[0].trim() || 'Entertainment'],
+      imageUrl: imageUrl || undefined,
+      portraitTone: ['gold', 'cobalt', 'ember', 'stone'].includes(portraitTone) ? portraitTone : 'gold',
+      portfolioSummary,
+      availableFormats,
+    });
+    res.status(201).json({ ok: true, profile });
+  });
+
+  app.patch('/api/admin/featured-creators/:id', requireAuth(['admin']), (req: AuthenticatedRequest, res: Response) => {
+    const id = String(req.params.id || '');
+    const updates: Record<string, unknown> = {};
+    if (typeof req.body?.name === 'string' && cleanStr(req.body.name, 120)) updates.name = cleanStr(req.body.name, 120);
+    if (typeof req.body?.primaryRole === 'string' && cleanStr(req.body.primaryRole, 120)) {
+      updates.primaryRole = cleanStr(req.body.primaryRole, 120);
+    }
+    if (Array.isArray(req.body?.categories)) updates.categories = cleanStrArray(req.body.categories, 8, 60);
+    if (typeof req.body?.imageUrl === 'string') {
+      const imageUrl = cleanStr(req.body.imageUrl, 500);
+      if (imageUrl && !isValidImageUrl(imageUrl)) {
+        res.status(400).json({ error: 'Invalid image URL.' });
+        return;
+      }
+      updates.imageUrl = imageUrl;
+    }
+    if (typeof req.body?.portfolioSummary === 'string') {
+      updates.portfolioSummary = cleanStr(req.body.portfolioSummary, 800);
+    }
+    if (Array.isArray(req.body?.availableFormats)) {
+      updates.availableFormats = cleanStrArray(req.body.availableFormats, 8, 120);
+    }
+    const updated = updateFeaturedCreatorProfile(id, updates);
+    if (!updated) {
+      res.status(404).json({ error: 'Featured creator not found.' });
+      return;
+    }
+    res.json({ ok: true, profile: updated });
+  });
+
+  app.delete('/api/admin/featured-creators/:id', requireAuth(['admin']), (req: AuthenticatedRequest, res: Response) => {
+    const id = String(req.params.id || '');
+    if (!deleteFeaturedCreatorProfile(id)) {
+      res.status(404).json({ error: 'Featured creator not found.' });
+      return;
+    }
+    res.json({ ok: true });
   });
 
   app.post('/api/admin/section-posts', requireAuth(['admin']), (req: AuthenticatedRequest, res: Response) => {
@@ -542,17 +707,25 @@ async function createServer() {
       'featured-creators',
       'industry-partners',
       'sponsorship',
+      'support-african-creators',
+      'about',
+      'contact',
     ]);
     const section = cleanStr(req.body?.section, 50) as SectionTarget;
     const badge = cleanStr(req.body?.badge, 80) || 'Official Update';
     const title = cleanStr(req.body?.title, 160);
-    const description = cleanStr(req.body?.description, 800);
+    const description = cleanStr(req.body?.description, 1200);
+    const imageUrl = cleanStr(req.body?.imageUrl, 500);
     const linkLabel = cleanStr(req.body?.linkLabel, 80);
     const linkUrl = cleanStr(req.body?.linkUrl, 400);
     const isActive = req.body?.isActive !== false;
 
     if (!validSections.has(section) || !title || !description) {
       res.status(400).json({ error: 'Valid section, title, and description are required.' });
+      return;
+    }
+    if (imageUrl && !isValidImageUrl(imageUrl)) {
+      res.status(400).json({ error: 'Optional image URL must be an uploaded path or http(s) URL.' });
       return;
     }
     if (linkUrl && !linkUrl.startsWith('/') && !isValidHttpUrl(linkUrl)) {
@@ -564,6 +737,7 @@ async function createServer() {
       badge,
       title,
       description,
+      imageUrl: imageUrl || undefined,
       linkLabel: linkLabel || undefined,
       linkUrl: linkUrl || undefined,
       isActive,
@@ -580,13 +754,24 @@ async function createServer() {
       'featured-creators',
       'industry-partners',
       'sponsorship',
+      'support-african-creators',
+      'about',
+      'contact',
     ]);
     const updates: Record<string, unknown> = {};
     const section = cleanStr(req.body?.section, 50) as SectionTarget;
     if (section && validSections.has(section)) updates.section = section;
     if (typeof req.body?.badge === 'string') updates.badge = cleanStr(req.body.badge, 80);
     if (typeof req.body?.title === 'string') updates.title = cleanStr(req.body.title, 160);
-    if (typeof req.body?.description === 'string') updates.description = cleanStr(req.body.description, 800);
+    if (typeof req.body?.description === 'string') updates.description = cleanStr(req.body.description, 1200);
+    if (typeof req.body?.imageUrl === 'string') {
+      const imageUrl = cleanStr(req.body.imageUrl, 500);
+      if (imageUrl && !isValidImageUrl(imageUrl)) {
+        res.status(400).json({ error: 'Optional image URL must be valid.' });
+        return;
+      }
+      updates.imageUrl = imageUrl;
+    }
     if (typeof req.body?.linkLabel === 'string') updates.linkLabel = cleanStr(req.body.linkLabel, 80);
     if (typeof req.body?.linkUrl === 'string') {
       const linkUrl = cleanStr(req.body.linkUrl, 400);

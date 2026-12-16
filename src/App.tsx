@@ -41,6 +41,9 @@ const ROUTE_TO_SECTION: Partial<Record<RoutePath, SectionTarget>> = {
   '/featured-creators': 'featured-creators',
   '/industry-partners': 'industry-partners',
   '/sponsorship': 'sponsorship',
+  '/support-african-creators': 'support-african-creators',
+  '/about': 'about',
+  '/contact': 'contact',
 };
 
 function resolveRoute(pathname: string): RoutePath | '404' {
@@ -89,8 +92,7 @@ export default function App() {
       });
   }, []);
 
-  useEffect(() => {
-    loadSiteContent();
+  const loadPublicCreators = useCallback(() => {
     fetch('/api/creators/public')
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
@@ -101,7 +103,17 @@ export default function App() {
       .catch(() => {
         // Keep initial sample profiles if offline
       });
-  }, [loadSiteContent]);
+  }, []);
+
+  useEffect(() => {
+    loadSiteContent();
+    loadPublicCreators();
+  }, [loadSiteContent, loadPublicCreators]);
+
+  const handleSiteUpdated = useCallback(() => {
+    loadSiteContent();
+    loadPublicCreators();
+  }, [loadSiteContent, loadPublicCreators]);
 
   const navigate = (path: RoutePath) => {
     if (window.location.pathname !== path) {
@@ -123,27 +135,45 @@ export default function App() {
           />
         );
       case '/artists':
-        return <ForArtistsPage token={artistToken} onAuthToken={setArtistToken} />;
+        return (
+          <ForArtistsPage
+            token={artistToken}
+            onAuthToken={setArtistToken}
+            siteConfig={siteConfig}
+          />
+        );
       case '/creator-network':
-        return <CreatorNetworkPage token={creatorToken} onAuthToken={setCreatorToken} />;
+        return (
+          <CreatorNetworkPage
+            token={creatorToken}
+            onAuthToken={setCreatorToken}
+            siteConfig={siteConfig}
+          />
+        );
       case '/featured-creators':
-        return <FeaturedCreatorsPage onNavigate={navigate} initialCreators={sampleCreators} />;
+        return (
+          <FeaturedCreatorsPage
+            onNavigate={navigate}
+            initialCreators={sampleCreators}
+            siteConfig={siteConfig}
+          />
+        );
       case '/industry-partners':
-        return <IndustryPartnersPage />;
+        return <IndustryPartnersPage siteConfig={siteConfig} />;
       case '/sponsorship':
-        return <SponsorshipPage />;
+        return <SponsorshipPage siteConfig={siteConfig} />;
       case '/support-african-creators':
-        return <SupportCreatorsPage onNavigate={navigate} />;
+        return <SupportCreatorsPage onNavigate={navigate} siteConfig={siteConfig} />;
       case '/about':
-        return <AboutPage onNavigate={navigate} />;
+        return <AboutPage onNavigate={navigate} siteConfig={siteConfig} />;
       case '/contact':
-        return <ContactPage />;
+        return <ContactPage siteConfig={siteConfig} />;
       case '/admin':
         return (
           <AdminPage
             token={adminToken}
             onAuthToken={setAdminToken}
-            onSiteContentUpdated={loadSiteContent}
+            onSiteContentUpdated={handleSiteUpdated}
           />
         );
       default:

@@ -10,6 +10,7 @@ export const DEFAULT_SITE_CONFIG: SiteContentConfig = {
   heroTitle: 'WE MAKE MUSIC TRAVEL.',
   heroSubtitle:
     'Connecting African music, creators, brands and opportunities. Create your account, submit content links, track live counts, and get paid every 26th of the month.',
+  heroImageUrl: '/src/assets/images/hero_african_music_culture_1797023155677.jpg',
   heroPrimaryBtn: 'Creator Account & Dashboard',
   heroSecondaryBtn: 'For Artists',
   heroTertiaryBtn: 'Featured Creators',
@@ -54,6 +55,65 @@ export const DEFAULT_SITE_CONFIG: SiteContentConfig = {
   footerTagline: 'WE MAKE MUSIC TRAVEL.',
   footerSubtext:
     'African Creator Economy & Music Opportunities Platform. Creator payouts processed monthly on the 26th of every month.',
+  sponsorshipHeroImageUrl: '/src/assets/images/sponsorship_next_gen_1797023157195.jpg',
+  pages: {
+    artists: {
+      eyebrow: 'For Artists · Accounts & Live Counts',
+      title: 'Submit your music or content link for direct Admin review.',
+      subtitle:
+        'Create your Artist account, submit your release link, wait 15 minutes to 24 hours for verification, and watch real-time live view counts start immediately after approval.',
+    },
+    creatorNetwork: {
+      eyebrow: 'VYBZ Creator Network',
+      title: 'Create your Creator account, post links, and get paid every 26th.',
+      subtitle:
+        'Join African digital creators turning music campaigns and culture into verified live views, transparent earnings, and scheduled monthly payouts on the 26th of every month.',
+    },
+    featuredCreators: {
+      eyebrow: 'Marketplace',
+      title: 'VYBZ FEATURED CREATORS',
+      subtitle:
+        'Explore creative profiles across dance, music entertainment, inspirational storytelling, and comedy — and submit collaboration requests directly to our team.',
+    },
+    industryPartners: {
+      eyebrow: 'Music Industry Partners',
+      title: 'Partner with an organized African creator network.',
+      subtitle:
+        'VYBZ NETWORK collaborates with music companies, rights holders, and live culture businesses across Africa and the diaspora to connect releases with vetted creators.',
+    },
+    sponsorship: {
+      eyebrow: 'Brand & Institutional Sponsorship',
+      title: 'SPONSOR THE NEXT GENERATION',
+      subtitle:
+        'Structured sponsorship programmes enabling companies, brands, and institutions to invest directly in African creators, emerging music talent, and regional creative ecosystems—backed by written agreements and transparent reporting.',
+      imageUrl: '/src/assets/images/sponsorship_next_gen_1797023157195.jpg',
+    },
+    supportCreators: {
+      eyebrow: 'VYBZ Creator Opportunity Fund',
+      title: 'SUPPORT AFRICAN CREATORS',
+      subtitle:
+        'A dedicated community-support initiative designed to expand access, tools, and fair paid opportunities for emerging digital creators across Africa—governed with strict financial transparency.',
+    },
+    about: {
+      eyebrow: 'About VYBZ NETWORK',
+      title: 'An African creator and music opportunities network built on trust and access.',
+      subtitle:
+        'VYBZ NETWORK is designed to bridge the gap between talented African musicians, independent digital creators, music industry companies, and forward-looking sponsors.',
+      visionTitle: 'Vision',
+      visionBody:
+        'A connected African creative economy where music travels across borders naturally and digital creators of every tier earn fairly from culture.',
+      missionTitle: 'Mission',
+      missionBody:
+        'To provide accessible music promotion infrastructure for artists, structured paid opportunities for creators, and accountable collaboration rails for labels, partners, and sponsors.',
+    },
+    contact: {
+      eyebrow: 'Contact VYBZ NETWORK',
+      title: 'Direct inquiries for artists, creators, partners, and sponsors.',
+      subtitle:
+        'Route your message to the appropriate desk below and our team will respond directly via email.',
+      contactEmail: 'hello@vybznetwork.com',
+    },
+  },
 };
 
 export const ROUTE_META: Record<RoutePath | '404', PageMeta> = {

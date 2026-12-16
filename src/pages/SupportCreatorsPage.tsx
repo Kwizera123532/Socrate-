@@ -1,12 +1,16 @@
 import { useEffect, useState } from 'react';
 import { ShieldCheck, ArrowRight } from 'lucide-react';
-import { RoutePath, TransparencyLedgerData } from '../types/platform';
+import { RoutePath, SiteContentConfig, TransparencyLedgerData } from '../types/platform';
+import { DEFAULT_SITE_CONFIG } from '../content/platformContent';
+import { EditorialImage } from '../components/EditorialImage';
 
 interface SupportCreatorsPageProps {
   onNavigate: (path: RoutePath) => void;
+  siteConfig?: SiteContentConfig;
 }
 
-export function SupportCreatorsPage({ onNavigate }: SupportCreatorsPageProps) {
+export function SupportCreatorsPage({ onNavigate, siteConfig }: SupportCreatorsPageProps) {
+  const pageCopy = siteConfig?.pages?.supportCreators ?? DEFAULT_SITE_CONFIG.pages.supportCreators;
   const [ledger, setLedger] = useState<TransparencyLedgerData | null>(null);
 
   useEffect(() => {
@@ -25,16 +29,29 @@ export function SupportCreatorsPage({ onNavigate }: SupportCreatorsPageProps) {
       {/* Header */}
       <section className="bg-[#000000] text-white py-14 lg:py-20 border-b border-white/10">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div className="max-w-3xl">
-            <p className="text-xs font-bold text-[#25F4EE]">VYBZ Creator Opportunity Fund</p>
-            <h1 className="mt-3 font-display text-3xl sm:text-5xl font-extrabold tracking-tight text-white">
-              SUPPORT AFRICAN CREATORS
-            </h1>
-            <p className="mt-4 text-base text-white/75 leading-relaxed">
-              A dedicated community-support initiative designed to expand access, tools, and fair
-              paid opportunities for emerging digital creators across Africa—governed with strict
-              financial transparency.
-            </p>
+          <div className={pageCopy.imageUrl ? 'grid grid-cols-1 lg:grid-cols-12 gap-8 items-center' : ''}>
+            <div className={pageCopy.imageUrl ? 'lg:col-span-7' : 'max-w-3xl'}>
+              <p className="text-xs font-bold text-[#25F4EE]">{pageCopy.eyebrow}</p>
+              <h1 className="mt-3 font-display text-3xl sm:text-5xl font-extrabold tracking-tight text-white">
+                {pageCopy.title}
+              </h1>
+              <p className="mt-4 text-base text-white/75 leading-relaxed">
+                {pageCopy.subtitle}
+              </p>
+            </div>
+            {pageCopy.imageUrl && (
+              <div className="lg:col-span-5">
+                <div className="aspect-[16/10] rounded-2xl overflow-hidden border border-white/15">
+                  <EditorialImage
+                    src={pageCopy.imageUrl}
+                    alt={pageCopy.title}
+                    className="w-full h-full object-cover"
+                    fallbackTitle={pageCopy.title}
+                    fallbackSubtitle={pageCopy.eyebrow}
+                  />
+                </div>
+              </div>
+            )}
           </div>
         </div>
       </section>

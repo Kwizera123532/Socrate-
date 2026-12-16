@@ -1,18 +1,29 @@
 import React, { useEffect, useState } from 'react';
 import { Search, X, ShieldAlert, ArrowRight } from 'lucide-react';
-import { ApiSubmissionSuccess, PublicCreatorProfile, RoutePath } from '../types/platform';
-import { AFRICAN_COUNTRIES } from '../content/platformContent';
+import {
+  ApiSubmissionSuccess,
+  PublicCreatorProfile,
+  RoutePath,
+  SiteContentConfig,
+} from '../types/platform';
+import { AFRICAN_COUNTRIES, DEFAULT_SITE_CONFIG } from '../content/platformContent';
 import { EditorialImage } from '../components/EditorialImage';
 import { FormStatusBanner } from '../components/FormStatusBanner';
 
 interface FeaturedCreatorsPageProps {
   onNavigate: (path: RoutePath) => void;
   initialCreators: PublicCreatorProfile[];
+  siteConfig?: SiteContentConfig;
 }
 
 const FILTER_CATEGORIES = ['All', 'Dance', 'Comedy', 'Entertainment', 'Inspirational Content'];
 
-export function FeaturedCreatorsPage({ onNavigate, initialCreators }: FeaturedCreatorsPageProps) {
+export function FeaturedCreatorsPage({
+  onNavigate,
+  initialCreators,
+  siteConfig,
+}: FeaturedCreatorsPageProps) {
+  const pageCopy = siteConfig?.pages?.featuredCreators ?? DEFAULT_SITE_CONFIG.pages.featuredCreators;
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState('All');
   const [creators, setCreators] = useState<PublicCreatorProfile[]>(initialCreators);
@@ -124,16 +135,29 @@ export function FeaturedCreatorsPage({ onNavigate, initialCreators }: FeaturedCr
       {/* Header */}
       <section className="bg-[#000000] text-white py-14 lg:py-20 border-b border-white/10">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div className="max-w-3xl">
-            <p className="text-xs font-bold text-[#25F4EE]">Marketplace</p>
-            <h1 className="mt-3 font-display text-3xl sm:text-5xl font-extrabold tracking-tight text-white">
-              VYBZ FEATURED CREATORS
-            </h1>
-            <p className="mt-4 text-base text-white/75 leading-relaxed">
-              Discover established creative profiles and submit collaboration requests for manual
-              review. Every featured collaboration is scoped, safeguarded, and negotiated
-              individually—never auto-confirmed.
-            </p>
+          <div className={pageCopy.imageUrl ? 'grid grid-cols-1 lg:grid-cols-12 gap-8 items-center' : ''}>
+            <div className={pageCopy.imageUrl ? 'lg:col-span-7' : 'max-w-3xl'}>
+              <p className="text-xs font-bold text-[#25F4EE]">{pageCopy.eyebrow}</p>
+              <h1 className="mt-3 font-display text-3xl sm:text-5xl font-extrabold tracking-tight text-white">
+                {pageCopy.title}
+              </h1>
+              <p className="mt-4 text-base text-white/75 leading-relaxed">
+                {pageCopy.subtitle}
+              </p>
+            </div>
+            {pageCopy.imageUrl && (
+              <div className="lg:col-span-5">
+                <div className="aspect-[16/10] rounded-2xl overflow-hidden border border-white/15">
+                  <EditorialImage
+                    src={pageCopy.imageUrl}
+                    alt={pageCopy.title}
+                    className="w-full h-full object-cover"
+                    fallbackTitle={pageCopy.title}
+                    fallbackSubtitle={pageCopy.eyebrow}
+                  />
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Explicit separation of the two models */}

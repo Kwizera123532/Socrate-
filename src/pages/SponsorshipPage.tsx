@@ -1,6 +1,10 @@
 import React, { useState } from 'react';
-import { ApiSubmissionSuccess } from '../types/platform';
-import { AFRICAN_COUNTRIES, SPONSORSHIP_PROGRAMMES } from '../content/platformContent';
+import { ApiSubmissionSuccess, SiteContentConfig } from '../types/platform';
+import {
+  AFRICAN_COUNTRIES,
+  DEFAULT_SITE_CONFIG,
+  SPONSORSHIP_PROGRAMMES,
+} from '../content/platformContent';
 import { FormStatusBanner } from '../components/FormStatusBanner';
 import { EditorialImage } from '../components/EditorialImage';
 
@@ -14,7 +18,12 @@ const INITIAL_FORM = {
   message: '',
 };
 
-export function SponsorshipPage() {
+export function SponsorshipPage({ siteConfig }: { siteConfig?: SiteContentConfig }) {
+  const pageCopy = siteConfig?.pages?.sponsorship ?? DEFAULT_SITE_CONFIG.pages.sponsorship;
+  const heroPhoto =
+    siteConfig?.sponsorshipHeroImageUrl ||
+    pageCopy.imageUrl ||
+    '/src/assets/images/sponsorship_next_gen_1797023157195.jpg';
   const [form, setForm] = useState(INITIAL_FORM);
   const [submitting, setSubmitting] = useState(false);
   const [success, setSuccess] = useState<ApiSubmissionSuccess | null>(null);
@@ -57,14 +66,12 @@ export function SponsorshipPage() {
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-stretch">
             <div className="lg:col-span-6 flex flex-col justify-center">
-              <p className="text-xs font-bold text-[#25F4EE]">Brand &amp; Institutional Sponsorship</p>
+              <p className="text-xs font-bold text-[#25F4EE]">{pageCopy.eyebrow}</p>
               <h1 className="mt-3 font-display text-3xl sm:text-5xl font-extrabold tracking-tight text-white">
-                SPONSOR THE NEXT GENERATION
+                {pageCopy.title}
               </h1>
               <p className="mt-4 text-base text-white/75 leading-relaxed">
-                Structured sponsorship programmes enabling companies, brands, and institutions to
-                invest directly in African creators, emerging music talent, and regional creative
-                ecosystems—backed by written agreements and transparent reporting.
+                {pageCopy.subtitle}
               </p>
               <div className="mt-7">
                 <a
@@ -78,10 +85,10 @@ export function SponsorshipPage() {
             <div className="lg:col-span-6">
               <div className="h-full min-h-[260px] rounded-2xl overflow-hidden border border-white/15">
                 <EditorialImage
-                  src="/src/assets/images/sponsorship_next_gen_1797023157195.jpg"
-                  alt="African digital creators collaborating during a media and equipment development workshop"
+                  src={heroPhoto}
+                  alt={pageCopy.title}
                   className="w-full h-full object-cover"
-                  fallbackTitle="Sponsor the Next Generation"
+                  fallbackTitle={pageCopy.title}
                   fallbackSubtitle="Structured African creator programmes"
                 />
               </div>

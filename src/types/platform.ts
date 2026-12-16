@@ -178,7 +178,10 @@ export type SectionTarget =
   | 'creator-network'
   | 'featured-creators'
   | 'industry-partners'
-  | 'sponsorship';
+  | 'sponsorship'
+  | 'support-african-creators'
+  | 'about'
+  | 'contact';
 
 export interface HomePortalCardConfig {
   id: string;
@@ -189,10 +192,36 @@ export interface HomePortalCardConfig {
   path: RoutePath;
 }
 
+export interface PageCopyConfig {
+  eyebrow: string;
+  title: string;
+  subtitle: string;
+  imageUrl?: string;
+}
+
+export interface SitePagesConfig {
+  artists: PageCopyConfig;
+  creatorNetwork: PageCopyConfig;
+  featuredCreators: PageCopyConfig;
+  industryPartners: PageCopyConfig;
+  sponsorship: PageCopyConfig;
+  supportCreators: PageCopyConfig;
+  about: PageCopyConfig & {
+    visionTitle: string;
+    visionBody: string;
+    missionTitle: string;
+    missionBody: string;
+  };
+  contact: PageCopyConfig & {
+    contactEmail: string;
+  };
+}
+
 export interface SiteContentConfig {
   heroEyebrow: string;
   heroTitle: string;
   heroSubtitle: string;
+  heroImageUrl: string;
   heroPrimaryBtn: string;
   heroSecondaryBtn: string;
   heroTertiaryBtn: string;
@@ -207,6 +236,8 @@ export interface SiteContentConfig {
   finalCtaSecondaryBtn: string;
   footerTagline: string;
   footerSubtext: string;
+  sponsorshipHeroImageUrl: string;
+  pages: SitePagesConfig;
 }
 
 export interface AdminSectionPost {
@@ -215,6 +246,7 @@ export interface AdminSectionPost {
   badge: string;
   title: string;
   description: string;
+  imageUrl?: string;
   linkLabel?: string;
   linkUrl?: string;
   isActive: boolean;
@@ -225,4 +257,3 @@ export interface SiteContentResponse {
   siteConfig: SiteContentConfig;
   sectionPosts: AdminSectionPost[];
 }
-

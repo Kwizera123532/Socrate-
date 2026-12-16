@@ -8,12 +8,14 @@ import {
   RefreshCw,
   XCircle,
 } from 'lucide-react';
-import { AFRICAN_COUNTRIES } from '../content/platformContent';
-import { ArtistDashboardData } from '../types/platform';
+import { AFRICAN_COUNTRIES, DEFAULT_SITE_CONFIG } from '../content/platformContent';
+import { ArtistDashboardData, SiteContentConfig } from '../types/platform';
+import { EditorialImage } from '../components/EditorialImage';
 
 interface ForArtistsPageProps {
   token: string | null;
   onAuthToken: (token: string | null) => void;
+  siteConfig?: SiteContentConfig;
 }
 
 const LINK_PLATFORMS = ['TikTok', 'YouTube', 'Instagram', 'Spotify', 'Audiomack', 'Boomplay', 'Apple Music', 'Other Link'];
@@ -28,7 +30,8 @@ const INITIAL_REG = {
   socialLinks: '',
 };
 
-export function ForArtistsPage({ token, onAuthToken }: ForArtistsPageProps) {
+export function ForArtistsPage({ token, onAuthToken, siteConfig }: ForArtistsPageProps) {
+  const pageCopy = siteConfig?.pages?.artists ?? DEFAULT_SITE_CONFIG.pages.artists;
   const [authTab, setAuthTab] = useState<'register' | 'login'>('register');
   const [regForm, setRegForm] = useState(INITIAL_REG);
   const [loginForm, setLoginForm] = useState({ email: '', password: '' });
@@ -475,17 +478,29 @@ export function ForArtistsPage({ token, onAuthToken }: ForArtistsPageProps) {
     <div>
       <section className="bg-[#000000] text-white py-14 lg:py-16 border-b border-white/10">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div className="max-w-3xl">
-            <p className="text-xs font-bold text-[#FE2C55]">For Artists</p>
-            <h1 className="mt-3 font-display text-3xl sm:text-5xl font-extrabold tracking-tight text-white">
-              Submit your music or content link for review &amp; live counts.
-            </h1>
-            <p className="mt-4 text-base text-white/75 leading-relaxed">
-              Create an Artist account or sign in. Every content link you submit goes directly to
-              Admin and is reviewed within <strong>15 minutes up to 24 hours</strong>. While under
-              review your link displays as <strong>Pending</strong>; once approved by Admin,{' '}
-              <strong>live counts</strong> begin automatically.
-            </p>
+          <div className={pageCopy.imageUrl ? 'grid grid-cols-1 lg:grid-cols-12 gap-8 items-center' : ''}>
+            <div className={pageCopy.imageUrl ? 'lg:col-span-7' : 'max-w-3xl'}>
+              <p className="text-xs font-bold text-[#FE2C55]">{pageCopy.eyebrow}</p>
+              <h1 className="mt-3 font-display text-3xl sm:text-5xl font-extrabold tracking-tight text-white">
+                {pageCopy.title}
+              </h1>
+              <p className="mt-4 text-base text-white/75 leading-relaxed">
+                {pageCopy.subtitle}
+              </p>
+            </div>
+            {pageCopy.imageUrl && (
+              <div className="lg:col-span-5">
+                <div className="aspect-[16/10] rounded-2xl overflow-hidden border border-white/15">
+                  <EditorialImage
+                    src={pageCopy.imageUrl}
+                    alt={pageCopy.title}
+                    className="w-full h-full object-cover"
+                    fallbackTitle={pageCopy.title}
+                    fallbackSubtitle={pageCopy.eyebrow}
+                  />
+                </div>
+              </div>
+            )}
           </div>
         </div>
       </section>

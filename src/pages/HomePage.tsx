@@ -71,7 +71,10 @@ export function HomePage({
             <div className="lg:col-span-6">
               <div className="relative h-full min-h-[280px] sm:min-h-[360px] rounded-2xl overflow-hidden border border-white/15">
                 <EditorialImage
-                  src="/src/assets/images/hero_african_music_culture_1797023155677.jpg"
+                  src={
+                    siteConfig.heroImageUrl ||
+                    '/src/assets/images/hero_african_music_culture_1797023155677.jpg'
+                  }
                   alt="African dancers, musician, and digital video creator filming a coordinated music movement piece"
                   className="w-full h-full object-cover"
                   fallbackTitle={siteConfig.heroTitle}

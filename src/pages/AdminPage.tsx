@@ -6,6 +6,8 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  Image as ImageIcon,
+  KeyRound,
   Lock,
   LogOut,
   Plus,
@@ -13,6 +15,8 @@ import {
   Save,
   Shield,
   Trash2,
+  Upload,
+  X,
   XCircle,
 } from 'lucide-react';
 import {
@@ -23,10 +27,12 @@ import {
   CreatorProfile,
   PayoutItem,
   PayoutScheduleInfo,
+  PublicCreatorProfile,
   ReviewStatus,
   RoutePath,
   SectionTarget,
   SiteContentConfig,
+  SitePagesConfig,
 } from '../types/platform';
 import { DEFAULT_SITE_CONFIG } from '../content/platformContent';
 
@@ -39,6 +45,7 @@ interface AdminPageProps {
 interface AdminOverviewData {
   siteConfig: SiteContentConfig;
   sectionPosts: AdminSectionPost[];
+  featuredCreators?: PublicCreatorProfile[];
   payoutSchedule: PayoutScheduleInfo;
   summary: {
     totalCreators: number;
@@ -121,7 +128,10 @@ type AdminTab =
   | 'site_cms'
   | 'creators'
   | 'artists'
-  | 'inquiries';
+  | 'inquiries'
+  | 'security';
+
+type PageEditorKey = keyof SitePagesConfig;
 
 const SECTION_LABELS: { value: SectionTarget; label: string }[] = [
   { value: 'home', label: 'Home Page' },
@@ -130,6 +140,20 @@ const SECTION_LABELS: { value: SectionTarget; label: string }[] = [
   { value: 'featured-creators', label: 'Featured Creators' },
   { value: 'industry-partners', label: 'Industry Partners' },
   { value: 'sponsorship', label: 'Sponsorship' },
+  { value: 'support-african-creators', label: 'Support African Creators' },
+  { value: 'about', label: 'About Us' },
+  { value: 'contact', label: 'Contact' },
+];
+
+const PAGE_EDITOR_LABELS: { key: PageEditorKey; label: string }[] = [
+  { key: 'artists', label: 'For Artists' },
+  { key: 'creatorNetwork', label: 'Creator Network' },
+  { key: 'featuredCreators', label: 'Featured Creators' },
+  { key: 'industryPartners', label: 'Industry Partners' },
+  { key: 'sponsorship', label: 'Sponsorship' },
+  { key: 'supportCreators', label: 'Support Creators' },
+  { key: 'about', label: 'About Us' },
+  { key: 'contact', label: 'Contact' },
 ];
 
 const CARD_ROUTE_OPTIONS: { value: RoutePath; label: string }[] = [
@@ -142,6 +166,27 @@ const CARD_ROUTE_OPTIONS: { value: RoutePath; label: string }[] = [
   { value: '/about', label: '/about' },
   { value: '/contact', label: '/contact' },
 ];
+
+function mergeLocalSiteConfig(incoming?: Partial<SiteContentConfig>): SiteContentConfig {
+  const base = DEFAULT_SITE_CONFIG;
+  if (!incoming) return base;
+  const incPages = incoming.pages || ({} as Partial<SitePagesConfig>);
+  return {
+    ...base,
+    ...incoming,
+    cards: Array.isArray(incoming.cards) && incoming.cards.length > 0 ? incoming.cards : base.cards,
+    pages: {
+      artists: { ...base.pages.artists, ...(incPages.artists || {}) },
+      creatorNetwork: { ...base.pages.creatorNetwork, ...(incPages.creatorNetwork || {}) },
+      featuredCreators: { ...base.pages.featuredCreators, ...(incPages.featuredCreators || {}) },
+      industryPartners: { ...base.pages.industryPartners, ...(incPages.industryPartners || {}) },
+      sponsorship: { ...base.pages.sponsorship, ...(incPages.sponsorship || {}) },
+      supportCreators: { ...base.pages.supportCreators, ...(incPages.supportCreators || {}) },
+      about: { ...base.pages.about, ...(incPages.about || {}) },
+      contact: { ...base.pages.contact, ...(incPages.contact || {}) },
+    },
+  };
+}
 
 function StatusBadge({ status }: { status: ReviewStatus }) {
   if (status === 'approved') {
@@ -162,8 +207,16 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
   const [overview, setOverview] = useState<AdminOverviewData | null>(null);
   const [loading, setLoading] = useState(false);
   const [activeTab, setActiveTab] = useState<AdminTab>('artist_links');
-  const [actionMsg, setActionMsg] = useState<string | null>(null);
+  const [statusBanner, setStatusBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [noteInputs, setNoteInputs] = useState<Record<string, string>>({});
+
+  const showSuccess = useCallback((text: string) => {
+    setStatusBanner({ type: 'ok', text });
+  }, []);
+
+  const showError = useCallback((text: string) => {
+    setStatusBanner({ type: 'err', text });
+  }, []);
 
   // Inline editors for Artist Links & Creator Posts
   const [editingArtistId, setEditingArtistId] = useState<string | null>(null);
@@ -188,13 +241,16 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
   const [siteForm, setSiteForm] = useState<SiteContentConfig>(DEFAULT_SITE_CONFIG);
   const [siteConfigDirty, setSiteConfigDirty] = useState(false);
   const [savingSiteConfig, setSavingSiteConfig] = useState(false);
+  const [activePageKey, setActivePageKey] = useState<PageEditorKey>('artists');
+  const [uploadingKey, setUploadingKey] = useState<string | null>(null);
 
-  // CMS Section Post Creator State
+  // CMS Section Post Creator + Inline Editor State
   const [newPost, setNewPost] = useState<{
     section: SectionTarget;
     badge: string;
     title: string;
     description: string;
+    imageUrl: string;
     linkLabel: string;
     linkUrl: string;
   }>({
@@ -202,10 +258,58 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
     badge: 'Featured Update',
     title: '',
     description: '',
+    imageUrl: '',
     linkLabel: '',
     linkUrl: '',
   });
   const [creatingPost, setCreatingPost] = useState(false);
+  const [editingSectionPostId, setEditingSectionPostId] = useState<string | null>(null);
+  const [sectionPostEditForm, setSectionPostEditForm] = useState<{
+    section: SectionTarget;
+    badge: string;
+    title: string;
+    description: string;
+    imageUrl: string;
+    linkLabel: string;
+    linkUrl: string;
+  }>({
+    section: 'home',
+    badge: '',
+    title: '',
+    description: '',
+    imageUrl: '',
+    linkLabel: '',
+    linkUrl: '',
+  });
+
+  // Featured Creators Manager State
+  const [newFeaturedCreator, setNewFeaturedCreator] = useState({
+    name: '',
+    primaryRole: 'Dance / Entertainment',
+    portraitTone: 'gold' as 'gold' | 'cobalt' | 'ember' | 'stone',
+    imageUrl: '',
+    portfolioSummary: '',
+  });
+  const [creatingFeatured, setCreatingFeatured] = useState(false);
+  const [featuredDrafts, setFeaturedDrafts] = useState<
+    Record<
+      string,
+      {
+        name: string;
+        primaryRole: string;
+        imageUrl: string;
+        portfolioSummary: string;
+      }
+    >
+  >({});
+
+  // Admin Password Change State
+  const [passwordForm, setPasswordForm] = useState({
+    currentPassword: '',
+    newPassword: '',
+    confirmPassword: '',
+  });
+  const [changingPassword, setChangingPassword] = useState(false);
 
   useEffect(() => {
     fetch('/api/admin/setup-status')
@@ -234,7 +338,7 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
       const data = (await res.json()) as AdminOverviewData;
       setOverview(data);
       if (!siteConfigDirty && data.siteConfig) {
-        setSiteForm(data.siteConfig);
+        setSiteForm(mergeLocalSiteConfig(data.siteConfig));
       }
     } finally {
       setLoading(false);
@@ -250,6 +354,51 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
     const timer = window.setInterval(fetchOverview, 8000);
     return () => window.clearInterval(timer);
   }, [token, fetchOverview]);
+
+  const uploadAdminImage = async (
+    file: File | undefined,
+    uploadKey: string,
+    onUrlReady: (url: string) => void,
+  ) => {
+    if (!file || !token) return;
+    if (!['image/jpeg', 'image/png', 'image/webp', 'image/gif'].includes(file.type)) {
+      showError('Please select a JPEG, PNG, WebP, or GIF image file.');
+      return;
+    }
+    if (file.size > 2.5 * 1024 * 1024) {
+      showError('Image must be 2.5 MB or smaller.');
+      return;
+    }
+    setUploadingKey(uploadKey);
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () =>
+          resolve(typeof reader.result === 'string' ? reader.result : '');
+        reader.onerror = () => reject(new Error('Could not read selected file.'));
+        reader.readAsDataURL(file);
+      });
+
+      const res = await fetch('/api/admin/upload-image', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ dataUrl, label: uploadKey }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.imageUrl) {
+        throw new Error(data.error || 'Image upload failed.');
+      }
+      onUrlReady(data.imageUrl as string);
+      showSuccess('Success: Photo uploaded and ready! Save or publish to apply live.');
+    } catch (err) {
+      showError(err instanceof Error ? err.message : 'Unable to upload photo.');
+    } finally {
+      setUploadingKey(null);
+    }
+  };
 
   const handleClaimAdmin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -302,13 +451,52 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
     }
   };
 
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!token) return;
+    if (!passwordForm.currentPassword.trim()) {
+      showError('Enter your current admin password.');
+      return;
+    }
+    if (passwordForm.newPassword.trim().length < 6) {
+      showError('New admin password must be at least 6 characters.');
+      return;
+    }
+    if (passwordForm.newPassword.trim() !== passwordForm.confirmPassword.trim()) {
+      showError('New password and confirmation do not match.');
+      return;
+    }
+    setChangingPassword(true);
+    try {
+      const res = await fetch('/api/admin/change-password', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          currentPassword: passwordForm.currentPassword.trim(),
+          newPassword: passwordForm.newPassword.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Could not update admin password.');
+      if (data.token) onAuthToken(data.token);
+      setPasswordForm({ currentPassword: '', newPassword: '', confirmPassword: '' });
+      showSuccess('Success: Admin password changed successfully! Use your new password next time.');
+    } catch (err) {
+      showError(err instanceof Error ? err.message : 'Unable to change admin password.');
+    } finally {
+      setChangingPassword(false);
+    }
+  };
+
   const handleReviewArtistLink = async (
     id: string,
     status: ReviewStatus,
     extra?: { songTitle?: string; platform?: string; contentLink?: string; liveRatePerSec?: number },
   ) => {
     if (!token) return;
-    setActionMsg(null);
     const res = await fetch(`/api/admin/artist-submissions/${id}`, {
       method: 'PATCH',
       headers: {
@@ -323,17 +511,17 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
     });
     const data = await res.json();
     if (res.ok) {
-      setActionMsg(
+      showSuccess(
         status === 'approved'
-          ? 'Artist link approved. Live counting is now active.'
+          ? 'Success: Artist link approved. Live counting is now active.'
           : status === 'rejected'
-            ? 'Artist link declined.'
-            : 'Artist link moved back to Pending Review.',
+            ? 'Success: Artist link declined.'
+            : 'Success: Artist link moved back to Pending Review.',
       );
       setEditingArtistId(null);
       fetchOverview();
     } else {
-      setActionMsg(data.error || 'Unable to update artist link.');
+      showError(data.error || 'Unable to update artist link.');
     }
   };
 
@@ -344,8 +532,10 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
       headers: { Authorization: `Bearer ${token}` },
     });
     if (res.ok) {
-      setActionMsg('Artist submission deleted.');
+      showSuccess('Success: Artist submission deleted.');
       fetchOverview();
+    } else {
+      showError('Unable to delete artist submission.');
     }
   };
 
@@ -362,7 +552,6 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
     },
   ) => {
     if (!token) return;
-    setActionMsg(null);
     const res = await fetch(`/api/admin/creator-posts/${id}`, {
       method: 'PATCH',
       headers: {
@@ -377,17 +566,17 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
     });
     const data = await res.json();
     if (res.ok) {
-      setActionMsg(
+      showSuccess(
         status === 'approved'
-          ? 'Creator post approved. Live counts and earnings are active.'
+          ? 'Success: Creator post approved. Live counts and earnings are active.'
           : status === 'rejected'
-            ? 'Creator post declined.'
-            : 'Creator post set to Pending Review.',
+            ? 'Success: Creator post declined.'
+            : 'Success: Creator post set to Pending Review.',
       );
       setEditingPostId(null);
       fetchOverview();
     } else {
-      setActionMsg(data.error || 'Unable to update creator post.');
+      showError(data.error || 'Unable to update creator post.');
     }
   };
 
@@ -398,8 +587,10 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
       headers: { Authorization: `Bearer ${token}` },
     });
     if (res.ok) {
-      setActionMsg('Creator post deleted.');
+      showSuccess('Success: Creator post deleted.');
       fetchOverview();
+    } else {
+      showError('Unable to delete creator post.');
     }
   };
 
@@ -410,8 +601,10 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
       headers: { Authorization: `Bearer ${token}` },
     });
     if (res.ok) {
-      setActionMsg(`Removed account: ${label}`);
+      showSuccess(`Success: Removed account ${label}.`);
       fetchOverview();
+    } else {
+      showError(`Unable to remove account ${label}.`);
     }
   };
 
@@ -430,8 +623,12 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
       body: JSON.stringify({ status }),
     });
     if (res.ok) {
-      setActionMsg(`Inquiry marked as ${status === 'approved' ? 'Approved' : status === 'rejected' ? 'Declined' : 'Pending Review'}.`);
+      showSuccess(
+        `Success: Inquiry marked as ${status === 'approved' ? 'Approved' : status === 'rejected' ? 'Declined' : 'Pending Review'}.`,
+      );
       fetchOverview();
+    } else {
+      showError('Unable to update inquiry status.');
     }
   };
 
@@ -439,25 +636,29 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
     e.preventDefault();
     if (!token) return;
     setSavingSiteConfig(true);
-    setActionMsg(null);
     try {
+      const payload: SiteContentConfig = {
+        ...siteForm,
+        sponsorshipHeroImageUrl:
+          siteForm.pages?.sponsorship?.imageUrl || siteForm.sponsorshipHeroImageUrl,
+      };
       const res = await fetch('/api/admin/site-config', {
         method: 'PATCH',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify(siteForm),
+        body: JSON.stringify(payload),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Unable to save site edits.');
-      setSiteForm(data.siteConfig);
+      setSiteForm(mergeLocalSiteConfig(data.siteConfig));
       setSiteConfigDirty(false);
-      setActionMsg('All site titles, buttons, cards, and footer text saved live.');
+      showSuccess('Success: All website photos, titles, pages, buttons, and copy saved live!');
       onSiteContentUpdated?.();
       fetchOverview();
     } catch (err) {
-      setActionMsg(err instanceof Error ? err.message : 'Unable to save site changes.');
+      showError(err instanceof Error ? err.message : 'Unable to save site changes.');
     } finally {
       setSavingSiteConfig(false);
     }
@@ -467,7 +668,6 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
     e.preventDefault();
     if (!token) return;
     setCreatingPost(true);
-    setActionMsg(null);
     try {
       const res = await fetch('/api/admin/section-posts', {
         method: 'POST',
@@ -479,21 +679,44 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Unable to publish post.');
+      const targetSection = newPost.section;
       setNewPost({
         section: 'home',
         badge: 'Featured Update',
         title: '',
         description: '',
+        imageUrl: '',
         linkLabel: '',
         linkUrl: '',
       });
-      setActionMsg(`Published new feature/post to ${newPost.section}.`);
+      showSuccess(`Success: Feature & photo published live to ${targetSection}.`);
       onSiteContentUpdated?.();
       fetchOverview();
     } catch (err) {
-      setActionMsg(err instanceof Error ? err.message : 'Unable to publish post.');
+      showError(err instanceof Error ? err.message : 'Unable to publish post.');
     } finally {
       setCreatingPost(false);
+    }
+  };
+
+  const handleSaveSectionPostEdits = async (id: string) => {
+    if (!token) return;
+    const res = await fetch(`/api/admin/section-posts/${id}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(sectionPostEditForm),
+    });
+    const data = await res.json();
+    if (res.ok) {
+      setEditingSectionPostId(null);
+      showSuccess('Success: Section post photo & description updated live.');
+      onSiteContentUpdated?.();
+      fetchOverview();
+    } else {
+      showError(data.error || 'Unable to update section post.');
     }
   };
 
@@ -508,9 +731,11 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
       body: JSON.stringify({ isActive: !post.isActive }),
     });
     if (res.ok) {
-      setActionMsg(post.isActive ? 'Feature hidden from site.' : 'Feature published live.');
+      showSuccess(post.isActive ? 'Success: Feature hidden from site.' : 'Success: Feature published live.');
       onSiteContentUpdated?.();
       fetchOverview();
+    } else {
+      showError('Unable to update post visibility.');
     }
   };
 
@@ -521,27 +746,101 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
       headers: { Authorization: `Bearer ${token}` },
     });
     if (res.ok) {
-      setActionMsg('Section post deleted.');
+      showSuccess('Success: Section post deleted.');
       onSiteContentUpdated?.();
       fetchOverview();
+    } else {
+      showError('Unable to delete section post.');
+    }
+  };
+
+  const handleCreateFeaturedCreator = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!token) return;
+    setCreatingFeatured(true);
+    try {
+      const res = await fetch('/api/admin/featured-creators', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(newFeaturedCreator),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Unable to add featured creator.');
+      setNewFeaturedCreator({
+        name: '',
+        primaryRole: 'Dance / Entertainment',
+        portraitTone: 'gold',
+        imageUrl: '',
+        portfolioSummary: '',
+      });
+      showSuccess('Success: Featured creator added with photo & description live!');
+      onSiteContentUpdated?.();
+      fetchOverview();
+    } catch (err) {
+      showError(err instanceof Error ? err.message : 'Unable to add featured creator.');
+    } finally {
+      setCreatingFeatured(false);
+    }
+  };
+
+  const handleSaveFeaturedCreator = async (creator: PublicCreatorProfile) => {
+    if (!token) return;
+    const draft = featuredDrafts[creator.id] || {
+      name: creator.name,
+      primaryRole: creator.primaryRole,
+      imageUrl: creator.imageUrl || '',
+      portfolioSummary: creator.portfolioSummary,
+    };
+    const res = await fetch(`/api/admin/featured-creators/${creator.id}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(draft),
+    });
+    const data = await res.json();
+    if (res.ok) {
+      showSuccess(`Success: Updated "${draft.name}" photo & details live.`);
+      onSiteContentUpdated?.();
+      fetchOverview();
+    } else {
+      showError(data.error || 'Unable to update featured creator.');
+    }
+  };
+
+  const handleDeleteFeaturedCreator = async (creator: PublicCreatorProfile) => {
+    if (!token) return;
+    const res = await fetch(`/api/admin/featured-creators/${creator.id}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (res.ok) {
+      showSuccess(`Success: Removed ${creator.name} from Featured Creators.`);
+      onSiteContentUpdated?.();
+      fetchOverview();
+    } else {
+      showError('Unable to remove featured creator.');
     }
   };
 
   const handleSettlePayout = async (creatorId: string) => {
     if (!token) return;
-    setActionMsg(null);
     const res = await fetch(`/api/admin/payouts/${creatorId}`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}` },
     });
     const data = await res.json();
     if (res.ok) {
-      setActionMsg(
-        `Recorded 26th payout (${data.payout.referenceId}) for $${data.payout.amountUsd.toFixed(2)}.`,
+      showSuccess(
+        `Success: Recorded 26th payout (${data.payout.referenceId}) for $${data.payout.amountUsd.toFixed(2)}.`,
       );
       fetchOverview();
     } else {
-      setActionMsg(data.error || 'Unable to process payout.');
+      showError(data.error || 'Unable to process payout.');
     }
   };
 
@@ -562,8 +861,8 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
             </h1>
             <p className="text-xs text-white/65 leading-relaxed">
               {needsFirstRunClaim
-                ? 'Create your private admin password to inspect every link, approve or decline submissions, edit site titles/features across all sections, and manage payouts.'
-                : 'Enter your admin password to inspect everything, approve or decline links, publish features, edit site titles, and manage 26th-of-month payouts.'}
+                ? 'Create your private admin password to manage photos, edit every page on the site, approve or decline submissions, and manage payouts.'
+                : 'Enter your admin password to manage photos, edit every page on the site, approve or decline links, and manage 26th-of-month payouts.'}
             </p>
 
             {authError && (
@@ -611,6 +910,8 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
     );
   }
 
+  const featuredCreatorsList = overview.featuredCreators || [];
+
   // ==================== ADMIN CONSOLE DASHBOARD ====================
   return (
     <div className="bg-[#000000] text-white min-h-screen py-10 lg:py-14">
@@ -645,9 +946,31 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
           </div>
         </div>
 
-        {actionMsg && (
-          <div role="status" className="rounded-xl border border-[#25F4EE]/40 bg-[#25F4EE]/10 px-4 py-3 text-xs font-semibold text-[#25F4EE]">
-            {actionMsg}
+        {statusBanner && (
+          <div
+            role="status"
+            className={`rounded-xl border px-4 py-3.5 text-xs sm:text-sm font-semibold flex items-center justify-between gap-3 ${
+              statusBanner.type === 'ok'
+                ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-300'
+                : 'border-[#FE2C55]/50 bg-[#FE2C55]/15 text-[#FE2C55]'
+            }`}
+          >
+            <div className="flex items-center gap-2.5">
+              {statusBanner.type === 'ok' ? (
+                <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" aria-hidden="true" />
+              ) : (
+                <XCircle className="w-4 h-4 shrink-0 text-[#FE2C55]" aria-hidden="true" />
+              )}
+              <span>{statusBanner.text}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setStatusBanner(null)}
+              aria-label="Dismiss notification"
+              className="p-1 rounded hover:bg-white/10"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
           </div>
         )}
 
@@ -704,10 +1027,11 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
             [
               ['artist_links', `Artist Links (${overview.artistSubmissions.length})`],
               ['creator_posts', `Creator Posts (${overview.creatorPosts.length})`],
-              ['site_cms', 'Edit Site, Titles & Features'],
+              ['site_cms', 'Edit Site, Photos & Creators'],
               ['creators', `Creators & 26th Payouts (${overview.creators.length})`],
               ['artists', `Artists (${overview.artists.length})`],
               ['inquiries', 'Inquiries & Approvals'],
+              ['security', 'Password & Security'],
             ] as [AdminTab, string][]
           ).map(([tabKey, label]) => (
             <button
@@ -1089,21 +1413,21 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
           </div>
         )}
 
-        {/* TAB 3: FULL SITE CMS — EDIT TITLES, SECTIONS & ADD POSTS/FEATURES */}
+        {/* TAB 3: FULL SITE CMS — PHOTOS, FEATURED CREATORS, POSTS & EVERY PAGE */}
         {activeTab === 'site_cms' && (
           <div className="space-y-8">
-            {/* Add New Feature or Post to ANY Section */}
+            {/* 1. ADD PHOTO + DESCRIPTION POST TO ANY SECTION */}
             <div className="rounded-2xl border border-white/10 bg-[#0B0C10] p-6 space-y-5">
               <div>
-                <p className="text-xs font-bold text-[#25F4EE]">Add Post or Feature</p>
+                <p className="text-xs font-bold text-[#25F4EE]">Add Photo &amp; Feature Post</p>
                 <h2 className="mt-1 font-display text-xl font-bold">
-                  Publish Content or Feature to Any Section
+                  Publish Photo, Title &amp; Description to Any Page
                 </h2>
               </div>
 
               <form onSubmit={handleCreateSectionPost} className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
                 <div>
-                  <label className="block font-semibold text-white/75 mb-1.5">Target Section *</label>
+                  <label className="block font-semibold text-white/75 mb-1.5">Target Page *</label>
                   <select
                     value={newPost.section}
                     onChange={(e) => setNewPost({ ...newPost, section: e.target.value as SectionTarget })}
@@ -1147,9 +1471,59 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                     required
                     value={newPost.description}
                     onChange={(e) => setNewPost({ ...newPost, description: e.target.value })}
-                    placeholder="Details visible to visitors in that section"
+                    placeholder="Write custom details visible to visitors in that section"
                     className="w-full rounded-lg border border-white/15 bg-[#12141A] px-3 py-2.5 text-white"
                   />
+                </div>
+
+                <div className="md:col-span-2 rounded-xl border border-white/10 bg-[#12141A] p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <span className="font-semibold text-white/80 inline-flex items-center gap-1.5">
+                      <ImageIcon className="w-4 h-4 text-[#25F4EE]" aria-hidden="true" />
+                      <span>Optional Photo for This Post</span>
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <label className="inline-flex items-center gap-1.5 rounded-lg bg-white/10 hover:bg-white/15 px-3 py-1.5 font-semibold text-white cursor-pointer">
+                        <Upload className="w-3.5 h-3.5 text-[#25F4EE]" aria-hidden="true" />
+                        <span>{uploadingKey === 'new-post' ? 'Uploading...' : 'Upload Photo'}</span>
+                        <input
+                          type="file"
+                          accept="image/jpeg,image/png,image/webp,image/gif"
+                          className="sr-only"
+                          onChange={(e) =>
+                            uploadAdminImage(e.target.files?.[0], 'new-post', (url) =>
+                              setNewPost((prev) => ({ ...prev, imageUrl: url })),
+                            )
+                          }
+                        />
+                      </label>
+                      {newPost.imageUrl && (
+                        <button
+                          type="button"
+                          onClick={() => setNewPost((prev) => ({ ...prev, imageUrl: '' }))}
+                          className="rounded-lg border border-white/15 px-2.5 py-1.5 text-white/70 hover:text-white"
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex flex-col sm:flex-row items-start sm:items-center gap-3">
+                    {newPost.imageUrl && (
+                      <img
+                        src={newPost.imageUrl}
+                        alt="New post preview"
+                        className="w-24 h-16 rounded-lg object-cover border border-white/15 shrink-0"
+                      />
+                    )}
+                    <input
+                      type="text"
+                      value={newPost.imageUrl}
+                      onChange={(e) => setNewPost({ ...newPost, imageUrl: e.target.value })}
+                      placeholder="Uploaded image path (/api/uploads/...) or paste https:// image URL"
+                      className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                    />
+                  </div>
                 </div>
 
                 <div>
@@ -1188,54 +1562,434 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
 
               {overview.sectionPosts.length > 0 && (
                 <div className="pt-4 border-t border-white/10 space-y-3">
-                  <h3 className="text-xs font-bold text-white/65">Published Section Posts ({overview.sectionPosts.length})</h3>
+                  <h3 className="text-xs font-bold text-white/65">
+                    Published Section Posts ({overview.sectionPosts.length})
+                  </h3>
                   <div className="divide-y divide-white/10">
-                    {overview.sectionPosts.map((sp) => (
-                      <div key={sp.id} className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
-                        <div>
-                          <div className="flex items-center gap-2">
-                            <span className="font-mono text-[#FE2C55]">{sp.section}</span>
-                            <span>·</span>
-                            <span className="text-white/60">{sp.badge}</span>
-                            <span>·</span>
-                            <span className={sp.isActive ? 'text-emerald-400' : 'text-white/40'}>
-                              {sp.isActive ? 'Live' : 'Hidden'}
-                            </span>
+                    {overview.sectionPosts.map((sp) => {
+                      const isEditingSp = editingSectionPostId === sp.id;
+                      return (
+                        <div key={sp.id} className="py-3.5 space-y-3 text-xs">
+                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                            <div className="flex items-center gap-3 min-w-0">
+                              {sp.imageUrl && (
+                                <img
+                                  src={sp.imageUrl}
+                                  alt={sp.title}
+                                  className="w-12 h-10 rounded-lg object-cover border border-white/15 shrink-0"
+                                />
+                              )}
+                              <div className="min-w-0">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="font-mono text-[#FE2C55]">{sp.section}</span>
+                                  <span>·</span>
+                                  <span className="text-white/60">{sp.badge}</span>
+                                  <span>·</span>
+                                  <span className={sp.isActive ? 'text-emerald-400' : 'text-white/40'}>
+                                    {sp.isActive ? 'Live' : 'Hidden'}
+                                  </span>
+                                </div>
+                                <p className="font-bold text-white mt-0.5 truncate">{sp.title}</p>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-2 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (isEditingSp) {
+                                    setEditingSectionPostId(null);
+                                  } else {
+                                    setEditingSectionPostId(sp.id);
+                                    setSectionPostEditForm({
+                                      section: sp.section,
+                                      badge: sp.badge,
+                                      title: sp.title,
+                                      description: sp.description,
+                                      imageUrl: sp.imageUrl || '',
+                                      linkLabel: sp.linkLabel || '',
+                                      linkUrl: sp.linkUrl || '',
+                                    });
+                                  }
+                                }}
+                                className="inline-flex items-center gap-1 rounded-lg border border-white/15 px-3 py-1.5 text-white hover:bg-white/10"
+                              >
+                                <Edit3 className="w-3.5 h-3.5" aria-hidden="true" />
+                                <span>{isEditingSp ? 'Close' : 'Edit'}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleToggleSectionPost(sp)}
+                                className="inline-flex items-center gap-1 rounded-lg border border-white/15 px-3 py-1.5 text-white hover:bg-white/10"
+                              >
+                                {sp.isActive ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                                <span>{sp.isActive ? 'Hide' : 'Show'}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteSectionPost(sp.id)}
+                                className="inline-flex items-center gap-1 rounded-lg border border-[#FE2C55]/45 px-3 py-1.5 text-[#FE2C55] hover:bg-[#FE2C55]/10"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span>Delete</span>
+                              </button>
+                            </div>
                           </div>
-                          <p className="font-bold text-white mt-0.5">{sp.title}</p>
+
+                          {isEditingSp && (
+                            <div className="rounded-xl border border-white/15 bg-[#12141A] p-4 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                              <select
+                                value={sectionPostEditForm.section}
+                                onChange={(e) =>
+                                  setSectionPostEditForm({
+                                    ...sectionPostEditForm,
+                                    section: e.target.value as SectionTarget,
+                                  })
+                                }
+                                className="rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                              >
+                                {SECTION_LABELS.map((s) => (
+                                  <option key={s.value} value={s.value}>
+                                    {s.label}
+                                  </option>
+                                ))}
+                              </select>
+                              <input
+                                type="text"
+                                value={sectionPostEditForm.badge}
+                                onChange={(e) =>
+                                  setSectionPostEditForm({ ...sectionPostEditForm, badge: e.target.value })
+                                }
+                                placeholder="Badge"
+                                className="rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                              />
+                              <input
+                                type="text"
+                                value={sectionPostEditForm.title}
+                                onChange={(e) =>
+                                  setSectionPostEditForm({ ...sectionPostEditForm, title: e.target.value })
+                                }
+                                placeholder="Title"
+                                className="sm:col-span-2 rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                              />
+                              <textarea
+                                rows={2}
+                                value={sectionPostEditForm.description}
+                                onChange={(e) =>
+                                  setSectionPostEditForm({
+                                    ...sectionPostEditForm,
+                                    description: e.target.value,
+                                  })
+                                }
+                                placeholder="Description"
+                                className="sm:col-span-2 rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                              />
+                              <div className="sm:col-span-2 flex flex-wrap items-center gap-2">
+                                {sectionPostEditForm.imageUrl && (
+                                  <img
+                                    src={sectionPostEditForm.imageUrl}
+                                    alt="Post thumbnail"
+                                    className="w-14 h-10 rounded object-cover border border-white/15"
+                                  />
+                                )}
+                                <label className="inline-flex items-center gap-1.5 rounded-lg bg-white/10 hover:bg-white/15 px-3 py-2 font-semibold text-white cursor-pointer">
+                                  <Upload className="w-3.5 h-3.5 text-[#25F4EE]" aria-hidden="true" />
+                                  <span>
+                                    {uploadingKey === `edit-sp-${sp.id}` ? 'Uploading...' : 'Change Photo'}
+                                  </span>
+                                  <input
+                                    type="file"
+                                    accept="image/jpeg,image/png,image/webp,image/gif"
+                                    className="sr-only"
+                                    onChange={(e) =>
+                                      uploadAdminImage(e.target.files?.[0], `edit-sp-${sp.id}`, (url) =>
+                                        setSectionPostEditForm((prev) => ({ ...prev, imageUrl: url })),
+                                      )
+                                    }
+                                  />
+                                </label>
+                                <input
+                                  type="text"
+                                  value={sectionPostEditForm.imageUrl}
+                                  onChange={(e) =>
+                                    setSectionPostEditForm({
+                                      ...sectionPostEditForm,
+                                      imageUrl: e.target.value,
+                                    })
+                                  }
+                                  placeholder="Photo URL or /api/uploads/..."
+                                  className="flex-1 min-w-[200px] rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                                />
+                              </div>
+                              <input
+                                type="text"
+                                value={sectionPostEditForm.linkLabel}
+                                onChange={(e) =>
+                                  setSectionPostEditForm({
+                                    ...sectionPostEditForm,
+                                    linkLabel: e.target.value,
+                                  })
+                                }
+                                placeholder="Optional Button Label"
+                                className="rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                              />
+                              <input
+                                type="text"
+                                value={sectionPostEditForm.linkUrl}
+                                onChange={(e) =>
+                                  setSectionPostEditForm({ ...sectionPostEditForm, linkUrl: e.target.value })
+                                }
+                                placeholder="Optional Link (/artists or https://...)"
+                                className="rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                              />
+                              <div className="sm:col-span-2 flex justify-end">
+                                <button
+                                  type="button"
+                                  onClick={() => handleSaveSectionPostEdits(sp.id)}
+                                  className="rounded-lg bg-[#25F4EE] px-4 py-2 font-extrabold text-black hover:bg-[#52F7F2]"
+                                >
+                                  Save Post Changes
+                                </button>
+                              </div>
+                            </div>
+                          )}
                         </div>
-                        <div className="flex items-center gap-2 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => handleToggleSectionPost(sp)}
-                            className="inline-flex items-center gap-1 rounded-lg border border-white/15 px-3 py-1.5 text-white hover:bg-white/10"
-                          >
-                            {sp.isActive ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                            <span>{sp.isActive ? 'Hide' : 'Show'}</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteSectionPost(sp.id)}
-                            className="inline-flex items-center gap-1 rounded-lg border border-[#FE2C55]/45 px-3 py-1.5 text-[#FE2C55] hover:bg-[#FE2C55]/10"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                            <span>Delete</span>
-                          </button>
-                        </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </div>
               )}
             </div>
 
-            {/* Edit All Site Titles, Buttons, Cards & Footer */}
+            {/* 2. FEATURED CREATORS SLIDER & PROFILES MANAGER (REPLACE PHOTOS + ADD NEW WITH DESCRIPTIONS) */}
+            <div className="rounded-2xl border border-white/10 bg-[#0B0C10] p-6 space-y-6 text-xs">
+              <div>
+                <p className="text-xs font-bold text-[#FE2C55]">Featured Creators Showcase &amp; Slider</p>
+                <h2 className="mt-1 font-display text-xl font-bold text-white">
+                  Replace Photos, Edit Descriptions &amp; Add Creators
+                </h2>
+                <p className="text-white/60 mt-1">
+                  Changes here update both the Home glowing slider and the Featured Creators page immediately.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                {featuredCreatorsList.map((fc) => {
+                  const draft = featuredDrafts[fc.id] || {
+                    name: fc.name,
+                    primaryRole: fc.primaryRole,
+                    imageUrl: fc.imageUrl || '',
+                    portfolioSummary: fc.portfolioSummary,
+                  };
+                  const setDraft = (patch: Partial<typeof draft>) =>
+                    setFeaturedDrafts((prev) => ({
+                      ...prev,
+                      [fc.id]: { ...draft, ...patch },
+                    }));
+
+                  return (
+                    <div key={fc.id} className="rounded-xl border border-white/15 bg-[#12141A] p-4 space-y-3">
+                      <div className="flex items-start gap-3">
+                        <div className="w-20 h-24 rounded-lg overflow-hidden bg-black border border-white/15 shrink-0 flex items-center justify-center">
+                          {draft.imageUrl ? (
+                            <img
+                              src={draft.imageUrl}
+                              alt={draft.name}
+                              className="w-full h-full object-cover"
+                            />
+                          ) : (
+                            <span className="font-display text-lg font-bold text-[#25F4EE]">
+                              {draft.name.slice(0, 2).toUpperCase()}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex-1 space-y-2 min-w-0">
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            <input
+                              type="text"
+                              value={draft.name}
+                              onChange={(e) => setDraft({ name: e.target.value })}
+                              placeholder="Creator Name"
+                              className="rounded-lg border border-white/15 bg-black px-2.5 py-1.5 text-white font-bold"
+                            />
+                            <input
+                              type="text"
+                              value={draft.primaryRole}
+                              onChange={(e) => setDraft({ primaryRole: e.target.value })}
+                              placeholder="Role / Category"
+                              className="rounded-lg border border-white/15 bg-black px-2.5 py-1.5 text-white"
+                            />
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <label className="inline-flex items-center gap-1.5 rounded-lg bg-white/10 hover:bg-white/15 px-3 py-1.5 font-semibold text-white cursor-pointer">
+                              <Upload className="w-3.5 h-3.5 text-[#25F4EE]" aria-hidden="true" />
+                              <span>
+                                {uploadingKey === `fc-${fc.id}` ? 'Uploading...' : 'Change Photo'}
+                              </span>
+                              <input
+                                type="file"
+                                accept="image/jpeg,image/png,image/webp,image/gif"
+                                className="sr-only"
+                                onChange={(e) =>
+                                  uploadAdminImage(e.target.files?.[0], `fc-${fc.id}`, (url) =>
+                                    setDraft({ imageUrl: url }),
+                                  )
+                                }
+                              />
+                            </label>
+                            <input
+                              type="text"
+                              value={draft.imageUrl}
+                              onChange={(e) => setDraft({ imageUrl: e.target.value })}
+                              placeholder="Photo path or URL"
+                              className="flex-1 min-w-[140px] rounded-lg border border-white/15 bg-black px-2.5 py-1.5 text-white"
+                            />
+                          </div>
+                        </div>
+                      </div>
+
+                      <textarea
+                        rows={2}
+                        value={draft.portfolioSummary}
+                        onChange={(e) => setDraft({ portfolioSummary: e.target.value })}
+                        placeholder="Creator profile description"
+                        className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                      />
+
+                      <div className="flex items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteFeaturedCreator(fc)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-[#FE2C55]/45 px-3 py-1.5 text-[#FE2C55] hover:bg-[#FE2C55]/10"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Remove</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleSaveFeaturedCreator(fc)}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-[#25F4EE] px-4 py-1.5 font-extrabold text-black hover:bg-[#52F7F2]"
+                        >
+                          <Save className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Save Creator</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Add New Featured Creator with Photo & Custom Description */}
+              <form
+                onSubmit={handleCreateFeaturedCreator}
+                className="rounded-xl border border-[#25F4EE]/30 bg-[#080B10] p-5 space-y-4"
+              >
+                <p className="font-bold text-[#25F4EE]">+ Add New Creator to Showcase &amp; Slider</p>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <input
+                    type="text"
+                    required
+                    value={newFeaturedCreator.name}
+                    onChange={(e) =>
+                      setNewFeaturedCreator({ ...newFeaturedCreator, name: e.target.value })
+                    }
+                    placeholder="Creator Stage Name *"
+                    className="rounded-lg border border-white/15 bg-[#12141A] px-3 py-2 text-white"
+                  />
+                  <input
+                    type="text"
+                    required
+                    value={newFeaturedCreator.primaryRole}
+                    onChange={(e) =>
+                      setNewFeaturedCreator({ ...newFeaturedCreator, primaryRole: e.target.value })
+                    }
+                    placeholder="Role (e.g. Dance / Comedy) *"
+                    className="rounded-lg border border-white/15 bg-[#12141A] px-3 py-2 text-white"
+                  />
+                  <select
+                    value={newFeaturedCreator.portraitTone}
+                    onChange={(e) =>
+                      setNewFeaturedCreator({
+                        ...newFeaturedCreator,
+                        portraitTone: e.target.value as 'gold' | 'cobalt' | 'ember' | 'stone',
+                      })
+                    }
+                    className="rounded-lg border border-white/15 bg-[#12141A] px-3 py-2 text-white"
+                  >
+                    <option value="gold">Accent: Gold</option>
+                    <option value="cobalt">Accent: Cyan</option>
+                    <option value="ember">Accent: Pink</option>
+                    <option value="stone">Accent: Stone</option>
+                  </select>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-3">
+                  {newFeaturedCreator.imageUrl && (
+                    <img
+                      src={newFeaturedCreator.imageUrl}
+                      alt="New creator preview"
+                      className="w-14 h-16 rounded-lg object-cover border border-white/15"
+                    />
+                  )}
+                  <label className="inline-flex items-center gap-1.5 rounded-lg bg-white/10 hover:bg-white/15 px-3 py-2 font-semibold text-white cursor-pointer">
+                    <Upload className="w-3.5 h-3.5 text-[#25F4EE]" aria-hidden="true" />
+                    <span>
+                      {uploadingKey === 'new-fc' ? 'Uploading...' : 'Upload Creator Photo'}
+                    </span>
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp,image/gif"
+                      className="sr-only"
+                      onChange={(e) =>
+                        uploadAdminImage(e.target.files?.[0], 'new-fc', (url) =>
+                          setNewFeaturedCreator((prev) => ({ ...prev, imageUrl: url })),
+                        )
+                      }
+                    />
+                  </label>
+                  <input
+                    type="text"
+                    value={newFeaturedCreator.imageUrl}
+                    onChange={(e) =>
+                      setNewFeaturedCreator({ ...newFeaturedCreator, imageUrl: e.target.value })
+                    }
+                    placeholder="Or paste photo URL (https://...)"
+                    className="flex-1 min-w-[200px] rounded-lg border border-white/15 bg-[#12141A] px-3 py-2 text-white"
+                  />
+                </div>
+
+                <textarea
+                  rows={2}
+                  required
+                  value={newFeaturedCreator.portfolioSummary}
+                  onChange={(e) =>
+                    setNewFeaturedCreator({
+                      ...newFeaturedCreator,
+                      portfolioSummary: e.target.value,
+                    })
+                  }
+                  placeholder="Creator bio & collaboration description *"
+                  className="w-full rounded-lg border border-white/15 bg-[#12141A] px-3 py-2 text-white"
+                />
+
+                <button
+                  type="submit"
+                  disabled={creatingFeatured}
+                  className="inline-flex items-center gap-2 rounded-lg bg-[#25F4EE] px-4 py-2 font-extrabold text-black hover:bg-[#52F7F2] disabled:opacity-50"
+                >
+                  <Plus className="w-4 h-4" aria-hidden="true" />
+                  <span>{creatingFeatured ? 'Adding...' : 'Add Featured Creator Live'}</span>
+                </button>
+              </form>
+            </div>
+
+            {/* 3. FULL WEBSITE CONTENT, HERO PHOTOS & ALL PAGES EDITOR */}
             <form onSubmit={handleSaveSiteConfig} className="rounded-2xl border border-white/10 bg-[#0B0C10] p-6 space-y-6 text-xs">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-white/10">
                 <div>
-                  <p className="text-xs font-bold text-[#FE2C55]">Site Titles &amp; Copy Editor</p>
+                  <p className="text-xs font-bold text-[#FE2C55]">Full Website Editor</p>
                   <h2 className="mt-1 font-display text-xl font-bold text-white">
-                    Edit Homepage Hero, Section Cards, Headings &amp; Footer
+                    Edit Hero Photo, Home Copy, Portal Cards, Footer &amp; Every Page
                   </h2>
                 </div>
                 <button
@@ -1246,6 +2000,47 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                   <Save className="w-4 h-4" aria-hidden="true" />
                   <span>{savingSiteConfig ? 'Saving...' : 'Save All Site Changes'}</span>
                 </button>
+              </div>
+
+              {/* Hero Image Upload + URL */}
+              <div className="rounded-xl border border-white/10 bg-[#12141A] p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-bold text-white">Homepage Hero Main Photo</span>
+                  <label className="inline-flex items-center gap-1.5 rounded-lg bg-white/10 hover:bg-white/15 px-3 py-1.5 font-semibold text-white cursor-pointer">
+                    <Upload className="w-3.5 h-3.5 text-[#25F4EE]" aria-hidden="true" />
+                    <span>{uploadingKey === 'hero-img' ? 'Uploading...' : 'Change Hero Photo'}</span>
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp,image/gif"
+                      className="sr-only"
+                      onChange={(e) =>
+                        uploadAdminImage(e.target.files?.[0], 'hero-img', (url) => {
+                          setSiteConfigDirty(true);
+                          setSiteForm((prev) => ({ ...prev, heroImageUrl: url }));
+                        })
+                      }
+                    />
+                  </label>
+                </div>
+                <div className="flex flex-col sm:flex-row items-start sm:items-center gap-3">
+                  {siteForm.heroImageUrl && (
+                    <img
+                      src={siteForm.heroImageUrl}
+                      alt="Hero preview"
+                      className="w-28 h-18 rounded-lg object-cover border border-white/15 shrink-0"
+                    />
+                  )}
+                  <input
+                    type="text"
+                    value={siteForm.heroImageUrl}
+                    onChange={(e) => {
+                      setSiteConfigDirty(true);
+                      setSiteForm({ ...siteForm, heroImageUrl: e.target.value });
+                    }}
+                    placeholder="Hero photo URL or /api/uploads/..."
+                    className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                  />
+                </div>
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -1411,6 +2206,177 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                 </div>
               </div>
 
+              {/* All 8 Subpages Titles, Copy & Photos Editor */}
+              <div className="space-y-4 pt-4 border-t border-white/10">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <h3 className="font-bold text-white">Edit Every Website Page (Titles, Copy &amp; Photos)</h3>
+                    <p className="text-white/55">
+                      Pick any page below to change its headline, subtitle, and header photo.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap gap-1.5">
+                  {PAGE_EDITOR_LABELS.map((pg) => (
+                    <button
+                      key={pg.key}
+                      type="button"
+                      onClick={() => setActivePageKey(pg.key)}
+                      className={`px-3 py-1.5 rounded-lg font-bold transition-colors ${
+                        activePageKey === pg.key
+                          ? 'bg-[#FE2C55] text-white'
+                          : 'bg-[#12141A] border border-white/10 text-white/70 hover:text-white'
+                      }`}
+                    >
+                      {pg.label}
+                    </button>
+                  ))}
+                </div>
+
+                {(() => {
+                  const activePg = siteForm.pages[activePageKey];
+                  const updatePageField = (field: string, value: string) => {
+                    setSiteConfigDirty(true);
+                    setSiteForm((prev) => ({
+                      ...prev,
+                      ...(activePageKey === 'sponsorship' && field === 'imageUrl'
+                        ? { sponsorshipHeroImageUrl: value }
+                        : {}),
+                      pages: {
+                        ...prev.pages,
+                        [activePageKey]: {
+                          ...prev.pages[activePageKey],
+                          [field]: value,
+                        },
+                      },
+                    }));
+                  };
+
+                  return (
+                    <div className="rounded-xl border border-white/15 bg-[#12141A] p-4 space-y-3">
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                        <div>
+                          <label className="block font-semibold text-white/75 mb-1">Page Eyebrow</label>
+                          <input
+                            type="text"
+                            value={activePg.eyebrow}
+                            onChange={(e) => updatePageField('eyebrow', e.target.value)}
+                            className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                          />
+                        </div>
+                        <div>
+                          <label className="block font-semibold text-white/75 mb-1">Page Title</label>
+                          <input
+                            type="text"
+                            value={activePg.title}
+                            onChange={(e) => updatePageField('title', e.target.value)}
+                            className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                          />
+                        </div>
+                        <div className="md:col-span-2">
+                          <label className="block font-semibold text-white/75 mb-1">Page Description / Subtitle</label>
+                          <textarea
+                            rows={2}
+                            value={activePg.subtitle}
+                            onChange={(e) => updatePageField('subtitle', e.target.value)}
+                            className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                          />
+                        </div>
+
+                        <div className="md:col-span-2 flex flex-wrap items-center gap-3 pt-1">
+                          {activePg.imageUrl && (
+                            <img
+                              src={activePg.imageUrl}
+                              alt={`${activePageKey} banner preview`}
+                              className="w-20 h-14 rounded-lg object-cover border border-white/15"
+                            />
+                          )}
+                          <label className="inline-flex items-center gap-1.5 rounded-lg bg-white/10 hover:bg-white/15 px-3 py-2 font-semibold text-white cursor-pointer">
+                            <Upload className="w-3.5 h-3.5 text-[#25F4EE]" aria-hidden="true" />
+                            <span>
+                              {uploadingKey === `page-${activePageKey}`
+                                ? 'Uploading...'
+                                : 'Upload Page Photo'}
+                            </span>
+                            <input
+                              type="file"
+                              accept="image/jpeg,image/png,image/webp,image/gif"
+                              className="sr-only"
+                              onChange={(e) =>
+                                uploadAdminImage(e.target.files?.[0], `page-${activePageKey}`, (url) =>
+                                  updatePageField('imageUrl', url),
+                                )
+                              }
+                            />
+                          </label>
+                          <input
+                            type="text"
+                            value={activePg.imageUrl || ''}
+                            onChange={(e) => updatePageField('imageUrl', e.target.value)}
+                            placeholder="Optional banner photo URL or /api/uploads/..."
+                            className="flex-1 min-w-[200px] rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                          />
+                        </div>
+
+                        {activePageKey === 'about' && (
+                          <>
+                            <div>
+                              <label className="block font-semibold text-white/75 mb-1">Vision Heading</label>
+                              <input
+                                type="text"
+                                value={siteForm.pages.about.visionTitle}
+                                onChange={(e) => updatePageField('visionTitle', e.target.value)}
+                                className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                              />
+                            </div>
+                            <div>
+                              <label className="block font-semibold text-white/75 mb-1">Mission Heading</label>
+                              <input
+                                type="text"
+                                value={siteForm.pages.about.missionTitle}
+                                onChange={(e) => updatePageField('missionTitle', e.target.value)}
+                                className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                              />
+                            </div>
+                            <div>
+                              <label className="block font-semibold text-white/75 mb-1">Vision Text</label>
+                              <textarea
+                                rows={2}
+                                value={siteForm.pages.about.visionBody}
+                                onChange={(e) => updatePageField('visionBody', e.target.value)}
+                                className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                              />
+                            </div>
+                            <div>
+                              <label className="block font-semibold text-white/75 mb-1">Mission Text</label>
+                              <textarea
+                                rows={2}
+                                value={siteForm.pages.about.missionBody}
+                                onChange={(e) => updatePageField('missionBody', e.target.value)}
+                                className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                              />
+                            </div>
+                          </>
+                        )}
+
+                        {activePageKey === 'contact' && (
+                          <div className="md:col-span-2">
+                            <label className="block font-semibold text-white/75 mb-1">Official Contact Email</label>
+                            <input
+                              type="text"
+                              value={siteForm.pages.contact.contactEmail}
+                              onChange={(e) => updatePageField('contactEmail', e.target.value)}
+                              className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                            />
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })()}
+              </div>
+
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-4 border-t border-white/10">
                 <div>
                   <label className="block font-semibold text-white/75 mb-1">Final CTA Heading</label>
@@ -1448,6 +2414,17 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                     className="w-full rounded-lg border border-white/15 bg-[#12141A] px-3 py-2 text-white"
                   />
                 </div>
+              </div>
+
+              <div className="flex justify-end pt-2">
+                <button
+                  type="submit"
+                  disabled={savingSiteConfig}
+                  className="inline-flex items-center gap-2 rounded-lg bg-[#25F4EE] px-6 py-2.5 font-extrabold text-black hover:bg-[#52F7F2] disabled:opacity-50"
+                >
+                  <Save className="w-4 h-4" aria-hidden="true" />
+                  <span>{savingSiteConfig ? 'Saving...' : 'Save All Site Changes'}</span>
+                </button>
               </div>
             </form>
           </div>
@@ -1650,6 +2627,89 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                 ))
               )}
             </div>
+          </div>
+        )}
+
+        {/* TAB 7: PASSWORD & SECURITY */}
+        {activeTab === 'security' && (
+          <div className="max-w-xl rounded-2xl border border-white/10 bg-[#0B0C10] p-6 sm:p-8 space-y-6">
+            <div>
+              <div className="flex items-center gap-2 text-xs font-bold text-[#25F4EE]">
+                <KeyRound className="w-4 h-4" aria-hidden="true" />
+                <span>Admin Security</span>
+              </div>
+              <h2 className="mt-1.5 font-display text-xl font-bold text-white">
+                Change VYBZ Admin Password
+              </h2>
+              <p className="mt-1 text-xs text-white/65 leading-relaxed">
+                Update your Admin login password anytime. Your active session refreshes
+                automatically once saved.
+              </p>
+            </div>
+
+            <form onSubmit={handleChangePassword} className="space-y-4 text-xs">
+              <div>
+                <label htmlFor="currentAdminPassword" className="block font-semibold text-white/80 mb-1.5">
+                  Current Password *
+                </label>
+                <input
+                  id="currentAdminPassword"
+                  type="password"
+                  required
+                  value={passwordForm.currentPassword}
+                  onChange={(e) =>
+                    setPasswordForm({ ...passwordForm, currentPassword: e.target.value })
+                  }
+                  placeholder="Enter current password"
+                  className="w-full rounded-lg border border-white/15 bg-[#12141A] px-3.5 py-2.5 text-sm text-white focus:border-[#25F4EE] focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="newAdminPassword" className="block font-semibold text-white/80 mb-1.5">
+                  New Password (min 6 chars) *
+                </label>
+                <input
+                  id="newAdminPassword"
+                  type="password"
+                  required
+                  minLength={6}
+                  value={passwordForm.newPassword}
+                  onChange={(e) =>
+                    setPasswordForm({ ...passwordForm, newPassword: e.target.value })
+                  }
+                  placeholder="Enter new password"
+                  className="w-full rounded-lg border border-white/15 bg-[#12141A] px-3.5 py-2.5 text-sm text-white focus:border-[#25F4EE] focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="confirmAdminPassword" className="block font-semibold text-white/80 mb-1.5">
+                  Confirm New Password *
+                </label>
+                <input
+                  id="confirmAdminPassword"
+                  type="password"
+                  required
+                  minLength={6}
+                  value={passwordForm.confirmPassword}
+                  onChange={(e) =>
+                    setPasswordForm({ ...passwordForm, confirmPassword: e.target.value })
+                  }
+                  placeholder="Re-type new password"
+                  className="w-full rounded-lg border border-white/15 bg-[#12141A] px-3.5 py-2.5 text-sm text-white focus:border-[#25F4EE] focus:outline-none"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={changingPassword}
+                className="inline-flex items-center gap-2 rounded-lg bg-[#25F4EE] px-5 py-2.5 text-xs font-extrabold text-black hover:bg-[#52F7F2] disabled:opacity-50 transition-colors"
+              >
+                <KeyRound className="w-4 h-4" aria-hidden="true" />
+                <span>{changingPassword ? 'Updating...' : 'Update Admin Password'}</span>
+              </button>
+            </form>
           </div>
         )}
       </div>

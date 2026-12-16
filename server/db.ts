@@ -109,7 +109,10 @@ export type SectionTarget =
   | 'creator-network'
   | 'featured-creators'
   | 'industry-partners'
-  | 'sponsorship';
+  | 'sponsorship'
+  | 'support-african-creators'
+  | 'about'
+  | 'contact';
 
 export interface HomePortalCardConfig {
   id: string;
@@ -120,10 +123,36 @@ export interface HomePortalCardConfig {
   path: string;
 }
 
+export interface PageCopyConfig {
+  eyebrow: string;
+  title: string;
+  subtitle: string;
+  imageUrl?: string;
+}
+
+export interface SitePagesConfig {
+  artists: PageCopyConfig;
+  creatorNetwork: PageCopyConfig;
+  featuredCreators: PageCopyConfig;
+  industryPartners: PageCopyConfig;
+  sponsorship: PageCopyConfig;
+  supportCreators: PageCopyConfig;
+  about: PageCopyConfig & {
+    visionTitle: string;
+    visionBody: string;
+    missionTitle: string;
+    missionBody: string;
+  };
+  contact: PageCopyConfig & {
+    contactEmail: string;
+  };
+}
+
 export interface SiteContentConfig {
   heroEyebrow: string;
   heroTitle: string;
   heroSubtitle: string;
+  heroImageUrl: string;
   heroPrimaryBtn: string;
   heroSecondaryBtn: string;
   heroTertiaryBtn: string;
@@ -138,6 +167,8 @@ export interface SiteContentConfig {
   finalCtaSecondaryBtn: string;
   footerTagline: string;
   footerSubtext: string;
+  sponsorshipHeroImageUrl: string;
+  pages: SitePagesConfig;
 }
 
 export interface AdminSectionPost {
@@ -146,6 +177,7 @@ export interface AdminSectionPost {
   badge: string;
   title: string;
   description: string;
+  imageUrl?: string;
   linkLabel?: string;
   linkUrl?: string;
   isActive: boolean;
@@ -237,6 +269,7 @@ export interface PublicCreatorProfile {
 interface DatabaseSchema {
   adminCredential: AdminCredentialRecord | null;
   siteConfig: SiteContentConfig;
+  featured_creators: PublicCreatorProfile[];
   section_posts: AdminSectionPost[];
   creator_accounts: CreatorAccountRecord[];
   creator_posts: CreatorPostRecord[];
@@ -258,6 +291,7 @@ export const DEFAULT_SERVER_SITE_CONFIG: SiteContentConfig = {
   heroTitle: 'WE MAKE MUSIC TRAVEL.',
   heroSubtitle:
     'Connecting African music, creators, brands and opportunities. Create your account, submit content links, track live counts, and get paid every 26th of the month.',
+  heroImageUrl: '/src/assets/images/hero_african_music_culture_1797023155677.jpg',
   heroPrimaryBtn: 'Creator Account & Dashboard',
   heroSecondaryBtn: 'For Artists',
   heroTertiaryBtn: 'Featured Creators',
@@ -302,11 +336,71 @@ export const DEFAULT_SERVER_SITE_CONFIG: SiteContentConfig = {
   footerTagline: 'WE MAKE MUSIC TRAVEL.',
   footerSubtext:
     'African Creator Economy & Music Opportunities Platform. Creator payouts processed monthly on the 26th of every month.',
+  sponsorshipHeroImageUrl: '/src/assets/images/sponsorship_next_gen_1797023157195.jpg',
+  pages: {
+    artists: {
+      eyebrow: 'For Artists · Accounts & Live Counts',
+      title: 'Submit your music or content link for direct Admin review.',
+      subtitle:
+        'Create your Artist account, submit your release link, wait 15 minutes to 24 hours for verification, and watch real-time live view counts start immediately after approval.',
+    },
+    creatorNetwork: {
+      eyebrow: 'VYBZ Creator Network',
+      title: 'Create your Creator account, post links, and get paid every 26th.',
+      subtitle:
+        'Join African digital creators turning music campaigns and culture into verified live views, transparent earnings, and scheduled monthly payouts on the 26th of every month.',
+    },
+    featuredCreators: {
+      eyebrow: 'Marketplace',
+      title: 'VYBZ FEATURED CREATORS',
+      subtitle:
+        'Explore creative profiles across dance, music entertainment, inspirational storytelling, and comedy — and submit collaboration requests directly to our team.',
+    },
+    industryPartners: {
+      eyebrow: 'Music Industry Partners',
+      title: 'Partner with an organized African creator network.',
+      subtitle:
+        'VYBZ NETWORK collaborates with music companies, rights holders, and live culture businesses across Africa and the diaspora to connect releases with vetted creators.',
+    },
+    sponsorship: {
+      eyebrow: 'Brand & Institutional Sponsorship',
+      title: 'SPONSOR THE NEXT GENERATION',
+      subtitle:
+        'Structured sponsorship programmes enabling companies, brands, and institutions to invest directly in African creators, emerging music talent, and regional creative ecosystems—backed by written agreements and transparent reporting.',
+      imageUrl: '/src/assets/images/sponsorship_next_gen_1797023157195.jpg',
+    },
+    supportCreators: {
+      eyebrow: 'VYBZ Creator Opportunity Fund',
+      title: 'SUPPORT AFRICAN CREATORS',
+      subtitle:
+        'A dedicated community-support initiative designed to expand access, tools, and fair paid opportunities for emerging digital creators across Africa—governed with strict financial transparency.',
+    },
+    about: {
+      eyebrow: 'About VYBZ NETWORK',
+      title: 'An African creator and music opportunities network built on trust and access.',
+      subtitle:
+        'VYBZ NETWORK is designed to bridge the gap between talented African musicians, independent digital creators, music industry companies, and forward-looking sponsors.',
+      visionTitle: 'Vision',
+      visionBody:
+        'A connected African creative economy where music travels across borders naturally and digital creators of every tier earn fairly from culture.',
+      missionTitle: 'Mission',
+      missionBody:
+        'To provide accessible music promotion infrastructure for artists, structured paid opportunities for creators, and accountable collaboration rails for labels, partners, and sponsors.',
+    },
+    contact: {
+      eyebrow: 'Contact VYBZ NETWORK',
+      title: 'Direct inquiries for artists, creators, partners, and sponsors.',
+      subtitle:
+        'Route your message to the appropriate desk below and our team will respond directly via email.',
+      contactEmail: 'hello@vybznetwork.com',
+    },
+  },
 };
 
 const EMPTY_DB: DatabaseSchema = {
   adminCredential: null,
   siteConfig: DEFAULT_SERVER_SITE_CONFIG,
+  featured_creators: [],
   section_posts: [],
   creator_accounts: [],
   creator_posts: [],
@@ -433,22 +527,42 @@ function ensureStorage(): void {
   }
 }
 
+function mergeSiteConfig(
+  base: SiteContentConfig,
+  incoming?: Partial<SiteContentConfig>,
+): SiteContentConfig {
+  const incPages = (incoming?.pages || {}) as Partial<SitePagesConfig>;
+  return {
+    ...base,
+    ...(incoming || {}),
+    cards:
+      Array.isArray(incoming?.cards) && incoming.cards.length > 0 ? incoming.cards : base.cards,
+    pages: {
+      artists: { ...base.pages.artists, ...(incPages.artists || {}) },
+      creatorNetwork: { ...base.pages.creatorNetwork, ...(incPages.creatorNetwork || {}) },
+      featuredCreators: { ...base.pages.featuredCreators, ...(incPages.featuredCreators || {}) },
+      industryPartners: { ...base.pages.industryPartners, ...(incPages.industryPartners || {}) },
+      sponsorship: { ...base.pages.sponsorship, ...(incPages.sponsorship || {}) },
+      supportCreators: { ...base.pages.supportCreators, ...(incPages.supportCreators || {}) },
+      about: { ...base.pages.about, ...(incPages.about || {}) },
+      contact: { ...base.pages.contact, ...(incPages.contact || {}) },
+    },
+  };
+}
+
 function readDb(): DatabaseSchema {
   ensureStorage();
   try {
     const raw = fs.readFileSync(DB_FILE, 'utf8');
     const parsed = JSON.parse(raw) as Partial<DatabaseSchema>;
-    const mergedConfig: SiteContentConfig = {
-      ...DEFAULT_SERVER_SITE_CONFIG,
-      ...(parsed.siteConfig || {}),
-      cards:
-        Array.isArray(parsed.siteConfig?.cards) && parsed.siteConfig.cards.length > 0
-          ? parsed.siteConfig.cards
-          : DEFAULT_SERVER_SITE_CONFIG.cards,
-    };
+    const mergedConfig = mergeSiteConfig(DEFAULT_SERVER_SITE_CONFIG, parsed.siteConfig);
     return {
       adminCredential: parsed.adminCredential ?? null,
       siteConfig: mergedConfig,
+      featured_creators:
+        Array.isArray(parsed.featured_creators) && parsed.featured_creators.length > 0
+          ? parsed.featured_creators
+          : PUBLIC_SAMPLE_CREATOR_PROFILES.map((p) => ({ ...p })),
       section_posts: Array.isArray(parsed.section_posts) ? parsed.section_posts : [],
       creator_accounts: Array.isArray(parsed.creator_accounts) ? parsed.creator_accounts : [],
       creator_posts: Array.isArray(parsed.creator_posts) ? parsed.creator_posts : [],
@@ -465,7 +579,10 @@ function readDb(): DatabaseSchema {
       contact_messages: Array.isArray(parsed.contact_messages) ? parsed.contact_messages : [],
     };
   } catch {
-    return { ...EMPTY_DB };
+    return {
+      ...EMPTY_DB,
+      featured_creators: PUBLIC_SAMPLE_CREATOR_PROFILES.map((p) => ({ ...p })),
+    };
   }
 }
 
@@ -559,22 +676,22 @@ export function savePhotoUpload(
 // ---------- ADMIN AUTH ----------
 
 export function getAdminSetupStatus(): { configured: boolean; usesEnvSecret: boolean } {
+  const db = readDb();
+  if (db.adminCredential) {
+    return { configured: true, usesEnvSecret: false };
+  }
   const envPass = (process.env.ADMIN_PASSCODE || '').trim();
   if (envPass.length > 0) {
     return { configured: true, usesEnvSecret: true };
   }
-  const db = readDb();
-  return { configured: Boolean(db.adminCredential), usesEnvSecret: false };
+  return { configured: false, usesEnvSecret: false };
 }
 
 export function claimFirstRunAdminPasscode(passcode: string): void {
-  const envPass = (process.env.ADMIN_PASSCODE || '').trim();
-  if (envPass.length > 0) {
-    throw new Error('Admin passcode is already managed via environment secrets.');
-  }
   const db = readDb();
-  if (db.adminCredential) {
-    throw new Error('Admin password has already been claimed. Please sign in.');
+  const envPass = (process.env.ADMIN_PASSCODE || '').trim();
+  if (db.adminCredential || envPass.length > 0) {
+    throw new Error('Admin password is already configured. Please sign in.');
   }
   const { hash, salt } = hashPassword(passcode);
   db.adminCredential = {
@@ -586,15 +703,34 @@ export function claimFirstRunAdminPasscode(passcode: string): void {
 }
 
 export function verifyAdminPasscode(passcode: string): boolean {
+  const db = readDb();
+  if (db.adminCredential) {
+    return verifyPassword(passcode, db.adminCredential.hash, db.adminCredential.salt);
+  }
   const envPass = (process.env.ADMIN_PASSCODE || '').trim();
   if (envPass.length > 0) {
     const a = Buffer.from(passcode, 'utf8');
     const b = Buffer.from(envPass, 'utf8');
     return a.length === b.length && crypto.timingSafeEqual(a, b);
   }
+  return false;
+}
+
+export function changeAdminPasscode(currentPassword: string, newPassword: string): void {
+  if (!verifyAdminPasscode(currentPassword)) {
+    throw new Error('Current admin password is incorrect.');
+  }
+  if (newPassword.trim().length < 6) {
+    throw new Error('New admin password must be at least 6 characters.');
+  }
   const db = readDb();
-  if (!db.adminCredential) return false;
-  return verifyPassword(passcode, db.adminCredential.hash, db.adminCredential.salt);
+  const { hash, salt } = hashPassword(newPassword.trim());
+  db.adminCredential = {
+    hash,
+    salt,
+    claimedAt: new Date().toISOString(),
+  };
+  writeDb(db);
 }
 
 // ---------- CREATOR ACCOUNTS & POSTS ----------
@@ -977,6 +1113,7 @@ export function getAdminOverviewData() {
 
   return {
     siteConfig: db.siteConfig,
+    featuredCreators: db.featured_creators,
     sectionPosts: db.section_posts.slice().sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)),
     payoutSchedule: getNext26thPayoutInfo(),
     summary: {
@@ -1013,13 +1150,92 @@ export function getPublicSiteContent() {
   };
 }
 
+export function getPublicFeaturedCreators(): PublicCreatorProfile[] {
+  const db = readDb();
+  return db.featured_creators;
+}
+
+export function createFeaturedCreatorProfile(input: {
+  name: string;
+  primaryRole: string;
+  categories: string[];
+  imageUrl?: string;
+  portraitTone?: 'gold' | 'cobalt' | 'ember' | 'stone';
+  portfolioSummary: string;
+  availableFormats: string[];
+}): PublicCreatorProfile {
+  const db = readDb();
+  const slugBase = input.name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '') || 'creator';
+  const profile: PublicCreatorProfile = {
+    id: `featured-${crypto.randomUUID().slice(0, 8)}`,
+    slug: `${slugBase}-${crypto.randomBytes(2).toString('hex')}`,
+    name: input.name,
+    primaryRole: input.primaryRole,
+    categories: input.categories.length > 0 ? input.categories : ['Entertainment'],
+    isIllustrativeSample: true,
+    imageUrl: input.imageUrl || undefined,
+    portraitTone: input.portraitTone || 'gold',
+    countryLabel: 'Verified upon official onboarding',
+    audienceStatsLabel: 'Verified analytics pending profile confirmation',
+    languagesLabel: 'Provided upon profile verification',
+    previousCampaignsLabel: 'Curated VYBZ showcase profile',
+    portfolioSummary: input.portfolioSummary,
+    availableFormats:
+      input.availableFormats.length > 0
+        ? input.availableFormats
+        : ['Custom Campaign Integration', 'Music Release Spotlight'],
+    safeguardingNote: 'Managed directly through VYBZ NETWORK verification & collaboration team.',
+    disclaimer:
+      'Showcase profile managed by VYBZ NETWORK Admin. Collaboration inquiries reviewed individually.',
+  };
+  db.featured_creators.push(profile);
+  writeDb(db);
+  return profile;
+}
+
+export function updateFeaturedCreatorProfile(
+  id: string,
+  updates: Partial<{
+    name: string;
+    primaryRole: string;
+    categories: string[];
+    imageUrl: string;
+    portraitTone: 'gold' | 'cobalt' | 'ember' | 'stone';
+    portfolioSummary: string;
+    availableFormats: string[];
+  }>,
+): PublicCreatorProfile | null {
+  const db = readDb();
+  const target = db.featured_creators.find((c) => c.id === id);
+  if (!target) return null;
+  if (updates.name) target.name = updates.name;
+  if (updates.primaryRole) target.primaryRole = updates.primaryRole;
+  if (updates.categories && updates.categories.length > 0) target.categories = updates.categories;
+  if (updates.imageUrl !== undefined) target.imageUrl = updates.imageUrl || undefined;
+  if (updates.portraitTone) target.portraitTone = updates.portraitTone;
+  if (updates.portfolioSummary !== undefined) target.portfolioSummary = updates.portfolioSummary;
+  if (updates.availableFormats && updates.availableFormats.length > 0) {
+    target.availableFormats = updates.availableFormats;
+  }
+  writeDb(db);
+  return target;
+}
+
+export function deleteFeaturedCreatorProfile(id: string): boolean {
+  const db = readDb();
+  const before = db.featured_creators.length;
+  db.featured_creators = db.featured_creators.filter((c) => c.id !== id);
+  if (db.featured_creators.length === before) return false;
+  writeDb(db);
+  return true;
+}
+
 export function updateSiteContentConfig(updates: Partial<SiteContentConfig>): SiteContentConfig {
   const db = readDb();
-  db.siteConfig = {
-    ...db.siteConfig,
-    ...updates,
-    cards: Array.isArray(updates.cards) && updates.cards.length > 0 ? updates.cards : db.siteConfig.cards,
-  };
+  db.siteConfig = mergeSiteConfig(db.siteConfig, updates);
   writeDb(db);
   return db.siteConfig;
 }
@@ -1029,6 +1245,7 @@ export function createAdminSectionPost(input: {
   badge: string;
   title: string;
   description: string;
+  imageUrl?: string;
   linkLabel?: string;
   linkUrl?: string;
   isActive: boolean;
@@ -1040,6 +1257,7 @@ export function createAdminSectionPost(input: {
     badge: input.badge,
     title: input.title,
     description: input.description,
+    imageUrl: input.imageUrl || undefined,
     linkLabel: input.linkLabel || undefined,
     linkUrl: input.linkUrl || undefined,
     isActive: input.isActive,
@@ -1061,6 +1279,7 @@ export function updateAdminSectionPost(
   if (updates.badge !== undefined) target.badge = updates.badge;
   if (updates.title !== undefined) target.title = updates.title;
   if (updates.description !== undefined) target.description = updates.description;
+  if (updates.imageUrl !== undefined) target.imageUrl = updates.imageUrl || undefined;
   if (updates.linkLabel !== undefined) target.linkLabel = updates.linkLabel || undefined;
   if (updates.linkUrl !== undefined) target.linkUrl = updates.linkUrl || undefined;
   if (typeof updates.isActive === 'boolean') target.isActive = updates.isActive;

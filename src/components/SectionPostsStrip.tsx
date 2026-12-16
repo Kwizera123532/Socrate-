@@ -1,5 +1,6 @@
 import { ArrowRight, ExternalLink, Sparkles } from 'lucide-react';
 import { AdminSectionPost, RoutePath } from '../types/platform';
+import { EditorialImage } from './EditorialImage';
 
 interface SectionPostsStripProps {
   posts: AdminSectionPost[];
@@ -44,18 +45,31 @@ export function SectionPostsStrip({
             return (
               <article
                 key={post.id}
-                className="rounded-2xl border border-white/15 bg-[#0E1016] p-6 flex flex-col justify-between gap-4"
+                className="rounded-2xl border border-white/15 bg-[#0E1016] overflow-hidden flex flex-col justify-between"
               >
                 <div>
-                  <p className="font-mono text-xs text-[#FE2C55] font-semibold">{post.badge}</p>
-                  <h3 className="mt-2 font-display text-lg font-bold text-white">{post.title}</h3>
-                  <p className="mt-2 text-sm text-white/75 leading-relaxed whitespace-pre-line">
-                    {post.description}
-                  </p>
+                  {post.imageUrl && (
+                    <div className="aspect-[16/10] w-full overflow-hidden bg-[#07080C] border-b border-white/10">
+                      <EditorialImage
+                        src={post.imageUrl}
+                        alt={post.title}
+                        className="w-full h-full object-cover"
+                        fallbackTitle={post.title}
+                        fallbackSubtitle={post.badge}
+                      />
+                    </div>
+                  )}
+                  <div className="p-6 pb-4">
+                    <p className="font-mono text-xs text-[#FE2C55] font-semibold">{post.badge}</p>
+                    <h3 className="mt-2 font-display text-lg font-bold text-white">{post.title}</h3>
+                    <p className="mt-2 text-sm text-white/75 leading-relaxed whitespace-pre-line">
+                      {post.description}
+                    </p>
+                  </div>
                 </div>
 
                 {post.linkUrl && (isInternalRoute || isSafeHttp) && (
-                  <div>
+                  <div className="px-6 pb-6 pt-1">
                     {isInternalRoute && onNavigate ? (
                       <button
                         type="button"

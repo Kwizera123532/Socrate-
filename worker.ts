@@ -35,7 +35,10 @@ type SectionTarget =
   | 'creator-network'
   | 'featured-creators'
   | 'industry-partners'
-  | 'sponsorship';
+  | 'sponsorship'
+  | 'support-african-creators'
+  | 'about'
+  | 'contact';
 
 interface HomePortalCardConfig {
   id: string;
@@ -46,10 +49,36 @@ interface HomePortalCardConfig {
   path: string;
 }
 
+interface PageCopyConfig {
+  eyebrow: string;
+  title: string;
+  subtitle: string;
+  imageUrl?: string;
+}
+
+interface SitePagesConfig {
+  artists: PageCopyConfig;
+  creatorNetwork: PageCopyConfig;
+  featuredCreators: PageCopyConfig;
+  industryPartners: PageCopyConfig;
+  sponsorship: PageCopyConfig;
+  supportCreators: PageCopyConfig;
+  about: PageCopyConfig & {
+    visionTitle: string;
+    visionBody: string;
+    missionTitle: string;
+    missionBody: string;
+  };
+  contact: PageCopyConfig & {
+    contactEmail: string;
+  };
+}
+
 interface SiteContentConfig {
   heroEyebrow: string;
   heroTitle: string;
   heroSubtitle: string;
+  heroImageUrl: string;
   heroPrimaryBtn: string;
   heroSecondaryBtn: string;
   heroTertiaryBtn: string;
@@ -64,6 +93,8 @@ interface SiteContentConfig {
   finalCtaSecondaryBtn: string;
   footerTagline: string;
   footerSubtext: string;
+  sponsorshipHeroImageUrl: string;
+  pages: SitePagesConfig;
 }
 
 interface AdminSectionPost {
@@ -72,6 +103,7 @@ interface AdminSectionPost {
   badge: string;
   title: string;
   description: string;
+  imageUrl?: string;
   linkLabel?: string;
   linkUrl?: string;
   isActive: boolean;
@@ -181,9 +213,29 @@ interface PayoutRecord {
   createdAt: string;
 }
 
+interface PublicCreatorProfileRecord {
+  id: string;
+  slug: string;
+  name: string;
+  primaryRole: string;
+  categories: string[];
+  isIllustrativeSample: true;
+  imageUrl?: string;
+  portraitTone: 'gold' | 'cobalt' | 'ember' | 'stone';
+  countryLabel: string;
+  audienceStatsLabel: string;
+  languagesLabel: string;
+  previousCampaignsLabel: string;
+  portfolioSummary: string;
+  availableFormats: string[];
+  safeguardingNote?: string;
+  disclaimer: string;
+}
+
 interface DatabaseSchema {
   adminCredential: { hash: string; salt: string; claimedAt: string } | null;
   siteConfig: SiteContentConfig;
+  featured_creators: PublicCreatorProfileRecord[];
   section_posts: AdminSectionPost[];
   creator_accounts: CreatorAccountRecord[];
   creator_posts: CreatorPostRecord[];
@@ -371,6 +423,7 @@ const DEFAULT_SITE_CONFIG: SiteContentConfig = {
   heroTitle: 'WE MAKE MUSIC TRAVEL.',
   heroSubtitle:
     'Connecting African music, creators, brands and opportunities. Create your account, submit content links, track live counts, and get paid every 26th of the month.',
+  heroImageUrl: '/src/assets/images/hero_african_music_culture_1797023155677.jpg',
   heroPrimaryBtn: 'Creator Account & Dashboard',
   heroSecondaryBtn: 'For Artists',
   heroTertiaryBtn: 'Featured Creators',
@@ -415,12 +468,95 @@ const DEFAULT_SITE_CONFIG: SiteContentConfig = {
   footerTagline: 'WE MAKE MUSIC TRAVEL.',
   footerSubtext:
     'African Creator Economy & Music Opportunities Platform. Creator payouts processed monthly on the 26th of every month.',
+  sponsorshipHeroImageUrl: '/src/assets/images/sponsorship_next_gen_1797023157195.jpg',
+  pages: {
+    artists: {
+      eyebrow: 'For Artists · Accounts & Live Counts',
+      title: 'Submit your music or content link for direct Admin review.',
+      subtitle:
+        'Create your Artist account, submit your release link, wait 15 minutes to 24 hours for verification, and watch real-time live view counts start immediately after approval.',
+    },
+    creatorNetwork: {
+      eyebrow: 'VYBZ Creator Network',
+      title: 'Create your Creator account, post links, and get paid every 26th.',
+      subtitle:
+        'Join African digital creators turning music campaigns and culture into verified live views, transparent earnings, and scheduled monthly payouts on the 26th of every month.',
+    },
+    featuredCreators: {
+      eyebrow: 'Marketplace',
+      title: 'VYBZ FEATURED CREATORS',
+      subtitle:
+        'Explore creative profiles across dance, music entertainment, inspirational storytelling, and comedy — and submit collaboration requests directly to our team.',
+    },
+    industryPartners: {
+      eyebrow: 'Music Industry Partners',
+      title: 'Partner with an organized African creator network.',
+      subtitle:
+        'VYBZ NETWORK collaborates with music companies, rights holders, and live culture businesses across Africa and the diaspora to connect releases with vetted creators.',
+    },
+    sponsorship: {
+      eyebrow: 'Brand & Institutional Sponsorship',
+      title: 'SPONSOR THE NEXT GENERATION',
+      subtitle:
+        'Structured sponsorship programmes enabling companies, brands, and institutions to invest directly in African creators, emerging music talent, and regional creative ecosystems—backed by written agreements and transparent reporting.',
+      imageUrl: '/src/assets/images/sponsorship_next_gen_1797023157195.jpg',
+    },
+    supportCreators: {
+      eyebrow: 'VYBZ Creator Opportunity Fund',
+      title: 'SUPPORT AFRICAN CREATORS',
+      subtitle:
+        'A dedicated community-support initiative designed to expand access, tools, and fair paid opportunities for emerging digital creators across Africa—governed with strict financial transparency.',
+    },
+    about: {
+      eyebrow: 'About VYBZ NETWORK',
+      title: 'An African creator and music opportunities network built on trust and access.',
+      subtitle:
+        'VYBZ NETWORK is designed to bridge the gap between talented African musicians, independent digital creators, music industry companies, and forward-looking sponsors.',
+      visionTitle: 'Vision',
+      visionBody:
+        'A connected African creative economy where music travels across borders naturally and digital creators of every tier earn fairly from culture.',
+      missionTitle: 'Mission',
+      missionBody:
+        'To provide accessible music promotion infrastructure for artists, structured paid opportunities for creators, and accountable collaboration rails for labels, partners, and sponsors.',
+    },
+    contact: {
+      eyebrow: 'Contact VYBZ NETWORK',
+      title: 'Direct inquiries for artists, creators, partners, and sponsors.',
+      subtitle:
+        'Route your message to the appropriate desk below and our team will respond directly via email.',
+      contactEmail: 'hello@vybznetwork.com',
+    },
+  },
 };
+
+function mergeSiteConfig(
+  base: SiteContentConfig,
+  incoming?: Partial<SiteContentConfig>,
+): SiteContentConfig {
+  const incPages = (incoming?.pages || {}) as Partial<SitePagesConfig>;
+  return {
+    ...base,
+    ...(incoming || {}),
+    cards:
+      Array.isArray(incoming?.cards) && incoming.cards.length > 0 ? incoming.cards : base.cards,
+    pages: {
+      artists: { ...base.pages.artists, ...(incPages.artists || {}) },
+      creatorNetwork: { ...base.pages.creatorNetwork, ...(incPages.creatorNetwork || {}) },
+      featuredCreators: { ...base.pages.featuredCreators, ...(incPages.featuredCreators || {}) },
+      industryPartners: { ...base.pages.industryPartners, ...(incPages.industryPartners || {}) },
+      sponsorship: { ...base.pages.sponsorship, ...(incPages.sponsorship || {}) },
+      supportCreators: { ...base.pages.supportCreators, ...(incPages.supportCreators || {}) },
+      about: { ...base.pages.about, ...(incPages.about || {}) },
+      contact: { ...base.pages.contact, ...(incPages.contact || {}) },
+    },
+  };
+}
 
 function createEmptyDb(): DatabaseSchema {
   return {
     adminCredential: null,
     siteConfig: DEFAULT_SITE_CONFIG,
+    featured_creators: PUBLIC_SAMPLE_CREATOR_PROFILES.map((p) => ({ ...p })),
     section_posts: [],
     creator_accounts: [],
     creator_posts: [],
@@ -440,14 +576,11 @@ function hydrateDb(parsed: Partial<DatabaseSchema>): DatabaseSchema {
   return {
     ...base,
     ...parsed,
-    siteConfig: {
-      ...DEFAULT_SITE_CONFIG,
-      ...(parsed.siteConfig || {}),
-      cards:
-        Array.isArray(parsed.siteConfig?.cards) && parsed.siteConfig.cards.length > 0
-          ? parsed.siteConfig.cards
-          : DEFAULT_SITE_CONFIG.cards,
-    },
+    siteConfig: mergeSiteConfig(DEFAULT_SITE_CONFIG, parsed.siteConfig),
+    featured_creators:
+      Array.isArray(parsed.featured_creators) && parsed.featured_creators.length > 0
+        ? parsed.featured_creators
+        : base.featured_creators,
     section_posts: Array.isArray(parsed.section_posts) ? parsed.section_posts : [],
   };
 }
@@ -681,6 +814,14 @@ function isValidHttpUrl(val: string): boolean {
   }
 }
 
+function isValidImageUrl(val: string): boolean {
+  if (!val) return true;
+  if (val.startsWith('/api/uploads/') || val.startsWith('/assets/') || val.startsWith('/src/assets/')) {
+    return true;
+  }
+  return isValidHttpUrl(val);
+}
+
 function makeRef(prefix: string): string {
   const bytes = crypto.getRandomValues(new Uint8Array(3));
   return `VYBZ-${prefix}-${toHex(bytes).toUpperCase()}`;
@@ -815,7 +956,8 @@ export default {
     if (method === 'GET' && pathname === '/api/creators/public') {
       const q = cleanStr(url.searchParams.get('q'), 100).toLowerCase();
       const category = cleanStr(url.searchParams.get('category'), 60).toLowerCase();
-      const profiles = PUBLIC_SAMPLE_CREATOR_PROFILES.filter((profile) => {
+      const db = await readStore(env);
+      const profiles = db.featured_creators.filter((profile) => {
         const matchesCat =
           !category ||
           category === 'all' ||
@@ -1271,12 +1413,15 @@ export default {
     // ==================== ADMIN AUTH & OVERSIGHT ====================
 
     if (method === 'GET' && pathname === '/api/admin/setup-status') {
+      const db = await readStore(env);
+      if (db.adminCredential) {
+        return json({ configured: true, usesEnvSecret: false });
+      }
       const envPass = (env.ADMIN_PASSCODE || '').trim();
       if (envPass) {
         return json({ configured: true, usesEnvSecret: true });
       }
-      const db = await readStore(env);
-      return json({ configured: Boolean(db.adminCredential), usesEnvSecret: false });
+      return json({ configured: false, usesEnvSecret: false });
     }
 
     if (method === 'POST' && pathname === '/api/admin/claim') {
@@ -1286,12 +1431,9 @@ export default {
       if (passcode.length < 6) {
         return json({ error: 'Admin password must be at least 6 characters.' }, 400);
       }
-      if ((env.ADMIN_PASSCODE || '').trim()) {
-        return json({ error: 'Admin passcode is already managed via environment secrets.' }, 400);
-      }
       const db = await readStore(env);
-      if (db.adminCredential) {
-        return json({ error: 'Admin password has already been claimed. Please sign in.' }, 400);
+      if (db.adminCredential || (env.ADMIN_PASSCODE || '').trim()) {
+        return json({ error: 'Admin password is already configured. Please sign in.' }, 400);
       }
       const { hash, salt } = await hashPassword(passcode);
       db.adminCredential = { hash, salt, claimedAt: new Date().toISOString() };
@@ -1309,16 +1451,15 @@ export default {
       if (!body) return json({ error: 'Invalid JSON request.' }, 400);
       const passcode = typeof body.passcode === 'string' ? body.passcode.trim() : '';
       const envPass = (env.ADMIN_PASSCODE || '').trim();
+      const db = await readStore(env);
 
       let valid = false;
-      if (envPass) {
+      if (db.adminCredential) {
+        valid = await verifyPassword(passcode, db.adminCredential.hash, db.adminCredential.salt);
+      } else if (envPass) {
         valid = constantTimeEqual(passcode, envPass);
       } else {
-        const db = await readStore(env);
-        if (!db.adminCredential) {
-          return json({ error: 'Admin password is not configured yet. Set it up first.' }, 400);
-        }
-        valid = await verifyPassword(passcode, db.adminCredential.hash, db.adminCredential.salt);
+        return json({ error: 'Admin password is not configured yet. Set it up first.' }, 400);
       }
 
       if (!valid) return json({ error: 'Invalid admin password.' }, 401);
@@ -1327,6 +1468,68 @@ export default {
         env,
       );
       return json({ ok: true, token });
+    }
+
+    if (method === 'POST' && pathname === '/api/admin/change-password') {
+      const auth = await authenticateRequest(request, env, ['admin']);
+      if (auth instanceof Response) return auth;
+      const body = await readJsonBody(request);
+      if (!body) return json({ error: 'Invalid JSON request.' }, 400);
+
+      const currentPassword = typeof body.currentPassword === 'string' ? body.currentPassword : '';
+      const newPassword = typeof body.newPassword === 'string' ? body.newPassword.trim() : '';
+      if (newPassword.length < 6) {
+        return json({ error: 'New admin password must be at least 6 characters.' }, 400);
+      }
+
+      const db = await readStore(env);
+      const envPass = (env.ADMIN_PASSCODE || '').trim();
+      let currentValid = false;
+      if (db.adminCredential) {
+        currentValid = await verifyPassword(
+          currentPassword,
+          db.adminCredential.hash,
+          db.adminCredential.salt,
+        );
+      } else if (envPass) {
+        currentValid = constantTimeEqual(currentPassword, envPass);
+      }
+
+      if (!currentValid) {
+        return json({ error: 'Current admin password is incorrect.' }, 400);
+      }
+
+      const { hash, salt } = await hashPassword(newPassword);
+      db.adminCredential = { hash, salt, claimedAt: new Date().toISOString() };
+      await writeStore(env, db);
+
+      const token = await signSessionToken(
+        { sub: 'admin', role: 'admin', email: 'admin@vybz.local', name: 'VYBZ Admin' },
+        env,
+      );
+      return json({ ok: true, token, message: 'Admin password changed successfully.' });
+    }
+
+    if (method === 'POST' && pathname === '/api/admin/upload-image') {
+      const auth = await authenticateRequest(request, env, ['admin']);
+      if (auth instanceof Response) return auth;
+      const body = await readJsonBody(request);
+      if (!body) return json({ error: 'Invalid JSON request.' }, 400);
+
+      const dataUrl = typeof body.dataUrl === 'string' ? body.dataUrl : '';
+      const match = dataUrl.match(/^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/);
+      if (!match) {
+        return json({ error: 'Invalid image format. Upload JPEG, PNG, or WebP.' }, 400);
+      }
+      if (match[2].length > 2.7 * 1024 * 1024) {
+        return json({ error: 'Uploaded image exceeds the 2 MB maximum size.' }, 400);
+      }
+      const ext = match[1] === 'image/png' ? 'png' : match[1] === 'image/webp' ? 'webp' : 'jpg';
+      const photoId = `${crypto.randomUUID().replace(/-/g, '')}.${ext}`;
+      const db = await readStore(env);
+      db.photos[photoId] = { mime: match[1], base64: match[2] };
+      await writeStore(env, db);
+      return json({ ok: true, imageUrl: `/api/uploads/${photoId}` }, 201);
     }
 
     if (method === 'GET' && pathname === '/api/admin/overview') {
@@ -1378,6 +1581,7 @@ export default {
 
       return json({
         siteConfig: db.siteConfig,
+        featuredCreators: db.featured_creators,
         sectionPosts: db.section_posts.slice().sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)),
         payoutSchedule: getNext26thPayoutInfo(),
         summary: {
@@ -1426,6 +1630,7 @@ export default {
         'heroEyebrow',
         'heroTitle',
         'heroSubtitle',
+        'heroImageUrl',
         'heroPrimaryBtn',
         'heroSecondaryBtn',
         'heroTertiaryBtn',
@@ -1439,10 +1644,15 @@ export default {
         'finalCtaSecondaryBtn',
         'footerTagline',
         'footerSubtext',
+        'sponsorshipHeroImageUrl',
       ];
       for (const key of stringFields) {
         if (typeof body[key] === 'string') {
-          (db.siteConfig as unknown as Record<string, unknown>)[key] = cleanStr(body[key], 500);
+          const val = cleanStr(body[key], 500);
+          if ((key === 'heroImageUrl' || key === 'sponsorshipHeroImageUrl') && !isValidImageUrl(val)) {
+            return json({ error: 'Image URL must be an uploaded path, asset path, or http(s) URL.' }, 400);
+          }
+          (db.siteConfig as unknown as Record<string, unknown>)[key] = val;
         }
       }
       if (Array.isArray(body.cards)) {
@@ -1459,8 +1669,143 @@ export default {
           };
         });
       }
+      if (body.pages && typeof body.pages === 'object') {
+        const p = body.pages as Record<string, Record<string, unknown>>;
+        const pageKeys = [
+          'artists',
+          'creatorNetwork',
+          'featuredCreators',
+          'industryPartners',
+          'sponsorship',
+          'supportCreators',
+          'about',
+          'contact',
+        ] as const;
+        for (const pk of pageKeys) {
+          const incomingPage = p[pk];
+          if (incomingPage && typeof incomingPage === 'object') {
+            const target = db.siteConfig.pages[pk] as unknown as Record<string, unknown>;
+            if (typeof incomingPage.eyebrow === 'string') target.eyebrow = cleanStr(incomingPage.eyebrow, 160);
+            if (typeof incomingPage.title === 'string') target.title = cleanStr(incomingPage.title, 260);
+            if (typeof incomingPage.subtitle === 'string') target.subtitle = cleanStr(incomingPage.subtitle, 800);
+            if (typeof incomingPage.imageUrl === 'string') {
+              const img = cleanStr(incomingPage.imageUrl, 500);
+              if (img && !isValidImageUrl(img)) {
+                return json({ error: `Invalid image URL for ${pk}.` }, 400);
+              }
+              target.imageUrl = img;
+            }
+            if (pk === 'about') {
+              if (typeof incomingPage.visionTitle === 'string') target.visionTitle = cleanStr(incomingPage.visionTitle, 120);
+              if (typeof incomingPage.visionBody === 'string') target.visionBody = cleanStr(incomingPage.visionBody, 600);
+              if (typeof incomingPage.missionTitle === 'string') target.missionTitle = cleanStr(incomingPage.missionTitle, 120);
+              if (typeof incomingPage.missionBody === 'string') target.missionBody = cleanStr(incomingPage.missionBody, 600);
+            }
+            if (pk === 'contact' && typeof incomingPage.contactEmail === 'string') {
+              target.contactEmail = cleanStr(incomingPage.contactEmail, 160);
+            }
+          }
+        }
+      }
       await writeStore(env, db);
       return json({ ok: true, siteConfig: db.siteConfig });
+    }
+
+    if (method === 'POST' && pathname === '/api/admin/featured-creators') {
+      const auth = await authenticateRequest(request, env, ['admin']);
+      if (auth instanceof Response) return auth;
+      const body = await readJsonBody(request);
+      if (!body) return json({ error: 'Invalid JSON request.' }, 400);
+
+      const name = cleanStr(body.name, 120);
+      const primaryRole = cleanStr(body.primaryRole, 120);
+      const categories = cleanStrArray(body.categories, 8, 60);
+      const imageUrl = cleanStr(body.imageUrl, 500);
+      const portraitTone = (cleanStr(body.portraitTone, 20) || 'gold') as 'gold' | 'cobalt' | 'ember' | 'stone';
+      const portfolioSummary = cleanStr(body.portfolioSummary, 800);
+      const availableFormats = cleanStrArray(body.availableFormats, 8, 120);
+
+      if (!name || !primaryRole || !portfolioSummary) {
+        return json({ error: 'Name, primary role, and profile description are required.' }, 400);
+      }
+      if (imageUrl && !isValidImageUrl(imageUrl)) {
+        return json({ error: 'Image URL must be valid.' }, 400);
+      }
+
+      const db = await readStore(env);
+      const slugBase =
+        name
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/^-|-$/g, '') || 'creator';
+      const profile: PublicCreatorProfileRecord = {
+        id: `featured-${crypto.randomUUID().slice(0, 8)}`,
+        slug: `${slugBase}-${toHex(crypto.getRandomValues(new Uint8Array(2)))}`,
+        name,
+        primaryRole,
+        categories: categories.length > 0 ? categories : [primaryRole.split('/')[0].trim() || 'Entertainment'],
+        isIllustrativeSample: true,
+        imageUrl: imageUrl || undefined,
+        portraitTone: ['gold', 'cobalt', 'ember', 'stone'].includes(portraitTone) ? portraitTone : 'gold',
+        countryLabel: 'Verified upon official onboarding',
+        audienceStatsLabel: 'Verified analytics pending profile confirmation',
+        languagesLabel: 'Provided upon profile verification',
+        previousCampaignsLabel: 'Curated VYBZ showcase profile',
+        portfolioSummary,
+        availableFormats:
+          availableFormats.length > 0
+            ? availableFormats
+            : ['Custom Campaign Integration', 'Music Release Spotlight'],
+        safeguardingNote: 'Managed directly through VYBZ NETWORK verification & collaboration team.',
+        disclaimer:
+          'Showcase profile managed by VYBZ NETWORK Admin. Collaboration inquiries reviewed individually.',
+      };
+      db.featured_creators.push(profile);
+      await writeStore(env, db);
+      return json({ ok: true, profile }, 201);
+    }
+
+    if ((method === 'PATCH' || method === 'DELETE') && pathname.startsWith('/api/admin/featured-creators/')) {
+      const auth = await authenticateRequest(request, env, ['admin']);
+      if (auth instanceof Response) return auth;
+      const id = pathname.slice('/api/admin/featured-creators/'.length);
+      const db = await readStore(env);
+
+      if (method === 'DELETE') {
+        const before = db.featured_creators.length;
+        db.featured_creators = db.featured_creators.filter((c) => c.id !== id);
+        if (db.featured_creators.length === before) return json({ error: 'Featured creator not found.' }, 404);
+        await writeStore(env, db);
+        return json({ ok: true });
+      }
+
+      const body = await readJsonBody(request);
+      if (!body) return json({ error: 'Invalid JSON request.' }, 400);
+      const target = db.featured_creators.find((c) => c.id === id);
+      if (!target) return json({ error: 'Featured creator not found.' }, 404);
+
+      if (typeof body.name === 'string' && cleanStr(body.name, 120)) target.name = cleanStr(body.name, 120);
+      if (typeof body.primaryRole === 'string' && cleanStr(body.primaryRole, 120)) {
+        target.primaryRole = cleanStr(body.primaryRole, 120);
+      }
+      if (Array.isArray(body.categories)) {
+        const cats = cleanStrArray(body.categories, 8, 60);
+        if (cats.length > 0) target.categories = cats;
+      }
+      if (typeof body.imageUrl === 'string') {
+        const img = cleanStr(body.imageUrl, 500);
+        if (img && !isValidImageUrl(img)) return json({ error: 'Invalid image URL.' }, 400);
+        target.imageUrl = img || undefined;
+      }
+      if (typeof body.portfolioSummary === 'string') {
+        target.portfolioSummary = cleanStr(body.portfolioSummary, 800);
+      }
+      if (Array.isArray(body.availableFormats)) {
+        const fmts = cleanStrArray(body.availableFormats, 8, 120);
+        if (fmts.length > 0) target.availableFormats = fmts;
+      }
+      await writeStore(env, db);
+      return json({ ok: true, profile: target });
     }
 
     if (method === 'POST' && pathname === '/api/admin/section-posts') {
@@ -1476,17 +1821,24 @@ export default {
         'featured-creators',
         'industry-partners',
         'sponsorship',
+        'support-african-creators',
+        'about',
+        'contact',
       ]);
       const section = cleanStr(body.section, 50) as SectionTarget;
       const badge = cleanStr(body.badge, 80) || 'Official Update';
       const title = cleanStr(body.title, 160);
-      const description = cleanStr(body.description, 800);
+      const description = cleanStr(body.description, 1200);
+      const imageUrl = cleanStr(body.imageUrl, 500);
       const linkLabel = cleanStr(body.linkLabel, 80);
       const linkUrl = cleanStr(body.linkUrl, 400);
       const isActive = body.isActive !== false;
 
       if (!validSections.has(section) || !title || !description) {
         return json({ error: 'Valid section, title, and description are required.' }, 400);
+      }
+      if (imageUrl && !isValidImageUrl(imageUrl)) {
+        return json({ error: 'Optional image URL must be valid.' }, 400);
       }
       if (linkUrl && !linkUrl.startsWith('/') && !isValidHttpUrl(linkUrl)) {
         return json({ error: 'Optional link must be a site path (/...) or http(s) URL.' }, 400);
@@ -1499,6 +1851,7 @@ export default {
         badge,
         title,
         description,
+        imageUrl: imageUrl || undefined,
         linkLabel: linkLabel || undefined,
         linkUrl: linkUrl || undefined,
         isActive,
@@ -1535,12 +1888,20 @@ export default {
         'featured-creators',
         'industry-partners',
         'sponsorship',
+        'support-african-creators',
+        'about',
+        'contact',
       ]);
       const section = cleanStr(body.section, 50) as SectionTarget;
       if (section && validSections.has(section)) target.section = section;
       if (typeof body.badge === 'string') target.badge = cleanStr(body.badge, 80);
       if (typeof body.title === 'string') target.title = cleanStr(body.title, 160);
-      if (typeof body.description === 'string') target.description = cleanStr(body.description, 800);
+      if (typeof body.description === 'string') target.description = cleanStr(body.description, 1200);
+      if (typeof body.imageUrl === 'string') {
+        const imageUrl = cleanStr(body.imageUrl, 500);
+        if (imageUrl && !isValidImageUrl(imageUrl)) return json({ error: 'Optional image URL must be valid.' }, 400);
+        target.imageUrl = imageUrl || undefined;
+      }
       if (typeof body.linkLabel === 'string') target.linkLabel = cleanStr(body.linkLabel, 80) || undefined;
       if (typeof body.linkUrl === 'string') {
         const linkUrl = cleanStr(body.linkUrl, 400);
