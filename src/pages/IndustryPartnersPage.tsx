@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { ApiSubmissionSuccess } from '../types/platform';
-import { AFRICAN_COUNTRIES } from '../data/platformContent';
+import { AFRICAN_COUNTRIES } from '../content/platformContent';
 import { FormStatusBanner } from '../components/FormStatusBanner';
 
 const PARTNER_CATEGORIES = [

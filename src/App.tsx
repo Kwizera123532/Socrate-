@@ -13,7 +13,7 @@ import { AdminPage } from './pages/AdminPage';
 import { NotFoundPage } from './pages/NotFoundPage';
 import { useDocumentMeta } from './hooks/useDocumentMeta';
 import { PublicCreatorProfile, RoutePath } from './types/platform';
-import { SAMPLE_FEATURED_CREATORS } from './data/platformContent';
+import { SAMPLE_FEATURED_CREATORS } from './content/platformContent';
 
 const VALID_ROUTES = new Set<RoutePath>([
   '/',

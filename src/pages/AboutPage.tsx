@@ -1,5 +1,5 @@
 import { ArrowRight } from 'lucide-react';
-import { PLATFORM_ARCHITECTURE_PHASES } from '../data/platformContent';
+import { PLATFORM_ARCHITECTURE_PHASES } from '../content/platformContent';
 import { RoutePath } from '../types/platform';
 
 interface AboutPageProps {

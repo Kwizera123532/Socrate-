@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { ApiSubmissionSuccess } from '../types/platform';
-import { AFRICAN_COUNTRIES, SPONSORSHIP_PROGRAMMES } from '../data/platformContent';
+import { AFRICAN_COUNTRIES, SPONSORSHIP_PROGRAMMES } from '../content/platformContent';
 import { FormStatusBanner } from '../components/FormStatusBanner';
 import { EditorialImage } from '../components/EditorialImage';
 

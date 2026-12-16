@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Mail, MessageSquare, Share2 } from 'lucide-react';
 import { ApiSubmissionSuccess } from '../types/platform';
-import { CONTACT_PLACEHOLDERS } from '../data/platformContent';
+import { CONTACT_PLACEHOLDERS } from '../content/platformContent';
 import { FormStatusBanner } from '../components/FormStatusBanner';
 
 const INQUIRY_TYPES = [

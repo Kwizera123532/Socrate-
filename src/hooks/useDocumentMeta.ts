@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { ROUTE_META } from '../data/platformContent';
+import { ROUTE_META } from '../content/platformContent';
 import { RoutePath } from '../types/platform';
 
 export function useDocumentMeta(route: RoutePath | '404') {

@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Search, X, ShieldAlert, ArrowRight } from 'lucide-react';
 import { ApiSubmissionSuccess, PublicCreatorProfile, RoutePath } from '../types/platform';
-import { AFRICAN_COUNTRIES } from '../data/platformContent';
+import { AFRICAN_COUNTRIES } from '../content/platformContent';
 import { EditorialImage } from '../components/EditorialImage';
 import { FormStatusBanner } from '../components/FormStatusBanner';
 

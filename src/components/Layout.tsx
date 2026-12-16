@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Menu, X, ChevronDown } from 'lucide-react';
 import { RoutePath } from '../types/platform';
-import { CONTACT_PLACEHOLDERS } from '../data/platformContent';
+import { CONTACT_PLACEHOLDERS } from '../content/platformContent';
 
 interface LayoutProps {
   currentPath: RoutePath | '404';

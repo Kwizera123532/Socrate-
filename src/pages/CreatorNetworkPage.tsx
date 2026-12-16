@@ -12,7 +12,7 @@ import {
   UserCheck,
   XCircle,
 } from 'lucide-react';
-import { AFRICAN_COUNTRIES } from '../data/platformContent';
+import { AFRICAN_COUNTRIES } from '../content/platformContent';
 import { CreatorDashboardData } from '../types/platform';
 
 interface CreatorNetworkPageProps {
