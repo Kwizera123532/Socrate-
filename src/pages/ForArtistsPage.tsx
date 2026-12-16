@@ -239,6 +239,29 @@ export function ForArtistsPage({ token, onAuthToken, siteConfig }: ForArtistsPag
             </div>
           </div>
 
+          {dashboard.profile.accountStatus === 'suspended' && (
+            <div
+              role="alert"
+              className="rounded-2xl border border-[#FE2C55]/50 bg-[#FE2C55]/10 px-6 py-4 text-sm text-[#FE2C55]"
+            >
+              <p className="font-bold">Account Notice: Temporarily Restricted by Admin</p>
+              <p className="text-xs text-white/80 mt-1">
+                {dashboard.profile.adminDashboardNote ||
+                  'Please reach out via the Contact page or Chat with Team for account review.'}
+              </p>
+            </div>
+          )}
+
+          {dashboard.profile.accountStatus !== 'suspended' && dashboard.profile.adminDashboardNote && (
+            <div
+              role="status"
+              className="rounded-2xl border border-[#25F4EE]/40 bg-[#25F4EE]/10 px-6 py-4 text-sm text-white"
+            >
+              <p className="text-xs font-bold text-[#25F4EE]">Message from VYBZ Admin</p>
+              <p className="mt-1 text-sm text-white/90">{dashboard.profile.adminDashboardNote}</p>
+            </div>
+          )}
+
           {/* KPI Strip */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-5">
             <div className="rounded-2xl border border-white/10 bg-[#0B0C10] p-6">

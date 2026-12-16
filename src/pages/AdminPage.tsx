@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  Calculator,
   CheckCircle2,
   Clock,
+  Copy,
   Edit3,
   ExternalLink,
   Eye,
@@ -10,12 +12,15 @@ import {
   KeyRound,
   Lock,
   LogOut,
+  Mail,
   Plus,
   RefreshCw,
   Save,
+  Search,
   Shield,
   Trash2,
   Upload,
+  Wallet,
   X,
   XCircle,
 } from 'lucide-react';
@@ -25,6 +30,7 @@ import {
   ArtistSubmissionItem,
   CreatorPostItem,
   CreatorProfile,
+  NewsletterSubscriberItem,
   PayoutItem,
   PayoutScheduleInfo,
   PublicCreatorProfile,
@@ -33,6 +39,8 @@ import {
   SectionTarget,
   SiteContentConfig,
   SitePagesConfig,
+  WithdrawalRequestItem,
+  WithdrawalStatus,
 } from '../types/platform';
 import { DEFAULT_SITE_CONFIG } from '../content/platformContent';
 
@@ -54,24 +62,33 @@ interface AdminOverviewData {
     approvedArtistLinks: number;
     pendingCreatorPosts: number;
     approvedCreatorPosts: number;
+    pendingWithdrawals: number;
+    pendingWithdrawalsTotalUsd: number;
     collaborationRequests: number;
     partnerInquiries: number;
     sponsorInquiries: number;
     contactMessages: number;
+    unreadContactMessages: number;
+    newsletterSubscribers: number;
   };
   artistSubmissions: ArtistSubmissionItem[];
   creatorPosts: CreatorPostItem[];
   creators: (CreatorProfile & {
     postCount: number;
     liveViews: number;
+    postEarningsUsd: number;
     grossEarningsUsd: number;
     pendingBalanceUsd: number;
+    pendingWithdrawalsUsd: number;
+    availableToWithdrawUsd: number;
   })[];
   artists: (ArtistProfile & {
     submissionCount: number;
     liveViews: number;
   })[];
   payouts: PayoutItem[];
+  withdrawalRequests: WithdrawalRequestItem[];
+  newsletterSubscribers: NewsletterSubscriberItem[];
   collaborationRequests: Array<{
     id: string;
     referenceId: string;
@@ -116,8 +133,13 @@ interface AdminOverviewData {
     inquiryType: string;
     fullName: string;
     email: string;
+    organizationOrRole?: string;
+    whatsapp?: string;
     subject: string;
     message: string;
+    status: 'received' | 'replied' | 'archived';
+    adminNote?: string;
+    repliedAt?: string;
     createdAt: string;
   }>;
 }
@@ -125,6 +147,7 @@ interface AdminOverviewData {
 type AdminTab =
   | 'artist_links'
   | 'creator_posts'
+  | 'withdrawals'
   | 'site_cms'
   | 'creators'
   | 'artists'
@@ -310,6 +333,45 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
     confirmPassword: '',
   });
   const [changingPassword, setChangingPassword] = useState(false);
+
+  // Withdrawals Review State
+  const [withdrawalFilter, setWithdrawalFilter] = useState<'all' | WithdrawalStatus>('all');
+  const [withdrawalTxInputs, setWithdrawalTxInputs] = useState<Record<string, string>>({});
+
+  // Creator & Artist Control Panel Drafts + Earnings Calculator
+  const [creatorDrafts, setCreatorDrafts] = useState<
+    Record<
+      string,
+      {
+        manualAdjustmentUsd: string;
+        accountStatus: 'active' | 'suspended';
+        adminDashboardNote: string;
+        payoutMethod: string;
+        payoutDetails: string;
+      }
+    >
+  >({});
+  const [artistDrafts, setArtistDrafts] = useState<
+    Record<
+      string,
+      {
+        accountStatus: 'active' | 'suspended';
+        adminDashboardNote: string;
+      }
+    >
+  >({});
+  const [calcForm, setCalcForm] = useState({
+    creatorId: '',
+    views: '10000',
+    ratePer1k: '1.50',
+    bonusUsd: '0',
+  });
+
+  // Unified Inbox Filter & Search
+  const [inboxFilter, setInboxFilter] = useState<
+    'all' | 'contact' | 'newsletter' | 'sponsor' | 'partner' | 'collaboration'
+  >('all');
+  const [inboxSearch, setInboxSearch] = useState('');
 
   useEffect(() => {
     fetch('/api/admin/setup-status')
@@ -844,6 +906,201 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
     }
   };
 
+  const copyToClipboard = async (value: string, label: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      showSuccess(`Copied ${label}: ${value}`);
+    } catch {
+      showError(`Copy failed. Please select and copy manually: ${value}`);
+    }
+  };
+
+  const buildMailtoHref = (email: string, subject: string, body?: string) => {
+    const params = new URLSearchParams();
+    params.set('subject', subject);
+    if (body) params.set('body', body);
+    return `mailto:${email}?${params.toString()}`;
+  };
+
+  const handleReviewWithdrawal = async (id: string, status: WithdrawalStatus) => {
+    if (!token) return;
+    const res = await fetch(`/api/admin/withdrawals/${id}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        status,
+        adminNote: noteInputs[`wd-${id}`] ?? undefined,
+        transactionRef: withdrawalTxInputs[id] ?? undefined,
+      }),
+    });
+    const data = await res.json();
+    if (res.ok) {
+      const label =
+        status === 'completed'
+          ? 'Completed & Paid (balance updated)'
+          : status === 'approved'
+            ? 'Approved for 26th payout'
+            : status === 'declined'
+              ? 'Declined (balance returned to creator)'
+              : 'Moved to Pending';
+      showSuccess(`Success: Withdrawal ${data.withdrawal?.referenceId || ''} ${label}.`);
+      fetchOverview();
+    } else {
+      showError(data.error || 'Unable to update withdrawal request.');
+    }
+  };
+
+  const handleSaveCreatorControl = async (
+    creatorId: string,
+    overrideAdjustmentUsd?: number,
+  ) => {
+    if (!token || !overview) return;
+    const base = overview.creators.find((c) => c.id === creatorId);
+    if (!base) return;
+    const draft = creatorDrafts[creatorId];
+    const manualAdjustmentUsd =
+      typeof overrideAdjustmentUsd === 'number'
+        ? overrideAdjustmentUsd
+        : Number(draft?.manualAdjustmentUsd ?? base.manualAdjustmentUsd ?? 0);
+
+    const res = await fetch(`/api/admin/creators/${creatorId}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        manualAdjustmentUsd: Number.isFinite(manualAdjustmentUsd) ? manualAdjustmentUsd : 0,
+        accountStatus: draft?.accountStatus || base.accountStatus || 'active',
+        adminDashboardNote: draft?.adminDashboardNote ?? base.adminDashboardNote ?? '',
+        payoutMethod: draft?.payoutMethod ?? base.payoutMethod,
+        payoutDetails: draft?.payoutDetails ?? base.payoutDetails,
+      }),
+    });
+    const data = await res.json();
+    if (res.ok) {
+      showSuccess(`Success: Saved dashboard & earnings control for ${base.stageName}.`);
+      fetchOverview();
+    } else {
+      showError(data.error || 'Unable to update creator account.');
+    }
+  };
+
+  const handleSaveArtistControl = async (artistId: string) => {
+    if (!token || !overview) return;
+    const base = overview.artists.find((a) => a.id === artistId);
+    if (!base) return;
+    const draft = artistDrafts[artistId];
+    const res = await fetch(`/api/admin/artists/${artistId}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        accountStatus: draft?.accountStatus || base.accountStatus || 'active',
+        adminDashboardNote: draft?.adminDashboardNote ?? base.adminDashboardNote ?? '',
+      }),
+    });
+    const data = await res.json();
+    if (res.ok) {
+      showSuccess(`Success: Updated dashboard access & message for ${base.stageName}.`);
+      fetchOverview();
+    } else {
+      showError(data.error || 'Unable to update artist account.');
+    }
+  };
+
+  const handleUpdateContactMessage = async (
+    id: string,
+    payload: { status?: 'received' | 'replied' | 'archived'; adminNote?: string },
+  ) => {
+    if (!token) return;
+    const res = await fetch(`/api/admin/contact-messages/${id}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(payload),
+    });
+    if (res.ok) {
+      showSuccess('Success: Contact message updated.');
+      fetchOverview();
+    } else {
+      showError('Unable to update contact message.');
+    }
+  };
+
+  const handleDeleteContactMessage = async (id: string) => {
+    if (!token) return;
+    const res = await fetch(`/api/admin/contact-messages/${id}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (res.ok) {
+      showSuccess('Success: Contact message deleted.');
+      fetchOverview();
+    } else {
+      showError('Unable to delete contact message.');
+    }
+  };
+
+  const handleUpdateNewsletter = async (
+    id: string,
+    payload: { status?: 'subscribed' | 'replied'; adminNote?: string },
+  ) => {
+    if (!token) return;
+    const res = await fetch(`/api/admin/newsletter/${id}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(payload),
+    });
+    if (res.ok) {
+      showSuccess('Success: Newsletter subscriber updated.');
+      fetchOverview();
+    } else {
+      showError('Unable to update subscriber.');
+    }
+  };
+
+  const handleDeleteNewsletter = async (id: string) => {
+    if (!token) return;
+    const res = await fetch(`/api/admin/newsletter/${id}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (res.ok) {
+      showSuccess('Success: Removed newsletter subscriber.');
+      fetchOverview();
+    } else {
+      showError('Unable to delete subscriber.');
+    }
+  };
+
+  const handleDeleteInquiry = async (
+    kind: 'collaboration' | 'partner' | 'sponsor',
+    id: string,
+  ) => {
+    if (!token) return;
+    const res = await fetch(`/api/admin/inquiries/${kind}/${id}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (res.ok) {
+      showSuccess('Success: Inquiry deleted.');
+      fetchOverview();
+    } else {
+      showError('Unable to delete inquiry.');
+    }
+  };
+
   // ==================== ADMIN SIGN IN / FIRST-RUN SETUP ====================
   if (!token || !overview) {
     const needsFirstRunClaim = setupStatus && !setupStatus.configured;
@@ -975,7 +1232,7 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
         )}
 
         {/* Summary KPI Grid */}
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+        <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
           <div className="rounded-2xl border border-white/10 bg-[#0B0C10] p-5">
             <p className="text-xs text-white/55">Pending Artist Links</p>
             <p className="mt-1.5 font-display text-3xl font-extrabold tabular-nums text-amber-300">
@@ -996,6 +1253,20 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
             </p>
           </div>
 
+          <button
+            type="button"
+            onClick={() => setActiveTab('withdrawals')}
+            className="text-left rounded-2xl border border-[#FE2C55]/40 bg-[#120E14] p-5 hover:border-[#FE2C55] transition-colors"
+          >
+            <p className="text-xs text-[#FE2C55]">Pending Withdrawals</p>
+            <p className="mt-1.5 font-display text-3xl font-extrabold tabular-nums text-white">
+              {overview.summary.pendingWithdrawals ?? 0}
+            </p>
+            <p className="text-xs text-white/60 mt-1 tabular-nums">
+              ${(overview.summary.pendingWithdrawalsTotalUsd ?? 0).toFixed(2)} queued (26th)
+            </p>
+          </button>
+
           <div className="rounded-2xl border border-white/10 bg-[#0B0C10] p-5">
             <p className="text-xs text-white/55">Registered Accounts</p>
             <p className="mt-1.5 font-display text-3xl font-extrabold tabular-nums text-[#25F4EE]">
@@ -1006,19 +1277,24 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
             </p>
           </div>
 
-          <div className="rounded-2xl border border-white/10 bg-[#0B0C10] p-5">
-            <p className="text-xs text-white/55">Active Section Posts</p>
-            <p className="mt-1.5 font-display text-3xl font-extrabold tabular-nums text-white">
-              {overview.sectionPosts.filter((p) => p.isActive).length}
-            </p>
-            <p className="text-xs text-white/45 mt-1">
-              {overview.summary.collaborationRequests +
-                overview.summary.partnerInquiries +
+          <button
+            type="button"
+            onClick={() => setActiveTab('inquiries')}
+            className="text-left rounded-2xl border border-white/10 bg-[#0B0C10] p-5 hover:border-[#25F4EE]/50 transition-colors"
+          >
+            <p className="text-xs text-white/55">Messages &amp; Subscribers</p>
+            <p className="mt-1.5 font-display text-3xl font-extrabold tabular-nums text-[#25F4EE]">
+              {(overview.summary.contactMessages ?? 0) +
+                (overview.summary.newsletterSubscribers ?? 0) +
                 overview.summary.sponsorInquiries +
-                overview.summary.contactMessages}{' '}
-              total inquiries
+                overview.summary.partnerInquiries +
+                overview.summary.collaborationRequests}
             </p>
-          </div>
+            <p className="text-xs text-white/45 mt-1 tabular-nums">
+              {overview.summary.unreadContactMessages ?? 0} unread ·{' '}
+              {overview.summary.newsletterSubscribers ?? 0} newsletter
+            </p>
+          </button>
         </div>
 
         {/* Navigation Tabs */}
@@ -1027,10 +1303,17 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
             [
               ['artist_links', `Artist Links (${overview.artistSubmissions.length})`],
               ['creator_posts', `Creator Posts (${overview.creatorPosts.length})`],
+              [
+                'withdrawals',
+                `Pending Withdrawals (${(overview.withdrawalRequests || []).filter((w) => w.status === 'pending' || w.status === 'approved').length})`,
+              ],
               ['site_cms', 'Edit Site, Photos & Creators'],
-              ['creators', `Creators & 26th Payouts (${overview.creators.length})`],
+              ['creators', `Creators & Earnings (${overview.creators.length})`],
               ['artists', `Artists (${overview.artists.length})`],
-              ['inquiries', 'Inquiries & Approvals'],
+              [
+                'inquiries',
+                `Messages & Sponsors (${overview.contactMessages.length + (overview.newsletterSubscribers?.length || 0) + overview.sponsorshipInquiries.length + overview.industryPartners.length + overview.collaborationRequests.length})`,
+              ],
               ['security', 'Password & Security'],
             ] as [AdminTab, string][]
           ).map(([tabKey, label]) => (
@@ -2536,205 +2819,1220 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
           </div>
         )}
 
-        {/* TAB 4: CREATORS & 26TH PAYOUTS */}
-        {activeTab === 'creators' && (
-          <div className="rounded-2xl border border-white/10 bg-[#0B0C10] p-6 space-y-4">
-            <h2 className="font-display text-xl font-bold">
-              Creator Accounts &amp; Monthly Payouts (26th of Every Month)
-            </h2>
-            {overview.creators.length === 0 ? (
-              <p className="text-sm text-white/60 py-8 text-center">No creator accounts created yet.</p>
-            ) : (
-              <div className="divide-y divide-white/10">
-                {overview.creators.map((c) => (
-                  <div key={c.id} className="py-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
-                    <div className="space-y-1 text-xs">
-                      <p className="font-display text-base font-bold text-white">
-                        {c.stageName}{' '}
-                        <span className="font-mono text-xs font-normal text-white/50">
-                          ({c.referenceId})
-                        </span>
-                      </p>
-                      <p className="text-white/70">
-                        {c.fullName} · {c.email} · {c.whatsapp} · {c.city}, {c.country}
-                      </p>
-                      <p className="text-white/55">
-                        Payout: {c.payoutMethod} ({c.payoutDetails || c.whatsapp})
-                      </p>
-                    </div>
+        {/* TAB 2.5: PENDING WITHDRAWALS & 26TH DISBURSEMENTS */}
+        {activeTab === 'withdrawals' && (
+          <div className="rounded-2xl border border-white/10 bg-[#0B0C10] p-6 space-y-5">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+              <div>
+                <div className="flex items-center gap-2 text-xs font-bold text-[#FE2C55]">
+                  <Wallet className="w-4 h-4" aria-hidden="true" />
+                  <span>26th Monthly Payout Queue</span>
+                </div>
+                <h2 className="mt-1 font-display text-xl font-bold text-white">
+                  Creator Withdrawal Requests (M-Pesa · Wire Transfer · PayPal)
+                </h2>
+                <p className="text-xs text-white/60 mt-1">
+                  Review requested details, send funds on the 26th ({overview.payoutSchedule.nextPayoutLabel}),
+                  then click <strong>Complete &amp; Paid</strong>. Declining returns the reserved balance to
+                  the creator.
+                </p>
+              </div>
 
-                    <div className="flex flex-wrap items-center gap-4 shrink-0">
-                      <div className="text-right text-xs">
-                        <p className="text-white/50">Live Views / Posts</p>
-                        <p className="font-mono font-bold tabular-nums text-white">
-                          {c.liveViews.toLocaleString()} ({c.postCount})
-                        </p>
-                      </div>
-                      <div className="text-right text-xs">
-                        <p className="text-white/50">Due on 26th</p>
-                        <p className="font-mono font-bold tabular-nums text-[#25F4EE]">
-                          ${c.pendingBalanceUsd.toFixed(2)}
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        disabled={c.pendingBalanceUsd <= 0}
-                        onClick={() => handleSettlePayout(c.id)}
-                        className="rounded-lg bg-[#D91B47] px-4 py-2 text-xs font-bold text-white hover:bg-[#FE2C55] disabled:opacity-40 transition-colors"
-                      >
-                        Mark Paid (26th)
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteAccount('creators', c.id, c.stageName)}
-                        aria-label={`Delete creator ${c.stageName}`}
-                        className="rounded-lg border border-white/15 p-2 text-white/60 hover:text-[#FE2C55] hover:border-[#FE2C55]/45"
-                      >
-                        <Trash2 className="w-4 h-4" aria-hidden="true" />
-                      </button>
-                    </div>
-                  </div>
+              <div className="flex flex-wrap items-center gap-1 p-1 rounded-xl bg-[#12141A] border border-white/10">
+                {(
+                  [
+                    ['all', 'All'],
+                    ['pending', 'Pending'],
+                    ['approved', 'Approved'],
+                    ['completed', 'Completed'],
+                    ['declined', 'Declined'],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setWithdrawalFilter(key)}
+                    className={`px-3 py-1.5 text-xs font-bold rounded-lg transition-colors ${
+                      withdrawalFilter === key
+                        ? 'bg-[#25F4EE] text-black'
+                        : 'text-white/70 hover:text-white'
+                    }`}
+                  >
+                    {label}
+                  </button>
                 ))}
               </div>
-            )}
+            </div>
+
+            {(() => {
+              const allW = overview.withdrawalRequests || [];
+              const filtered =
+                withdrawalFilter === 'all'
+                  ? allW
+                  : allW.filter((w) => w.status === withdrawalFilter);
+
+              if (filtered.length === 0) {
+                return (
+                  <p className="text-sm text-white/60 py-10 text-center border-t border-white/10">
+                    No withdrawal requests match this filter yet.
+                  </p>
+                );
+              }
+
+              return (
+                <div className="divide-y divide-white/10 border-t border-white/10">
+                  {filtered.map((w) => (
+                    <div key={w.id} className="py-5 space-y-4">
+                      <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
+                        <div className="space-y-2 text-xs min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono text-white/50">{w.referenceId}</span>
+                            <span>·</span>
+                            <span className="font-bold text-white text-sm">{w.creatorStageName}</span>
+                            <span>·</span>
+                            <span className="text-white/70">{w.payoutCycleLabel}</span>
+                            <span>·</span>
+                            {w.status === 'completed' && (
+                              <span className="font-bold text-emerald-400">Completed &amp; Paid</span>
+                            )}
+                            {w.status === 'approved' && (
+                              <span className="font-bold text-[#25F4EE]">Approved for 26th</span>
+                            )}
+                            {w.status === 'pending' && (
+                              <span className="font-bold text-amber-300">Pending Approval</span>
+                            )}
+                            {w.status === 'declined' && (
+                              <span className="font-bold text-[#FE2C55]">Declined</span>
+                            )}
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2 text-white/70">
+                            <span>{w.creatorEmail}</span>
+                            <button
+                              type="button"
+                              onClick={() => copyToClipboard(w.creatorEmail, 'creator email')}
+                              className="inline-flex items-center gap-1 rounded border border-white/15 px-2 py-0.5 text-[11px] text-white/80 hover:border-[#25F4EE] hover:text-[#25F4EE]"
+                            >
+                              <Copy className="w-3 h-3" aria-hidden="true" />
+                              <span>Copy Email</span>
+                            </button>
+                            <a
+                              href={buildMailtoHref(
+                                w.creatorEmail,
+                                `VYBZ NETWORK Payout Update (${w.referenceId})`,
+                                `Hello ${w.creatorStageName},\n\nRegarding your withdrawal request ${w.referenceId} for $${w.amountUsd.toFixed(2)} (${w.payoutCycleLabel}):\n`,
+                              )}
+                              className="inline-flex items-center gap-1 rounded border border-[#25F4EE]/40 px-2 py-0.5 text-[11px] text-[#25F4EE] hover:bg-[#25F4EE]/10"
+                            >
+                              <Mail className="w-3 h-3" aria-hidden="true" />
+                              <span>Reply Email</span>
+                            </a>
+                          </div>
+
+                          {/* Destination Account Box */}
+                          <div className="rounded-xl border border-white/10 bg-[#12141A] p-3.5 space-y-1.5">
+                            {w.method === 'mpesa' && (
+                              <>
+                                <p className="font-bold text-[#25F4EE]">Method: M-Pesa / Mobile Money</p>
+                                <p className="text-white/85">
+                                  Name: <strong>{w.paymentDetails.mpesaFullName}</strong> · Network:{' '}
+                                  {w.paymentDetails.mpesaNetwork}
+                                </p>
+                                <div className="flex items-center gap-2">
+                                  <span className="font-mono text-white">
+                                    Phone: {w.paymentDetails.mpesaPhone}
+                                  </span>
+                                  {w.paymentDetails.mpesaPhone && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        copyToClipboard(w.paymentDetails.mpesaPhone || '', 'M-Pesa number')
+                                      }
+                                      className="inline-flex items-center gap-1 rounded border border-white/15 px-2 py-0.5 text-[11px] hover:text-[#25F4EE]"
+                                    >
+                                      <Copy className="w-3 h-3" aria-hidden="true" />
+                                      <span>Copy Number</span>
+                                    </button>
+                                  )}
+                                </div>
+                              </>
+                            )}
+                            {w.method === 'wire_transfer' && (
+                              <>
+                                <p className="font-bold text-[#25F4EE]">Method: Bank Wire Transfer</p>
+                                <p className="text-white/85">
+                                  Holder: <strong>{w.paymentDetails.bankAccountName}</strong> · Bank:{' '}
+                                  {w.paymentDetails.bankName} ({w.paymentDetails.bankCountry})
+                                </p>
+                                <div className="flex flex-wrap items-center gap-2 font-mono text-white">
+                                  <span>Account/IBAN: {w.paymentDetails.bankAccountNumber}</span>
+                                  <span>· SWIFT: {w.paymentDetails.bankSwiftCode}</span>
+                                  {w.paymentDetails.bankAccountNumber && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        copyToClipboard(
+                                          w.paymentDetails.bankAccountNumber || '',
+                                          'Account/IBAN',
+                                        )
+                                      }
+                                      className="inline-flex items-center gap-1 rounded border border-white/15 px-2 py-0.5 text-[11px] font-sans hover:text-[#25F4EE]"
+                                    >
+                                      <Copy className="w-3 h-3" aria-hidden="true" />
+                                      <span>Copy Account</span>
+                                    </button>
+                                  )}
+                                </div>
+                              </>
+                            )}
+                            {w.method === 'paypal' && (
+                              <>
+                                <p className="font-bold text-[#25F4EE]">Method: PayPal</p>
+                                <p className="text-white/85">
+                                  Account Holder: <strong>{w.paymentDetails.paypalAccountName}</strong>
+                                </p>
+                                <div className="flex items-center gap-2">
+                                  <span className="font-mono text-white">
+                                    PayPal Email: {w.paymentDetails.paypalEmail}
+                                  </span>
+                                  {w.paymentDetails.paypalEmail && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        copyToClipboard(w.paymentDetails.paypalEmail || '', 'PayPal email')
+                                      }
+                                      className="inline-flex items-center gap-1 rounded border border-white/15 px-2 py-0.5 text-[11px] hover:text-[#25F4EE]"
+                                    >
+                                      <Copy className="w-3 h-3" aria-hidden="true" />
+                                      <span>Copy PayPal</span>
+                                    </button>
+                                  )}
+                                </div>
+                              </>
+                            )}
+                            {w.creatorNote && (
+                              <p className="text-white/60 pt-1">Creator note: {w.creatorNote}</p>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="space-y-3 lg:text-right shrink-0 lg:w-96">
+                          <div>
+                            <p className="text-[11px] text-white/50">Requested Amount</p>
+                            <p className="font-display text-2xl font-extrabold tabular-nums text-[#25F4EE]">
+                              ${w.amountUsd.toFixed(2)}
+                            </p>
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                            <input
+                              type="text"
+                              placeholder="Tx / Receipt Ref"
+                              value={withdrawalTxInputs[w.id] ?? w.transactionRef ?? ''}
+                              onChange={(e) =>
+                                setWithdrawalTxInputs({
+                                  ...withdrawalTxInputs,
+                                  [w.id]: e.target.value,
+                                })
+                              }
+                              className="rounded-lg border border-white/15 bg-[#12141A] px-3 py-2 text-white font-mono"
+                            />
+                            <input
+                              type="text"
+                              placeholder="Admin note"
+                              value={noteInputs[`wd-${w.id}`] ?? w.adminNote ?? ''}
+                              onChange={(e) =>
+                                setNoteInputs({
+                                  ...noteInputs,
+                                  [`wd-${w.id}`]: e.target.value,
+                                })
+                              }
+                              className="rounded-lg border border-white/15 bg-[#12141A] px-3 py-2 text-white"
+                            />
+                          </div>
+
+                          <div className="flex flex-wrap lg:justify-end gap-2 text-xs">
+                            <button
+                              type="button"
+                              onClick={() => handleReviewWithdrawal(w.id, 'approved')}
+                              className="rounded-lg bg-[#25F4EE] px-3 py-2 font-extrabold text-black hover:bg-[#52F7F2]"
+                            >
+                              Approve
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleReviewWithdrawal(w.id, 'completed')}
+                              className="rounded-lg bg-emerald-500 px-3 py-2 font-extrabold text-black hover:bg-emerald-400"
+                            >
+                              Complete &amp; Paid
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleReviewWithdrawal(w.id, 'pending')}
+                              className="rounded-lg border border-amber-400/50 px-3 py-2 font-bold text-amber-300 hover:bg-amber-400/10"
+                            >
+                              Pending
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleReviewWithdrawal(w.id, 'declined')}
+                              className="rounded-lg border border-[#FE2C55]/50 px-3 py-2 font-bold text-[#FE2C55] hover:bg-[#FE2C55]/10"
+                            >
+                              Decline
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              );
+            })()}
           </div>
         )}
 
-        {/* TAB 5: ARTISTS DIRECTORY */}
+        {/* TAB 4: CREATORS, EARNINGS CALCULATOR & DASHBOARD CONTROL */}
+        {activeTab === 'creators' && (
+          <div className="space-y-6">
+            {/* Interactive Live Earnings Calculator */}
+            <div className="rounded-2xl border border-[#25F4EE]/30 bg-[#0B0C10] p-6 space-y-4">
+              <div className="flex items-center gap-2 text-xs font-bold text-[#25F4EE]">
+                <Calculator className="w-4 h-4" aria-hidden="true" />
+                <span>Admin Creator Earnings Calculator</span>
+              </div>
+              <p className="text-xs text-white/65">
+                Calculate creator payouts from views &times; rate per 1,000 views + bonus, then apply
+                the calculated USD amount directly to a creator&apos;s balance adjustment.
+              </p>
+
+              {(() => {
+                const views = Math.max(0, Number(calcForm.views) || 0);
+                const rate = Math.max(0, Number(calcForm.ratePer1k) || 0);
+                const bonus = Number(calcForm.bonusUsd) || 0;
+                const totalCalc = Number(((views / 1000) * rate + bonus).toFixed(2));
+                const selectedCreator = overview.creators.find((c) => c.id === calcForm.creatorId);
+
+                return (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end text-xs">
+                    <div>
+                      <label className="block text-white/70 mb-1">Creator Account</label>
+                      <select
+                        value={calcForm.creatorId}
+                        onChange={(e) => setCalcForm({ ...calcForm, creatorId: e.target.value })}
+                        className="w-full rounded-lg border border-white/15 bg-[#12141A] px-3 py-2 text-white"
+                      >
+                        <option value="">Select creator...</option>
+                        {overview.creators.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.stageName} (Bal: ${c.availableToWithdrawUsd.toFixed(2)})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-white/70 mb-1">Views Count</label>
+                      <input
+                        type="number"
+                        min="0"
+                        value={calcForm.views}
+                        onChange={(e) => setCalcForm({ ...calcForm, views: e.target.value })}
+                        className="w-full rounded-lg border border-white/15 bg-[#12141A] px-3 py-2 font-mono text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-white/70 mb-1">USD per 1K Views</label>
+                      <input
+                        type="number"
+                        step="0.1"
+                        min="0"
+                        value={calcForm.ratePer1k}
+                        onChange={(e) => setCalcForm({ ...calcForm, ratePer1k: e.target.value })}
+                        className="w-full rounded-lg border border-white/15 bg-[#12141A] px-3 py-2 font-mono text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-white/70 mb-1">Bonus / Deduction ($)</label>
+                      <input
+                        type="number"
+                        step="0.5"
+                        value={calcForm.bonusUsd}
+                        onChange={(e) => setCalcForm({ ...calcForm, bonusUsd: e.target.value })}
+                        className="w-full rounded-lg border border-white/15 bg-[#12141A] px-3 py-2 font-mono text-white"
+                      />
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <div className="flex-1 rounded-lg border border-white/15 bg-black px-3 py-2">
+                        <p className="text-[10px] text-white/50">Calculated</p>
+                        <p className="font-mono font-extrabold text-sm tabular-nums text-[#25F4EE]">
+                          ${totalCalc.toFixed(2)}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={!selectedCreator}
+                        onClick={() => {
+                          if (!selectedCreator) return;
+                          const nextAdj = Number(
+                            ((selectedCreator.manualAdjustmentUsd || 0) + totalCalc).toFixed(2),
+                          );
+                          setCreatorDrafts((prev) => ({
+                            ...prev,
+                            [selectedCreator.id]: {
+                              manualAdjustmentUsd: String(nextAdj),
+                              accountStatus:
+                                prev[selectedCreator.id]?.accountStatus ||
+                                selectedCreator.accountStatus ||
+                                'active',
+                              adminDashboardNote:
+                                prev[selectedCreator.id]?.adminDashboardNote ??
+                                selectedCreator.adminDashboardNote ??
+                                '',
+                              payoutMethod:
+                                prev[selectedCreator.id]?.payoutMethod ??
+                                selectedCreator.payoutMethod,
+                              payoutDetails:
+                                prev[selectedCreator.id]?.payoutDetails ??
+                                selectedCreator.payoutDetails,
+                            },
+                          }));
+                          handleSaveCreatorControl(selectedCreator.id, nextAdj);
+                        }}
+                        className="rounded-lg bg-[#25F4EE] px-3.5 py-2.5 font-extrabold text-black hover:bg-[#52F7F2] disabled:opacity-40 whitespace-nowrap"
+                      >
+                        Add to Balance
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
+            </div>
+
+            <div className="rounded-2xl border border-white/10 bg-[#0B0C10] p-6 space-y-4">
+              <h2 className="font-display text-xl font-bold">
+                Creator Accounts, Dashboard Control &amp; 26th Payouts
+              </h2>
+              {overview.creators.length === 0 ? (
+                <p className="text-sm text-white/60 py-8 text-center">
+                  No creator accounts created yet.
+                </p>
+              ) : (
+                <div className="divide-y divide-white/10">
+                  {overview.creators.map((c) => {
+                    const draft = creatorDrafts[c.id] || {
+                      manualAdjustmentUsd: String(c.manualAdjustmentUsd ?? 0),
+                      accountStatus: c.accountStatus || 'active',
+                      adminDashboardNote: c.adminDashboardNote || '',
+                      payoutMethod: c.payoutMethod || '',
+                      payoutDetails: c.payoutDetails || '',
+                    };
+                    const setDraft = (patch: Partial<typeof draft>) =>
+                      setCreatorDrafts((prev) => ({
+                        ...prev,
+                        [c.id]: { ...draft, ...patch },
+                      }));
+
+                    return (
+                      <div key={c.id} className="py-5 space-y-4">
+                        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                          <div className="space-y-1 text-xs">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <p className="font-display text-base font-bold text-white">
+                                {c.stageName}{' '}
+                                <span className="font-mono text-xs font-normal text-white/50">
+                                  ({c.referenceId})
+                                </span>
+                              </p>
+                              <span
+                                className={`font-bold ${
+                                  (c.accountStatus || 'active') === 'suspended'
+                                    ? 'text-[#FE2C55]'
+                                    : 'text-emerald-400'
+                                }`}
+                              >
+                                {(c.accountStatus || 'active') === 'suspended' ? 'Suspended' : 'Active'}
+                              </span>
+                            </div>
+                            <p className="text-white/70">
+                              {c.fullName} · {c.email} · {c.whatsapp} · {c.city}, {c.country}
+                            </p>
+                            <div className="flex flex-wrap items-center gap-2 pt-1">
+                              <button
+                                type="button"
+                                onClick={() => copyToClipboard(c.email, 'creator email')}
+                                className="inline-flex items-center gap-1 rounded border border-white/15 px-2 py-0.5 text-[11px] text-white/80 hover:text-[#25F4EE]"
+                              >
+                                <Copy className="w-3 h-3" aria-hidden="true" />
+                                <span>Copy Email</span>
+                              </button>
+                              <a
+                                href={buildMailtoHref(
+                                  c.email,
+                                  `VYBZ NETWORK Creator Update — ${c.stageName}`,
+                                )}
+                                className="inline-flex items-center gap-1 rounded border border-[#25F4EE]/40 px-2 py-0.5 text-[11px] text-[#25F4EE] hover:bg-[#25F4EE]/10"
+                              >
+                                <Mail className="w-3 h-3" aria-hidden="true" />
+                                <span>Email Creator</span>
+                              </a>
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-4 shrink-0">
+                            <div className="text-right text-xs">
+                              <p className="text-white/50">Live Views / Posts</p>
+                              <p className="font-mono font-bold tabular-nums text-white">
+                                {c.liveViews.toLocaleString()} ({c.postCount})
+                              </p>
+                            </div>
+                            <div className="text-right text-xs">
+                              <p className="text-white/50">Gross / Paid Out</p>
+                              <p className="font-mono font-bold tabular-nums text-white">
+                                ${c.grossEarningsUsd.toFixed(2)} / ${c.paidOutUsd.toFixed(2)}
+                              </p>
+                            </div>
+                            <div className="text-right text-xs">
+                              <p className="text-white/50">Available (26th)</p>
+                              <p className="font-mono font-bold tabular-nums text-[#25F4EE]">
+                                ${(c.availableToWithdrawUsd ?? c.pendingBalanceUsd).toFixed(2)}
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={c.pendingBalanceUsd <= 0}
+                              onClick={() => handleSettlePayout(c.id)}
+                              className="rounded-lg bg-[#D91B47] px-3.5 py-2 text-xs font-bold text-white hover:bg-[#FE2C55] disabled:opacity-40 transition-colors"
+                            >
+                              Mark Paid (26th)
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteAccount('creators', c.id, c.stageName)}
+                              aria-label={`Delete creator ${c.stageName}`}
+                              className="rounded-lg border border-white/15 p-2 text-white/60 hover:text-[#FE2C55] hover:border-[#FE2C55]/45"
+                            >
+                              <Trash2 className="w-4 h-4" aria-hidden="true" />
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* Inline Creator Dashboard & Balance Controls */}
+                        <div className="rounded-xl border border-white/10 bg-[#12141A] p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 text-xs items-end">
+                          <div>
+                            <label className="block text-white/65 mb-1">
+                              Manual Balance Adj ($ USD)
+                            </label>
+                            <input
+                              type="number"
+                              step="0.01"
+                              value={draft.manualAdjustmentUsd}
+                              onChange={(e) => setDraft({ manualAdjustmentUsd: e.target.value })}
+                              className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 font-mono text-white"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-white/65 mb-1">Account Access</label>
+                            <select
+                              value={draft.accountStatus}
+                              onChange={(e) =>
+                                setDraft({
+                                  accountStatus: e.target.value as 'active' | 'suspended',
+                                })
+                              }
+                              className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                            >
+                              <option value="active">Active (Full Access)</option>
+                              <option value="suspended">Suspended</option>
+                            </select>
+                          </div>
+                          <div>
+                            <label className="block text-white/65 mb-1">Payout Method</label>
+                            <input
+                              type="text"
+                              value={draft.payoutMethod}
+                              onChange={(e) => setDraft({ payoutMethod: e.target.value })}
+                              className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-white/65 mb-1">Payout Account/Number</label>
+                            <input
+                              type="text"
+                              value={draft.payoutDetails}
+                              onChange={(e) => setDraft({ payoutDetails: e.target.value })}
+                              className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-white/65 mb-1">
+                              Creator Dashboard Notice
+                            </label>
+                            <input
+                              type="text"
+                              value={draft.adminDashboardNote}
+                              onChange={(e) => setDraft({ adminDashboardNote: e.target.value })}
+                              placeholder="Message shown on creator dashboard"
+                              className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                            />
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleSaveCreatorControl(c.id)}
+                            className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#25F4EE] px-3 py-2 font-extrabold text-black hover:bg-[#52F7F2]"
+                          >
+                            <Save className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>Save Control</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* TAB 5: ARTISTS DIRECTORY & DASHBOARD CONTROL */}
         {activeTab === 'artists' && (
           <div className="rounded-2xl border border-white/10 bg-[#0B0C10] p-6 space-y-4">
-            <h2 className="font-display text-xl font-bold">Registered Artist Accounts</h2>
+            <h2 className="font-display text-xl font-bold">
+              Registered Artist Accounts &amp; Dashboard Control
+            </h2>
             {overview.artists.length === 0 ? (
               <p className="text-sm text-white/60 py-8 text-center">No artist accounts created yet.</p>
             ) : (
               <div className="divide-y divide-white/10">
-                {overview.artists.map((a) => (
-                  <div key={a.id} className="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
-                    <div>
-                      <p className="font-display text-base font-bold text-white">
-                        {a.stageName}{' '}
-                        <span className="font-mono text-xs font-normal text-white/50">
-                          ({a.referenceId})
-                        </span>
-                      </p>
-                      <p className="text-white/70">
-                        {a.artistName} · {a.email} · {a.phoneOrWhatsapp} · {a.country}
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-4">
-                      <div className="text-right">
-                        <p className="text-white/50">Links / Live Views</p>
-                        <p className="font-mono font-bold tabular-nums text-[#25F4EE]">
-                          {a.submissionCount} links · {a.liveViews.toLocaleString()} views
-                        </p>
+                {overview.artists.map((a) => {
+                  const draft = artistDrafts[a.id] || {
+                    accountStatus: a.accountStatus || 'active',
+                    adminDashboardNote: a.adminDashboardNote || '',
+                  };
+                  const setDraft = (patch: Partial<typeof draft>) =>
+                    setArtistDrafts((prev) => ({
+                      ...prev,
+                      [a.id]: { ...draft, ...patch },
+                    }));
+
+                  return (
+                    <div key={a.id} className="py-5 space-y-3 text-xs">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <p className="font-display text-base font-bold text-white">
+                              {a.stageName}{' '}
+                              <span className="font-mono text-xs font-normal text-white/50">
+                                ({a.referenceId})
+                              </span>
+                            </p>
+                            <span
+                              className={`font-bold ${
+                                (a.accountStatus || 'active') === 'suspended'
+                                  ? 'text-[#FE2C55]'
+                                  : 'text-emerald-400'
+                              }`}
+                            >
+                              {(a.accountStatus || 'active') === 'suspended' ? 'Suspended' : 'Active'}
+                            </span>
+                          </div>
+                          <p className="text-white/70">
+                            {a.artistName} · {a.email} · {a.phoneOrWhatsapp} · {a.country}
+                          </p>
+                          <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                            <button
+                              type="button"
+                              onClick={() => copyToClipboard(a.email, 'artist email')}
+                              className="inline-flex items-center gap-1 rounded border border-white/15 px-2 py-0.5 text-[11px] text-white/80 hover:text-[#25F4EE]"
+                            >
+                              <Copy className="w-3 h-3" aria-hidden="true" />
+                              <span>Copy Email</span>
+                            </button>
+                            <a
+                              href={buildMailtoHref(
+                                a.email,
+                                `VYBZ NETWORK Artist Update — ${a.stageName}`,
+                              )}
+                              className="inline-flex items-center gap-1 rounded border border-[#25F4EE]/40 px-2 py-0.5 text-[11px] text-[#25F4EE] hover:bg-[#25F4EE]/10"
+                            >
+                              <Mail className="w-3 h-3" aria-hidden="true" />
+                              <span>Email Artist</span>
+                            </a>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-4">
+                          <div className="text-right">
+                            <p className="text-white/50">Links / Live Views</p>
+                            <p className="font-mono font-bold tabular-nums text-[#25F4EE]">
+                              {a.submissionCount} links · {a.liveViews.toLocaleString()} views
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteAccount('artists', a.id, a.stageName)}
+                            aria-label={`Delete artist ${a.stageName}`}
+                            className="rounded-lg border border-white/15 p-2 text-white/60 hover:text-[#FE2C55] hover:border-[#FE2C55]/45"
+                          >
+                            <Trash2 className="w-4 h-4" aria-hidden="true" />
+                          </button>
+                        </div>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteAccount('artists', a.id, a.stageName)}
-                        aria-label={`Delete artist ${a.stageName}`}
-                        className="rounded-lg border border-white/15 p-2 text-white/60 hover:text-[#FE2C55] hover:border-[#FE2C55]/45"
-                      >
-                        <Trash2 className="w-4 h-4" aria-hidden="true" />
-                      </button>
+
+                      <div className="rounded-xl border border-white/10 bg-[#12141A] p-3.5 grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
+                        <div>
+                          <label className="block text-white/65 mb-1">Account Access</label>
+                          <select
+                            value={draft.accountStatus}
+                            onChange={(e) =>
+                              setDraft({
+                                accountStatus: e.target.value as 'active' | 'suspended',
+                              })
+                            }
+                            className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                          >
+                            <option value="active">Active</option>
+                            <option value="suspended">Suspended</option>
+                          </select>
+                        </div>
+                        <div className="sm:col-span-2">
+                          <label className="block text-white/65 mb-1">Artist Dashboard Notice</label>
+                          <input
+                            type="text"
+                            value={draft.adminDashboardNote}
+                            onChange={(e) => setDraft({ adminDashboardNote: e.target.value })}
+                            placeholder="Message displayed on artist dashboard"
+                            className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleSaveArtistControl(a.id)}
+                          className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#25F4EE] px-3 py-2 font-extrabold text-black hover:bg-[#52F7F2]"
+                        >
+                          <Save className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Save Control</span>
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
         )}
 
-        {/* TAB 6: INQUIRIES & APPROVALS */}
-        {activeTab === 'inquiries' && (
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            <div className="rounded-2xl border border-white/10 bg-[#0B0C10] p-6 space-y-3">
-              <h2 className="font-display text-lg font-bold">
-                Featured Collaboration Requests ({overview.collaborationRequests.length})
-              </h2>
-              {overview.collaborationRequests.length === 0 ? (
-                <p className="text-xs text-white/55">None yet.</p>
-              ) : (
-                overview.collaborationRequests.map((r) => (
-                  <div key={r.id} className="border-t border-white/10 pt-3 text-xs space-y-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <p className="font-semibold text-white">
-                        {r.creatorName} — {r.requesterName} ({r.requesterEmail})
-                      </p>
-                      <StatusBadge status={r.status || 'pending_review'} />
-                    </div>
-                    <p className="text-white/65">{r.campaignBrief}</p>
-                    <div className="flex items-center gap-2">
-                      <button type="button" onClick={() => handleReviewInquiry('collaboration', r.id, 'approved')} className="px-2.5 py-1 rounded bg-[#25F4EE] text-black font-bold">Approve</button>
-                      <button type="button" onClick={() => handleReviewInquiry('collaboration', r.id, 'pending_review')} className="px-2.5 py-1 rounded border border-amber-400/50 text-amber-300">Pending</button>
-                      <button type="button" onClick={() => handleReviewInquiry('collaboration', r.id, 'rejected')} className="px-2.5 py-1 rounded border border-[#FE2C55]/50 text-[#FE2C55]">Decline</button>
-                    </div>
-                  </div>
-                ))
-              )}
-            </div>
+        {/* TAB 6: UNIFIED INBOX — CONTACT MESSAGES, NEWSLETTER, SPONSORS, PARTNERS & COLLABORATIONS */}
+        {activeTab === 'inquiries' && (() => {
+          const query = inboxSearch.trim().toLowerCase();
+          const matchesQuery = (...fields: Array<string | undefined>) =>
+            !query || fields.some((f) => (f || '').toLowerCase().includes(query));
 
-            <div className="rounded-2xl border border-white/10 bg-[#0B0C10] p-6 space-y-3">
-              <h2 className="font-display text-lg font-bold">
-                Industry Partners &amp; Sponsors ({overview.industryPartners.length + overview.sponsorshipInquiries.length})
-              </h2>
-              {overview.industryPartners.map((p) => (
-                <div key={p.id} className="border-t border-white/10 pt-3 text-xs space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <p className="font-semibold text-[#25F4EE]">
-                      Partner: {p.organizationName} ({p.organizationType})
-                    </p>
-                    <StatusBadge status={p.status || 'pending_review'} />
-                  </div>
-                  <p className="text-white/75">{p.contactPerson} · {p.email}</p>
-                  <p className="text-white/60">{p.proposedCollaboration}</p>
-                  <div className="flex items-center gap-2">
-                    <button type="button" onClick={() => handleReviewInquiry('partner', p.id, 'approved')} className="px-2.5 py-1 rounded bg-[#25F4EE] text-black font-bold">Approve</button>
-                    <button type="button" onClick={() => handleReviewInquiry('partner', p.id, 'pending_review')} className="px-2.5 py-1 rounded border border-amber-400/50 text-amber-300">Pending</button>
-                    <button type="button" onClick={() => handleReviewInquiry('partner', p.id, 'rejected')} className="px-2.5 py-1 rounded border border-[#FE2C55]/50 text-[#FE2C55]">Decline</button>
-                  </div>
-                </div>
-              ))}
-              {overview.sponsorshipInquiries.map((s) => (
-                <div key={s.id} className="border-t border-white/10 pt-3 text-xs space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <p className="font-semibold text-[#FE2C55]">
-                      Sponsor: {s.companyName} ({s.programme})
-                    </p>
-                    <StatusBadge status={s.status || 'pending_review'} />
-                  </div>
-                  <p className="text-white/75">{s.contactPerson} · {s.email} · Budget: {s.proposedBudget || 'TBD'}</p>
-                  <p className="text-white/60">{s.message}</p>
-                  <div className="flex items-center gap-2">
-                    <button type="button" onClick={() => handleReviewInquiry('sponsor', s.id, 'approved')} className="px-2.5 py-1 rounded bg-[#25F4EE] text-black font-bold">Approve</button>
-                    <button type="button" onClick={() => handleReviewInquiry('sponsor', s.id, 'pending_review')} className="px-2.5 py-1 rounded border border-amber-400/50 text-amber-300">Pending</button>
-                    <button type="button" onClick={() => handleReviewInquiry('sponsor', s.id, 'rejected')} className="px-2.5 py-1 rounded border border-[#FE2C55]/50 text-[#FE2C55]">Decline</button>
-                  </div>
-                </div>
-              ))}
-              {overview.industryPartners.length + overview.sponsorshipInquiries.length === 0 && (
-                <p className="text-xs text-white/55">None yet.</p>
-              )}
-            </div>
+          const contactList = overview.contactMessages.filter((m) =>
+            matchesQuery(m.fullName, m.email, m.subject, m.inquiryType, m.message, m.whatsapp),
+          );
+          const newsletterList = (overview.newsletterSubscribers || []).filter((n) =>
+            matchesQuery(n.email, n.name, n.source),
+          );
+          const sponsorList = overview.sponsorshipInquiries.filter((s) =>
+            matchesQuery(s.companyName, s.contactPerson, s.email, s.programme, s.message),
+          );
+          const partnerList = overview.industryPartners.filter((p) =>
+            matchesQuery(p.organizationName, p.contactPerson, p.email, p.organizationType, p.proposedCollaboration),
+          );
+          const collabList = overview.collaborationRequests.filter((r) =>
+            matchesQuery(r.creatorName, r.requesterName, r.requesterEmail, r.campaignBrief),
+          );
 
-            <div className="lg:col-span-2 rounded-2xl border border-white/10 bg-[#0B0C10] p-6 space-y-3">
-              <h2 className="font-display text-lg font-bold">
-                Contact Messages ({overview.contactMessages.length})
-              </h2>
-              {overview.contactMessages.length === 0 ? (
-                <p className="text-xs text-white/55">No messages yet.</p>
-              ) : (
-                overview.contactMessages.map((m) => (
-                  <div key={m.id} className="border-t border-white/10 pt-3 text-xs space-y-1">
-                    <p className="font-semibold text-white">
-                      [{m.inquiryType}] {m.subject} — {m.fullName} ({m.email})
-                    </p>
-                    <p className="text-white/65">{m.message}</p>
+          const showSection = (k: typeof inboxFilter) => inboxFilter === 'all' || inboxFilter === k;
+
+          return (
+            <div className="space-y-6">
+              {/* Inbox Filter & Search Bar */}
+              <div className="rounded-2xl border border-white/10 bg-[#0B0C10] p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(
+                    [
+                      ['all', 'All Messages & Inquiries'],
+                      ['contact', `Contact (${overview.contactMessages.length})`],
+                      ['newsletter', `Newsletter (${(overview.newsletterSubscribers || []).length})`],
+                      ['sponsor', `Sponsorships (${overview.sponsorshipInquiries.length})`],
+                      ['partner', `Partners (${overview.industryPartners.length})`],
+                      ['collaboration', `Collaborations (${overview.collaborationRequests.length})`],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setInboxFilter(key)}
+                      className={`px-3 py-1.5 text-xs font-bold rounded-lg transition-colors ${
+                        inboxFilter === key
+                          ? 'bg-[#25F4EE] text-black'
+                          : 'bg-[#12141A] border border-white/10 text-white/75 hover:text-white'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="relative w-full lg:w-72">
+                  <Search
+                    className="w-3.5 h-3.5 text-white/45 absolute left-3 top-1/2 -translate-y-1/2"
+                    aria-hidden="true"
+                  />
+                  <input
+                    type="search"
+                    value={inboxSearch}
+                    onChange={(e) => setInboxSearch(e.target.value)}
+                    placeholder="Search name, email, subject..."
+                    className="w-full rounded-lg border border-white/15 bg-[#12141A] pl-9 pr-3 py-2 text-xs text-white focus:border-[#25F4EE] focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              {/* Contact Messages Inbox */}
+              {showSection('contact') && (
+                <div className="rounded-2xl border border-white/10 bg-[#0B0C10] p-6 space-y-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <h2 className="font-display text-lg font-bold">
+                      Contact Messages ({contactList.length})
+                    </h2>
+                    <span className="text-xs text-white/50">
+                      Copy email or click Reply via Email to respond directly
+                    </span>
                   </div>
-                ))
+
+                  {contactList.length === 0 ? (
+                    <p className="text-xs text-white/55 py-4">No contact messages match.</p>
+                  ) : (
+                    <div className="divide-y divide-white/10">
+                      {contactList.map((m) => (
+                        <div key={m.id} className="py-4 space-y-2.5 text-xs">
+                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-mono text-white/45">{m.referenceId}</span>
+                              <span>·</span>
+                              <span className="font-semibold text-[#25F4EE]">{m.inquiryType}</span>
+                              <span>·</span>
+                              <span className="font-bold text-white text-sm">{m.subject}</span>
+                            </div>
+                            <span
+                              className={`font-bold ${
+                                m.status === 'replied'
+                                  ? 'text-emerald-400'
+                                  : m.status === 'archived'
+                                    ? 'text-white/45'
+                                    : 'text-amber-300'
+                              }`}
+                            >
+                              {m.status === 'replied'
+                                ? 'Replied'
+                                : m.status === 'archived'
+                                  ? 'Archived'
+                                  : 'New / Unread'}
+                            </span>
+                          </div>
+
+                          <p className="text-white/80">
+                            <strong>{m.fullName}</strong> · {m.email}
+                            {m.organizationOrRole ? ` · ${m.organizationOrRole}` : ''}
+                            {m.whatsapp ? ` · WhatsApp: ${m.whatsapp}` : ''} ·{' '}
+                            <span className="text-white/45">
+                              {new Date(m.createdAt).toLocaleString()}
+                            </span>
+                          </p>
+                          <p className="rounded-xl border border-white/10 bg-[#12141A] p-3 text-white/85 whitespace-pre-line">
+                            {m.message}
+                          </p>
+
+                          <div className="flex flex-wrap items-center gap-2 pt-1">
+                            <button
+                              type="button"
+                              onClick={() => copyToClipboard(m.email, 'email')}
+                              className="inline-flex items-center gap-1 rounded-lg border border-white/15 px-3 py-1.5 font-bold text-white hover:border-[#25F4EE] hover:text-[#25F4EE]"
+                            >
+                              <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                              <span>Copy Email</span>
+                            </button>
+                            <a
+                              href={buildMailtoHref(
+                                m.email,
+                                `Re: ${m.subject} [${m.referenceId}]`,
+                                `Hello ${m.fullName},\n\nThank you for contacting VYBZ NETWORK regarding "${m.subject}".\n\n`,
+                              )}
+                              onClick={() => {
+                                if (m.status !== 'replied') {
+                                  handleUpdateContactMessage(m.id, { status: 'replied' });
+                                }
+                              }}
+                              className="inline-flex items-center gap-1 rounded-lg bg-[#25F4EE] px-3 py-1.5 font-extrabold text-black hover:bg-[#52F7F2]"
+                            >
+                              <Mail className="w-3.5 h-3.5" aria-hidden="true" />
+                              <span>Reply via Email</span>
+                            </a>
+                            <input
+                              type="text"
+                              placeholder="Internal admin note..."
+                              value={noteInputs[`cm-${m.id}`] ?? m.adminNote ?? ''}
+                              onChange={(e) =>
+                                setNoteInputs({ ...noteInputs, [`cm-${m.id}`]: e.target.value })
+                              }
+                              className="rounded-lg border border-white/15 bg-[#12141A] px-3 py-1.5 text-white flex-1 min-w-[160px]"
+                            />
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleUpdateContactMessage(m.id, {
+                                  status: 'replied',
+                                  adminNote: noteInputs[`cm-${m.id}`] ?? m.adminNote,
+                                })
+                              }
+                              className="rounded-lg border border-emerald-400/50 px-3 py-1.5 font-bold text-emerald-300 hover:bg-emerald-400/10"
+                            >
+                              Mark Replied
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleUpdateContactMessage(m.id, {
+                                  status: 'archived',
+                                  adminNote: noteInputs[`cm-${m.id}`] ?? m.adminNote,
+                                })
+                              }
+                              className="rounded-lg border border-white/15 px-3 py-1.5 text-white/70 hover:bg-white/10"
+                            >
+                              Archive
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteContactMessage(m.id)}
+                              aria-label="Delete contact message"
+                              className="rounded-lg border border-white/15 p-1.5 text-white/60 hover:text-[#FE2C55] hover:border-[#FE2C55]/45"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
               )}
+
+              {/* Newsletter Subscribers */}
+              {showSection('newsletter') && (
+                <div className="rounded-2xl border border-white/10 bg-[#0B0C10] p-6 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h2 className="font-display text-lg font-bold">
+                      Newsletter Subscribers ({newsletterList.length})
+                    </h2>
+                    {newsletterList.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          copyToClipboard(
+                            newsletterList.map((n) => n.email).join(', '),
+                            'all newsletter emails',
+                          )
+                        }
+                        className="inline-flex items-center gap-1 rounded-lg border border-white/15 px-3 py-1.5 text-xs font-bold text-[#25F4EE] hover:bg-white/10"
+                      >
+                        <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Copy All Emails</span>
+                      </button>
+                    )}
+                  </div>
+
+                  {newsletterList.length === 0 ? (
+                    <p className="text-xs text-white/55 py-4">No newsletter subscribers yet.</p>
+                  ) : (
+                    <div className="divide-y divide-white/10">
+                      {newsletterList.map((sub) => (
+                        <div
+                          key={sub.id}
+                          className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+                        >
+                          <div className="space-y-0.5">
+                            <p className="font-bold text-white">
+                              {sub.email}{' '}
+                              {sub.name && (
+                                <span className="font-normal text-white/65">({sub.name})</span>
+                              )}
+                            </p>
+                            <p className="text-white/50">
+                              {sub.referenceId} · Source: {sub.source} ·{' '}
+                              {new Date(sub.createdAt).toLocaleDateString()} ·{' '}
+                              <span
+                                className={
+                                  sub.status === 'replied' ? 'text-emerald-400' : 'text-[#25F4EE]'
+                                }
+                              >
+                                {sub.status === 'replied' ? 'Contacted' : 'Subscribed'}
+                              </span>
+                            </p>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => copyToClipboard(sub.email, 'subscriber email')}
+                              className="inline-flex items-center gap-1 rounded-lg border border-white/15 px-2.5 py-1.5 font-bold text-white hover:text-[#25F4EE]"
+                            >
+                              <Copy className="w-3 h-3" aria-hidden="true" />
+                              <span>Copy Email</span>
+                            </button>
+                            <a
+                              href={buildMailtoHref(
+                                sub.email,
+                                'VYBZ NETWORK Newsletter Update',
+                                `Hello${sub.name ? ` ${sub.name}` : ''},\n\nThank you for subscribing to VYBZ NETWORK.\n`,
+                              )}
+                              onClick={() => {
+                                if (sub.status !== 'replied') {
+                                  handleUpdateNewsletter(sub.id, { status: 'replied' });
+                                }
+                              }}
+                              className="inline-flex items-center gap-1 rounded-lg bg-[#25F4EE] px-2.5 py-1.5 font-extrabold text-black hover:bg-[#52F7F2]"
+                            >
+                              <Mail className="w-3 h-3" aria-hidden="true" />
+                              <span>Email Subscriber</span>
+                            </a>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteNewsletter(sub.id)}
+                              aria-label="Delete subscriber"
+                              className="rounded-lg border border-white/15 p-1.5 text-white/60 hover:text-[#FE2C55]"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Sponsorships, Industry Partners & Collaborations */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                {(showSection('sponsor') || showSection('partner')) && (
+                  <div className="rounded-2xl border border-white/10 bg-[#0B0C10] p-6 space-y-4">
+                    <h2 className="font-display text-lg font-bold">
+                      Sponsorships &amp; Industry Partners ({sponsorList.length + partnerList.length})
+                    </h2>
+
+                    {showSection('sponsor') &&
+                      sponsorList.map((s) => (
+                        <div key={s.id} className="border-t border-white/10 pt-3 text-xs space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="font-semibold text-[#FE2C55]">
+                              Sponsor: {s.companyName} ({s.programme})
+                            </p>
+                            <StatusBadge status={s.status || 'pending_review'} />
+                          </div>
+                          <p className="text-white/80">
+                            {s.contactPerson} · {s.email} · Budget: {s.proposedBudget || 'TBD'}
+                          </p>
+                          <p className="text-white/65">{s.message}</p>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => copyToClipboard(s.email, 'sponsor email')}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-white/15 text-white hover:text-[#25F4EE]"
+                            >
+                              <Copy className="w-3 h-3" aria-hidden="true" />
+                              <span>Copy Email</span>
+                            </button>
+                            <a
+                              href={buildMailtoHref(
+                                s.email,
+                                `VYBZ NETWORK Sponsorship — ${s.companyName} [${s.referenceId}]`,
+                                `Hello ${s.contactPerson},\n\nThank you for your sponsorship inquiry for ${s.programme}.\n`,
+                              )}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-white text-black font-bold hover:bg-[#25F4EE]"
+                            >
+                              <Mail className="w-3 h-3" aria-hidden="true" />
+                              <span>Reply Email</span>
+                            </a>
+                            <button
+                              type="button"
+                              onClick={() => handleReviewInquiry('sponsor', s.id, 'approved')}
+                              className="px-2.5 py-1 rounded bg-[#25F4EE] text-black font-bold"
+                            >
+                              Approve
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleReviewInquiry('sponsor', s.id, 'pending_review')}
+                              className="px-2.5 py-1 rounded border border-amber-400/50 text-amber-300"
+                            >
+                              Pending
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleReviewInquiry('sponsor', s.id, 'rejected')}
+                              className="px-2.5 py-1 rounded border border-[#FE2C55]/50 text-[#FE2C55]"
+                            >
+                              Decline
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteInquiry('sponsor', s.id)}
+                              aria-label="Delete sponsorship inquiry"
+                              className="p-1 rounded border border-white/15 text-white/60 hover:text-[#FE2C55]"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+
+                    {showSection('partner') &&
+                      partnerList.map((p) => (
+                        <div key={p.id} className="border-t border-white/10 pt-3 text-xs space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="font-semibold text-[#25F4EE]">
+                              Partner: {p.organizationName} ({p.organizationType})
+                            </p>
+                            <StatusBadge status={p.status || 'pending_review'} />
+                          </div>
+                          <p className="text-white/80">
+                            {p.contactPerson} · {p.email}
+                          </p>
+                          <p className="text-white/65">{p.proposedCollaboration}</p>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => copyToClipboard(p.email, 'partner email')}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-white/15 text-white hover:text-[#25F4EE]"
+                            >
+                              <Copy className="w-3 h-3" aria-hidden="true" />
+                              <span>Copy Email</span>
+                            </button>
+                            <a
+                              href={buildMailtoHref(
+                                p.email,
+                                `VYBZ NETWORK Partnership — ${p.organizationName} [${p.referenceId}]`,
+                              )}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-white text-black font-bold hover:bg-[#25F4EE]"
+                            >
+                              <Mail className="w-3 h-3" aria-hidden="true" />
+                              <span>Reply Email</span>
+                            </a>
+                            <button
+                              type="button"
+                              onClick={() => handleReviewInquiry('partner', p.id, 'approved')}
+                              className="px-2.5 py-1 rounded bg-[#25F4EE] text-black font-bold"
+                            >
+                              Approve
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleReviewInquiry('partner', p.id, 'pending_review')}
+                              className="px-2.5 py-1 rounded border border-amber-400/50 text-amber-300"
+                            >
+                              Pending
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleReviewInquiry('partner', p.id, 'rejected')}
+                              className="px-2.5 py-1 rounded border border-[#FE2C55]/50 text-[#FE2C55]"
+                            >
+                              Decline
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteInquiry('partner', p.id)}
+                              aria-label="Delete partner inquiry"
+                              className="p-1 rounded border border-white/15 text-white/60 hover:text-[#FE2C55]"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+
+                    {sponsorList.length + partnerList.length === 0 && (
+                      <p className="text-xs text-white/55">No sponsorship or partner inquiries match.</p>
+                    )}
+                  </div>
+                )}
+
+                {showSection('collaboration') && (
+                  <div className="rounded-2xl border border-white/10 bg-[#0B0C10] p-6 space-y-4">
+                    <h2 className="font-display text-lg font-bold">
+                      Featured Collaboration Requests ({collabList.length})
+                    </h2>
+                    {collabList.length === 0 ? (
+                      <p className="text-xs text-white/55">No collaboration requests match.</p>
+                    ) : (
+                      collabList.map((r) => (
+                        <div key={r.id} className="border-t border-white/10 pt-3 text-xs space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="font-semibold text-white">
+                              {r.creatorName} — {r.requesterName} ({r.requesterEmail})
+                            </p>
+                            <StatusBadge status={r.status || 'pending_review'} />
+                          </div>
+                          <p className="text-white/65">{r.campaignBrief}</p>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => copyToClipboard(r.requesterEmail, 'requester email')}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-white/15 text-white hover:text-[#25F4EE]"
+                            >
+                              <Copy className="w-3 h-3" aria-hidden="true" />
+                              <span>Copy Email</span>
+                            </button>
+                            <a
+                              href={buildMailtoHref(
+                                r.requesterEmail,
+                                `VYBZ NETWORK Collaboration — ${r.creatorName} [${r.referenceId}]`,
+                              )}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-white text-black font-bold hover:bg-[#25F4EE]"
+                            >
+                              <Mail className="w-3 h-3" aria-hidden="true" />
+                              <span>Reply Email</span>
+                            </a>
+                            <button
+                              type="button"
+                              onClick={() => handleReviewInquiry('collaboration', r.id, 'approved')}
+                              className="px-2.5 py-1 rounded bg-[#25F4EE] text-black font-bold"
+                            >
+                              Approve
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleReviewInquiry('collaboration', r.id, 'pending_review')
+                              }
+                              className="px-2.5 py-1 rounded border border-amber-400/50 text-amber-300"
+                            >
+                              Pending
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleReviewInquiry('collaboration', r.id, 'rejected')}
+                              className="px-2.5 py-1 rounded border border-[#FE2C55]/50 text-[#FE2C55]"
+                            >
+                              Decline
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteInquiry('collaboration', r.id)}
+                              aria-label="Delete collaboration inquiry"
+                              className="p-1 rounded border border-white/15 text-white/60 hover:text-[#FE2C55]"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                            </button>
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                )}
+              </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
 
         {/* TAB 7: PASSWORD & SECURITY */}
         {activeTab === 'security' && (

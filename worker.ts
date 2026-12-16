@@ -149,6 +149,9 @@ interface CreatorAccountRecord {
   guardianContact?: string;
   photoId?: string;
   paidOutUsd: number;
+  manualAdjustmentUsd?: number;
+  accountStatus?: 'active' | 'suspended';
+  adminDashboardNote?: string;
   createdAt: string;
 }
 
@@ -183,6 +186,8 @@ interface ArtistAccountRecord {
   country: string;
   phoneOrWhatsapp: string;
   socialLinks: string;
+  accountStatus?: 'active' | 'suspended';
+  adminDashboardNote?: string;
   createdAt: string;
 }
 
@@ -217,6 +222,52 @@ interface PayoutRecord {
   createdAt: string;
 }
 
+type WithdrawalMethod = 'mpesa' | 'wire_transfer' | 'paypal';
+type WithdrawalStatus = 'pending' | 'approved' | 'completed' | 'declined';
+
+interface WithdrawalPaymentDetails {
+  mpesaFullName?: string;
+  mpesaPhone?: string;
+  mpesaNetwork?: string;
+  bankAccountName?: string;
+  bankName?: string;
+  bankAccountNumber?: string;
+  bankSwiftCode?: string;
+  bankCountry?: string;
+  paypalEmail?: string;
+  paypalAccountName?: string;
+}
+
+interface WithdrawalRequestRecord {
+  id: string;
+  referenceId: string;
+  creatorId: string;
+  creatorStageName: string;
+  creatorEmail: string;
+  amountUsd: number;
+  method: WithdrawalMethod;
+  paymentDetails: WithdrawalPaymentDetails;
+  creatorNote?: string;
+  status: WithdrawalStatus;
+  adminNote?: string;
+  transactionRef?: string;
+  payoutCycleLabel: string;
+  payoutRecorded?: boolean;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+interface NewsletterSubscriberRecord {
+  id: string;
+  referenceId: string;
+  email: string;
+  name?: string;
+  source: string;
+  status: 'subscribed' | 'replied';
+  adminNote?: string;
+  createdAt: string;
+}
+
 interface PublicCreatorProfileRecord {
   id: string;
   slug: string;
@@ -246,6 +297,7 @@ interface DatabaseSchema {
   artist_accounts: ArtistAccountRecord[];
   artist_submissions: ArtistSubmissionRecord[];
   payouts: PayoutRecord[];
+  withdrawal_requests: WithdrawalRequestRecord[];
   photos: Record<string, { mime: string; base64: string }>;
   collaboration_requests: Array<{
     id: string;
@@ -303,9 +355,12 @@ interface DatabaseSchema {
     whatsapp?: string;
     subject: string;
     message: string;
-    status: 'received';
+    status: 'received' | 'replied' | 'archived';
+    adminNote?: string;
+    repliedAt?: string;
     createdAt: string;
   }>;
+  newsletter_subscribers: NewsletterSubscriberRecord[];
 }
 
 const PUBLIC_SAMPLE_CREATOR_PROFILES = [
@@ -572,11 +627,13 @@ function createEmptyDb(): DatabaseSchema {
     artist_accounts: [],
     artist_submissions: [],
     payouts: [],
+    withdrawal_requests: [],
     photos: {},
     collaboration_requests: [],
     industry_partners: [],
     sponsorship_inquiries: [],
     contact_messages: [],
+    newsletter_subscribers: [],
   };
 }
 
@@ -591,6 +648,10 @@ function hydrateDb(parsed: Partial<DatabaseSchema>): DatabaseSchema {
         ? parsed.featured_creators
         : base.featured_creators,
     section_posts: Array.isArray(parsed.section_posts) ? parsed.section_posts : [],
+    withdrawal_requests: Array.isArray(parsed.withdrawal_requests) ? parsed.withdrawal_requests : [],
+    newsletter_subscribers: Array.isArray(parsed.newsletter_subscribers)
+      ? parsed.newsletter_subscribers
+      : [],
   };
 }
 
@@ -894,8 +955,49 @@ function sanitizeCreatorProfile(c: CreatorAccountRecord) {
     isMinorWithGuardianConsent: c.isMinorWithGuardianConsent,
     photoUrl: c.photoId ? `/api/uploads/${c.photoId}` : undefined,
     paidOutUsd: c.paidOutUsd,
+    manualAdjustmentUsd: Number((c.manualAdjustmentUsd || 0).toFixed(2)),
+    accountStatus: c.accountStatus || 'active',
+    adminDashboardNote: c.adminDashboardNote,
     createdAt: c.createdAt,
   };
+}
+
+function computeCreatorBalances(
+  account: CreatorAccountRecord,
+  posts: CreatorPostRecord[],
+  withdrawals: WithdrawalRequestRecord[],
+) {
+  const postEarningsUsd = posts.reduce((acc, p) => acc + computePostEarningsUsd(p), 0);
+  const manualAdjustmentUsd = Number((account.manualAdjustmentUsd || 0).toFixed(2));
+  const grossEarningsUsd = Number(Math.max(0, postEarningsUsd + manualAdjustmentUsd).toFixed(2));
+  const pendingBalanceUsd = Number(Math.max(0, grossEarningsUsd - account.paidOutUsd).toFixed(2));
+  const pendingWithdrawalsUsd = Number(
+    withdrawals
+      .filter((w) => w.creatorId === account.id && (w.status === 'pending' || w.status === 'approved'))
+      .reduce((acc, w) => acc + w.amountUsd, 0)
+      .toFixed(2),
+  );
+  const availableToWithdrawUsd = Number(
+    Math.max(0, pendingBalanceUsd - pendingWithdrawalsUsd).toFixed(2),
+  );
+  return {
+    manualAdjustmentUsd,
+    grossEarningsUsd,
+    pendingBalanceUsd,
+    pendingWithdrawalsUsd,
+    availableToWithdrawUsd,
+  };
+}
+
+function formatWithdrawalMethodSummary(w: WithdrawalRequestRecord): string {
+  const d = w.paymentDetails || {};
+  if (w.method === 'mpesa') {
+    return `M-Pesa (${d.mpesaNetwork || 'Mobile Money'}): ${d.mpesaPhone || ''} — ${d.mpesaFullName || ''}`;
+  }
+  if (w.method === 'wire_transfer') {
+    return `Wire Transfer (${d.bankName || ''}): ${d.bankAccountNumber || ''} · SWIFT ${d.bankSwiftCode || ''}`;
+  }
+  return `PayPal: ${d.paypalEmail || ''} (${d.paypalAccountName || ''})`;
 }
 
 function sanitizeArtistProfile(a: ArtistAccountRecord) {
@@ -908,6 +1010,8 @@ function sanitizeArtistProfile(a: ArtistAccountRecord) {
     country: a.country,
     phoneOrWhatsapp: a.phoneOrWhatsapp,
     socialLinks: a.socialLinks,
+    accountStatus: a.accountStatus || 'active',
+    adminDashboardNote: a.adminDashboardNote,
     createdAt: a.createdAt,
   };
 }
@@ -1166,20 +1270,23 @@ export default {
       const account = db.creator_accounts.find((c) => c.id === auth.sub);
       if (!account) return json({ error: 'Creator account not found.' }, 404);
 
-      const posts = db.creator_posts
+      const rawPosts = db.creator_posts
         .filter((p) => p.creatorId === account.id)
-        .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
-        .map((p) => ({
-          ...p,
-          liveViews: computeLiveViews(p),
-          earningsUsd: computePostEarningsUsd(p),
-        }));
+        .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+
+      const posts = rawPosts.map((p) => ({
+        ...p,
+        liveViews: computeLiveViews(p),
+        earningsUsd: computePostEarningsUsd(p),
+      }));
 
       const totalLiveViews = posts.reduce((acc, p) => acc + p.liveViews, 0);
-      const grossEarningsUsd = Number(posts.reduce((acc, p) => acc + p.earningsUsd, 0).toFixed(2));
-      const pendingBalanceUsd = Number(Math.max(0, grossEarningsUsd - account.paidOutUsd).toFixed(2));
+      const balances = computeCreatorBalances(account, rawPosts, db.withdrawal_requests);
       const payouts = db.payouts
         .filter((pay) => pay.creatorId === account.id)
+        .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+      const withdrawals = db.withdrawal_requests
+        .filter((w) => w.creatorId === account.id)
         .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
 
       return json({
@@ -1190,12 +1297,16 @@ export default {
           approvedPosts: posts.filter((p) => p.status === 'approved').length,
           pendingPosts: posts.filter((p) => p.status === 'pending_review').length,
           totalLiveViews,
-          grossEarningsUsd,
+          grossEarningsUsd: balances.grossEarningsUsd,
+          manualAdjustmentUsd: balances.manualAdjustmentUsd,
           paidOutUsd: account.paidOutUsd,
-          pendingBalanceUsd,
+          pendingBalanceUsd: balances.pendingBalanceUsd,
+          pendingWithdrawalsUsd: balances.pendingWithdrawalsUsd,
+          availableToWithdrawUsd: balances.availableToWithdrawUsd,
         },
         payoutSchedule: getNext26thPayoutInfo(),
         payouts,
+        withdrawals,
       });
     }
 
@@ -1268,6 +1379,106 @@ export default {
           post: { ...post, liveViews: 0, earningsUsd: 0 },
           message:
             'Post submitted to Admin for review (15 minutes to 24 hours). Live counts & earnings start once approved.',
+        },
+        201,
+      );
+    }
+
+    if (method === 'POST' && pathname === '/api/creators/me/withdrawals') {
+      const auth = await authenticateRequest(request, env, ['creator']);
+      if (auth instanceof Response) return auth;
+      const body = await readJsonBody(request);
+      if (!body) return json({ error: 'Invalid JSON request.' }, 400);
+
+      const amountUsd = Number(body.amountUsd);
+      const withdrawalMethod = cleanStr(body.method, 30) as WithdrawalMethod;
+      const creatorNote = cleanStr(body.creatorNote, 500);
+      const rawDetails = (body.paymentDetails || {}) as Record<string, unknown>;
+
+      if (!['mpesa', 'wire_transfer', 'paypal'].includes(withdrawalMethod)) {
+        return json({ error: 'Select M-Pesa, Wire Transfer, or PayPal.' }, 400);
+      }
+
+      const paymentDetails: WithdrawalPaymentDetails = {};
+      if (withdrawalMethod === 'mpesa') {
+        paymentDetails.mpesaFullName = cleanStr(rawDetails.mpesaFullName, 120);
+        paymentDetails.mpesaPhone = cleanStr(rawDetails.mpesaPhone, 60);
+        paymentDetails.mpesaNetwork = cleanStr(rawDetails.mpesaNetwork, 80);
+        if (!paymentDetails.mpesaFullName || !paymentDetails.mpesaPhone || !paymentDetails.mpesaNetwork) {
+          return json({ error: 'Please complete M-Pesa registered name, phone number, and network/country.' }, 400);
+        }
+      } else if (withdrawalMethod === 'wire_transfer') {
+        paymentDetails.bankAccountName = cleanStr(rawDetails.bankAccountName, 140);
+        paymentDetails.bankName = cleanStr(rawDetails.bankName, 140);
+        paymentDetails.bankAccountNumber = cleanStr(rawDetails.bankAccountNumber, 100);
+        paymentDetails.bankSwiftCode = cleanStr(rawDetails.bankSwiftCode, 60);
+        paymentDetails.bankCountry = cleanStr(rawDetails.bankCountry, 100);
+        if (
+          !paymentDetails.bankAccountName ||
+          !paymentDetails.bankName ||
+          !paymentDetails.bankAccountNumber ||
+          !paymentDetails.bankSwiftCode ||
+          !paymentDetails.bankCountry
+        ) {
+          return json(
+            { error: 'Please complete account holder name, bank name, account number/IBAN, SWIFT/BIC code, and bank country.' },
+            400,
+          );
+        }
+      } else {
+        paymentDetails.paypalEmail = cleanStr(rawDetails.paypalEmail, 160);
+        paymentDetails.paypalAccountName = cleanStr(rawDetails.paypalAccountName, 120);
+        if (!EMAIL_REGEX.test(paymentDetails.paypalEmail) || !paymentDetails.paypalAccountName) {
+          return json({ error: 'Please enter a valid PayPal email address and account holder name.' }, 400);
+        }
+      }
+
+      const db = await readStore(env);
+      const account = db.creator_accounts.find((c) => c.id === auth.sub);
+      if (!account) return json({ error: 'Creator account not found.' }, 404);
+      if (account.accountStatus === 'suspended') {
+        return json({ error: 'This creator account is currently paused. Contact VYBZ Admin for assistance.' }, 403);
+      }
+
+      const creatorPosts = db.creator_posts.filter((p) => p.creatorId === account.id);
+      const balances = computeCreatorBalances(account, creatorPosts, db.withdrawal_requests);
+      const roundedAmount = Number(amountUsd.toFixed(2));
+      if (!Number.isFinite(roundedAmount) || roundedAmount <= 0) {
+        return json({ error: 'Enter a withdrawal amount greater than $0.00.' }, 400);
+      }
+      if (roundedAmount > balances.availableToWithdrawUsd) {
+        return json(
+          {
+            error: `Requested amount ($${roundedAmount.toFixed(2)}) exceeds your available balance ($${balances.availableToWithdrawUsd.toFixed(2)}).`,
+          },
+          400,
+        );
+      }
+
+      const schedule = getNext26thPayoutInfo();
+      const withdrawal: WithdrawalRequestRecord = {
+        id: crypto.randomUUID(),
+        referenceId: makeRef('WDR'),
+        creatorId: account.id,
+        creatorStageName: account.stageName,
+        creatorEmail: account.email,
+        amountUsd: roundedAmount,
+        method: withdrawalMethod,
+        paymentDetails,
+        creatorNote: creatorNote || undefined,
+        status: 'pending',
+        payoutCycleLabel: schedule.nextPayoutLabel,
+        payoutRecorded: false,
+        createdAt: new Date().toISOString(),
+      };
+      db.withdrawal_requests.push(withdrawal);
+      await writeStore(env, db);
+
+      return json(
+        {
+          ok: true,
+          withdrawal,
+          message: `Withdrawal request (${withdrawal.referenceId}) sent to Pending Withdrawals for Admin approval ahead of the ${withdrawal.payoutCycleLabel} payout cycle.`,
         },
         201,
       );
@@ -1564,15 +1775,18 @@ export default {
         .slice()
         .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
         .map((c) => {
+          const rawPosts = db.creator_posts.filter((p) => p.creatorId === c.id);
           const posts = creatorPosts.filter((p) => p.creatorId === c.id);
           const liveViews = posts.reduce((acc, p) => acc + p.liveViews, 0);
-          const grossEarningsUsd = Number(posts.reduce((acc, p) => acc + p.earningsUsd, 0).toFixed(2));
+          const balances = computeCreatorBalances(c, rawPosts, db.withdrawal_requests);
           return {
             ...sanitizeCreatorProfile(c),
             postCount: posts.length,
             liveViews,
-            grossEarningsUsd,
-            pendingBalanceUsd: Number(Math.max(0, grossEarningsUsd - c.paidOutUsd).toFixed(2)),
+            grossEarningsUsd: balances.grossEarningsUsd,
+            pendingBalanceUsd: balances.pendingBalanceUsd,
+            pendingWithdrawalsUsd: balances.pendingWithdrawalsUsd,
+            availableToWithdrawUsd: balances.availableToWithdrawUsd,
           };
         });
 
@@ -1588,6 +1802,19 @@ export default {
           };
         });
 
+      const withdrawalRequests = db.withdrawal_requests
+        .slice()
+        .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+      const pendingWithdrawalsCount = withdrawalRequests.filter(
+        (w) => w.status === 'pending' || w.status === 'approved',
+      ).length;
+      const pendingWithdrawalsTotalUsd = Number(
+        withdrawalRequests
+          .filter((w) => w.status === 'pending' || w.status === 'approved')
+          .reduce((acc, w) => acc + w.amountUsd, 0)
+          .toFixed(2),
+      );
+
       return json({
         siteConfig: db.siteConfig,
         featuredCreators: db.featured_creators,
@@ -1600,20 +1827,26 @@ export default {
           approvedArtistLinks: artistSubmissions.filter((s) => s.status === 'approved').length,
           pendingCreatorPosts: creatorPosts.filter((p) => p.status === 'pending_review').length,
           approvedCreatorPosts: creatorPosts.filter((p) => p.status === 'approved').length,
+          pendingWithdrawals: pendingWithdrawalsCount,
+          pendingWithdrawalsTotalUsd,
           collaborationRequests: db.collaboration_requests.length,
           partnerInquiries: db.industry_partners.length,
           sponsorInquiries: db.sponsorship_inquiries.length,
           contactMessages: db.contact_messages.length,
+          unreadContactMessages: db.contact_messages.filter((m) => m.status === 'received').length,
+          newsletterSubscribers: db.newsletter_subscribers.length,
         },
         artistSubmissions,
         creatorPosts,
         creators,
         artists,
         payouts: db.payouts.slice().sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)),
+        withdrawalRequests,
         collaborationRequests: db.collaboration_requests.slice().reverse(),
         industryPartners: db.industry_partners.slice().reverse(),
         sponsorshipInquiries: db.sponsorship_inquiries.slice().reverse(),
         contactMessages: db.contact_messages.slice().reverse(),
+        newsletterSubscribers: db.newsletter_subscribers.slice().reverse(),
       });
     }
 
@@ -2079,33 +2312,171 @@ export default {
       });
     }
 
-    if (method === 'DELETE' && pathname.startsWith('/api/admin/creators/')) {
+    if ((method === 'PATCH' || method === 'DELETE') && pathname.startsWith('/api/admin/creators/')) {
       const auth = await authenticateRequest(request, env, ['admin']);
       if (auth instanceof Response) return auth;
       const id = pathname.slice('/api/admin/creators/'.length);
       const db = await readStore(env);
-      const before = db.creator_accounts.length;
-      db.creator_accounts = db.creator_accounts.filter((c) => c.id !== id);
-      if (db.creator_accounts.length === before) return json({ error: 'Creator account not found.' }, 404);
-      db.creator_posts = db.creator_posts.filter((p) => p.creatorId !== id);
+      if (method === 'DELETE') {
+        const before = db.creator_accounts.length;
+        db.creator_accounts = db.creator_accounts.filter((c) => c.id !== id);
+        if (db.creator_accounts.length === before) return json({ error: 'Creator account not found.' }, 404);
+        db.creator_posts = db.creator_posts.filter((p) => p.creatorId !== id);
+        await writeStore(env, db);
+        return json({ ok: true });
+      }
+      const body = await readJsonBody(request);
+      if (!body) return json({ error: 'Invalid JSON request.' }, 400);
+      const creator = db.creator_accounts.find((c) => c.id === id);
+      if (!creator) return json({ error: 'Creator account not found.' }, 404);
+      if (typeof body.manualAdjustmentUsd === 'number' && Number.isFinite(body.manualAdjustmentUsd)) {
+        creator.manualAdjustmentUsd = Number(body.manualAdjustmentUsd.toFixed(2));
+      }
+      if (body.accountStatus === 'active' || body.accountStatus === 'suspended') {
+        creator.accountStatus = body.accountStatus;
+      }
+      if (typeof body.adminDashboardNote === 'string') {
+        creator.adminDashboardNote = cleanStr(body.adminDashboardNote, 500) || undefined;
+      }
+      if (typeof body.stageName === 'string' && cleanStr(body.stageName, 120)) {
+        creator.stageName = cleanStr(body.stageName, 120);
+      }
+      if (typeof body.payoutMethod === 'string') creator.payoutMethod = cleanStr(body.payoutMethod, 80);
+      if (typeof body.payoutDetails === 'string') creator.payoutDetails = cleanStr(body.payoutDetails, 160);
       await writeStore(env, db);
-      return json({ ok: true });
+      return json({ ok: true, creator: sanitizeCreatorProfile(creator) });
     }
 
-    if (method === 'DELETE' && pathname.startsWith('/api/admin/artists/')) {
+    if ((method === 'PATCH' || method === 'DELETE') && pathname.startsWith('/api/admin/artists/')) {
       const auth = await authenticateRequest(request, env, ['admin']);
       if (auth instanceof Response) return auth;
       const id = pathname.slice('/api/admin/artists/'.length);
       const db = await readStore(env);
-      const before = db.artist_accounts.length;
-      db.artist_accounts = db.artist_accounts.filter((a) => a.id !== id);
-      if (db.artist_accounts.length === before) return json({ error: 'Artist account not found.' }, 404);
-      db.artist_submissions = db.artist_submissions.filter((s) => s.artistId !== id);
+      if (method === 'DELETE') {
+        const before = db.artist_accounts.length;
+        db.artist_accounts = db.artist_accounts.filter((a) => a.id !== id);
+        if (db.artist_accounts.length === before) return json({ error: 'Artist account not found.' }, 404);
+        db.artist_submissions = db.artist_submissions.filter((s) => s.artistId !== id);
+        await writeStore(env, db);
+        return json({ ok: true });
+      }
+      const body = await readJsonBody(request);
+      if (!body) return json({ error: 'Invalid JSON request.' }, 400);
+      const artist = db.artist_accounts.find((a) => a.id === id);
+      if (!artist) return json({ error: 'Artist account not found.' }, 404);
+      if (body.accountStatus === 'active' || body.accountStatus === 'suspended') {
+        artist.accountStatus = body.accountStatus;
+      }
+      if (typeof body.adminDashboardNote === 'string') {
+        artist.adminDashboardNote = cleanStr(body.adminDashboardNote, 500) || undefined;
+      }
+      if (typeof body.stageName === 'string' && cleanStr(body.stageName, 120)) {
+        artist.stageName = cleanStr(body.stageName, 120);
+      }
       await writeStore(env, db);
-      return json({ ok: true });
+      return json({ ok: true, artist: sanitizeArtistProfile(artist) });
     }
 
-    if (method === 'PATCH' && pathname.startsWith('/api/admin/inquiries/')) {
+    if (method === 'PATCH' && pathname.startsWith('/api/admin/withdrawals/')) {
+      const auth = await authenticateRequest(request, env, ['admin']);
+      if (auth instanceof Response) return auth;
+      const id = pathname.slice('/api/admin/withdrawals/'.length);
+      const body = await readJsonBody(request);
+      if (!body) return json({ error: 'Invalid JSON request.' }, 400);
+      const status = cleanStr(body.status, 30) as WithdrawalStatus;
+      if (!['pending', 'approved', 'completed', 'declined'].includes(status)) {
+        return json({ error: 'Invalid withdrawal status.' }, 400);
+      }
+      const db = await readStore(env);
+      const target = db.withdrawal_requests.find((w) => w.id === id);
+      if (!target) return json({ error: 'Withdrawal request not found.' }, 404);
+      const creator = db.creator_accounts.find((c) => c.id === target.creatorId);
+
+      target.status = status;
+      if (typeof body.adminNote === 'string') target.adminNote = cleanStr(body.adminNote, 400) || undefined;
+      if (typeof body.transactionRef === 'string') target.transactionRef = cleanStr(body.transactionRef, 120) || undefined;
+      target.updatedAt = new Date().toISOString();
+
+      if (status === 'completed' && !target.payoutRecorded && creator) {
+        creator.paidOutUsd = Number((creator.paidOutUsd + target.amountUsd).toFixed(2));
+        db.payouts.push({
+          id: crypto.randomUUID(),
+          referenceId: target.referenceId,
+          creatorId: creator.id,
+          creatorStageName: creator.stageName,
+          amountUsd: target.amountUsd,
+          payoutDateLabel: target.payoutCycleLabel || getNext26thPayoutInfo().nextPayoutLabel,
+          method: formatWithdrawalMethodSummary(target),
+          status: 'paid',
+          createdAt: new Date().toISOString(),
+        });
+        target.payoutRecorded = true;
+      } else if (status !== 'completed' && target.payoutRecorded && creator) {
+        creator.paidOutUsd = Number(Math.max(0, creator.paidOutUsd - target.amountUsd).toFixed(2));
+        db.payouts = db.payouts.filter((p) => p.referenceId !== target.referenceId);
+        target.payoutRecorded = false;
+      }
+
+      await writeStore(env, db);
+      return json({ ok: true, withdrawal: target });
+    }
+
+    if ((method === 'PATCH' || method === 'DELETE') && pathname.startsWith('/api/admin/contact-messages/')) {
+      const auth = await authenticateRequest(request, env, ['admin']);
+      if (auth instanceof Response) return auth;
+      const id = pathname.slice('/api/admin/contact-messages/'.length);
+      const db = await readStore(env);
+      if (method === 'DELETE') {
+        const before = db.contact_messages.length;
+        db.contact_messages = db.contact_messages.filter((m) => m.id !== id);
+        if (db.contact_messages.length === before) return json({ error: 'Contact message not found.' }, 404);
+        await writeStore(env, db);
+        return json({ ok: true });
+      }
+      const body = await readJsonBody(request);
+      if (!body) return json({ error: 'Invalid JSON request.' }, 400);
+      const target = db.contact_messages.find((m) => m.id === id);
+      if (!target) return json({ error: 'Contact message not found.' }, 404);
+      const status = typeof body.status === 'string' ? cleanStr(body.status, 30) : undefined;
+      if (status && !['received', 'replied', 'archived'].includes(status)) {
+        return json({ error: 'Invalid contact message status.' }, 400);
+      }
+      if (status) {
+        target.status = status as 'received' | 'replied' | 'archived';
+        if (status === 'replied') target.repliedAt = new Date().toISOString();
+      }
+      if (typeof body.adminNote === 'string') target.adminNote = cleanStr(body.adminNote, 500) || undefined;
+      await writeStore(env, db);
+      return json({ ok: true, message: target });
+    }
+
+    if ((method === 'PATCH' || method === 'DELETE') && pathname.startsWith('/api/admin/newsletter/')) {
+      const auth = await authenticateRequest(request, env, ['admin']);
+      if (auth instanceof Response) return auth;
+      const id = pathname.slice('/api/admin/newsletter/'.length);
+      const db = await readStore(env);
+      if (method === 'DELETE') {
+        const before = db.newsletter_subscribers.length;
+        db.newsletter_subscribers = db.newsletter_subscribers.filter((s) => s.id !== id);
+        if (db.newsletter_subscribers.length === before) return json({ error: 'Subscriber not found.' }, 404);
+        await writeStore(env, db);
+        return json({ ok: true });
+      }
+      const body = await readJsonBody(request);
+      if (!body) return json({ error: 'Invalid JSON request.' }, 400);
+      const target = db.newsletter_subscribers.find((s) => s.id === id);
+      if (!target) return json({ error: 'Subscriber not found.' }, 404);
+      const status = typeof body.status === 'string' ? cleanStr(body.status, 30) : undefined;
+      if (status && !['subscribed', 'replied'].includes(status)) {
+        return json({ error: 'Invalid subscriber status.' }, 400);
+      }
+      if (status) target.status = status as 'subscribed' | 'replied';
+      if (typeof body.adminNote === 'string') target.adminNote = cleanStr(body.adminNote, 500) || undefined;
+      await writeStore(env, db);
+      return json({ ok: true, subscriber: target });
+    }
+
+    if ((method === 'PATCH' || method === 'DELETE') && pathname.startsWith('/api/admin/inquiries/')) {
       const auth = await authenticateRequest(request, env, ['admin']);
       if (auth instanceof Response) return auth;
       const rest = pathname.slice('/api/admin/inquiries/'.length).split('/');
@@ -2114,13 +2485,32 @@ export default {
       if (!['collaboration', 'partner', 'sponsor'].includes(kind) || !id) {
         return json({ error: 'Invalid inquiry path.' }, 400);
       }
+      const db = await readStore(env);
+      if (method === 'DELETE') {
+        let deleted = false;
+        if (kind === 'collaboration') {
+          const b = db.collaboration_requests.length;
+          db.collaboration_requests = db.collaboration_requests.filter((i) => i.id !== id);
+          deleted = db.collaboration_requests.length < b;
+        } else if (kind === 'partner') {
+          const b = db.industry_partners.length;
+          db.industry_partners = db.industry_partners.filter((i) => i.id !== id);
+          deleted = db.industry_partners.length < b;
+        } else {
+          const b = db.sponsorship_inquiries.length;
+          db.sponsorship_inquiries = db.sponsorship_inquiries.filter((i) => i.id !== id);
+          deleted = db.sponsorship_inquiries.length < b;
+        }
+        if (!deleted) return json({ error: 'Inquiry not found.' }, 404);
+        await writeStore(env, db);
+        return json({ ok: true });
+      }
       const body = await readJsonBody(request);
       if (!body) return json({ error: 'Invalid JSON request.' }, 400);
       const status = cleanStr(body.status, 30) as ReviewStatus;
       if (!['pending_review', 'approved', 'rejected'].includes(status)) {
         return json({ error: 'Invalid status.' }, 400);
       }
-      const db = await readStore(env);
       const list =
         kind === 'collaboration'
           ? db.collaboration_requests
@@ -2144,15 +2534,11 @@ export default {
       const creator = db.creator_accounts.find((c) => c.id === creatorId);
       if (!creator) return json({ error: 'Creator account not found.' }, 404);
 
-      const grossEarnings = Number(
-        db.creator_posts
-          .filter((p) => p.creatorId === creatorId)
-          .reduce((acc, p) => acc + computePostEarningsUsd(p), 0)
-          .toFixed(2),
-      );
-      const amountDue = Number(Math.max(0, grossEarnings - creator.paidOutUsd).toFixed(2));
+      const creatorPosts = db.creator_posts.filter((p) => p.creatorId === creatorId);
+      const balances = computeCreatorBalances(creator, creatorPosts, db.withdrawal_requests);
+      const amountDue = balances.availableToWithdrawUsd;
       if (amountDue <= 0) {
-        return json({ error: 'No pending balance due for this creator.' }, 400);
+        return json({ error: 'No available unpaid balance due for this creator.' }, 400);
       }
 
       const now = new Date();
@@ -2356,6 +2742,56 @@ export default {
           createdAt,
           status: 'received',
           message: 'Your inquiry has been recorded. Our team will respond via your provided email.',
+        },
+        201,
+      );
+    }
+
+    if (method === 'POST' && pathname === '/api/newsletter') {
+      const body = await readJsonBody(request);
+      if (!body) return json({ error: 'Invalid JSON request.' }, 400);
+      const email = cleanStr(body.email, 160).toLowerCase();
+      const name = cleanStr(body.name, 120);
+      const source = cleanStr(body.source, 60) || 'footer';
+      if (!EMAIL_REGEX.test(email)) {
+        return json({ error: 'Please enter a valid email address.' }, 400);
+      }
+
+      const db = await readStore(env);
+      const existing = db.newsletter_subscribers.find((s) => s.email.toLowerCase() === email);
+      if (existing) {
+        if (name && !existing.name) {
+          existing.name = name;
+          await writeStore(env, db);
+        }
+        return json(
+          {
+            ok: true,
+            referenceId: existing.referenceId,
+            createdAt: existing.createdAt,
+            message: 'You are already subscribed to VYBZ NETWORK updates.',
+          },
+          201,
+        );
+      }
+      const createdAt = new Date().toISOString();
+      const referenceId = makeRef('NWS');
+      db.newsletter_subscribers.push({
+        id: crypto.randomUUID(),
+        referenceId,
+        email,
+        name: name || undefined,
+        source,
+        status: 'subscribed',
+        createdAt,
+      });
+      await writeStore(env, db);
+      return json(
+        {
+          ok: true,
+          referenceId,
+          createdAt,
+          message: 'Subscribed! Welcome to VYBZ NETWORK updates.',
         },
         201,
       );

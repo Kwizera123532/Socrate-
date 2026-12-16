@@ -31,6 +31,52 @@ export interface PublicCreatorProfile {
   disclaimer: string;
 }
 
+export type WithdrawalMethod = 'mpesa' | 'wire_transfer' | 'paypal';
+export type WithdrawalStatus = 'pending' | 'approved' | 'completed' | 'declined';
+
+export interface WithdrawalPaymentDetails {
+  mpesaFullName?: string;
+  mpesaPhone?: string;
+  mpesaNetwork?: string;
+  bankAccountName?: string;
+  bankName?: string;
+  bankAccountNumber?: string;
+  bankSwiftCode?: string;
+  bankCountry?: string;
+  paypalEmail?: string;
+  paypalAccountName?: string;
+}
+
+export interface WithdrawalRequestItem {
+  id: string;
+  referenceId: string;
+  creatorId: string;
+  creatorStageName: string;
+  creatorEmail: string;
+  amountUsd: number;
+  method: WithdrawalMethod;
+  paymentDetails: WithdrawalPaymentDetails;
+  creatorNote?: string;
+  status: WithdrawalStatus;
+  adminNote?: string;
+  transactionRef?: string;
+  payoutCycleLabel: string;
+  payoutRecorded?: boolean;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface NewsletterSubscriberItem {
+  id: string;
+  referenceId: string;
+  email: string;
+  name?: string;
+  source: string;
+  status: 'subscribed' | 'replied';
+  adminNote?: string;
+  createdAt: string;
+}
+
 export interface CreatorProfile {
   id: string;
   referenceId: string;
@@ -51,6 +97,9 @@ export interface CreatorProfile {
   isMinorWithGuardianConsent: boolean;
   photoUrl?: string;
   paidOutUsd: number;
+  manualAdjustmentUsd: number;
+  accountStatus: 'active' | 'suspended';
+  adminDashboardNote?: string;
   createdAt: string;
 }
 
@@ -103,11 +152,15 @@ export interface CreatorDashboardData {
     pendingPosts: number;
     totalLiveViews: number;
     grossEarningsUsd: number;
+    manualAdjustmentUsd: number;
     paidOutUsd: number;
     pendingBalanceUsd: number;
+    pendingWithdrawalsUsd: number;
+    availableToWithdrawUsd: number;
   };
   payoutSchedule: PayoutScheduleInfo;
   payouts: PayoutItem[];
+  withdrawals: WithdrawalRequestItem[];
 }
 
 export interface ArtistProfile {
@@ -119,6 +172,8 @@ export interface ArtistProfile {
   country: string;
   phoneOrWhatsapp: string;
   socialLinks: string;
+  accountStatus: 'active' | 'suspended';
+  adminDashboardNote?: string;
   createdAt: string;
 }
 

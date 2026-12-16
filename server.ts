@@ -4,6 +4,8 @@ import path from 'node:path';
 import fs from 'node:fs';
 import {
   UPLOAD_DIR,
+  adminUpdateArtistAccount,
+  adminUpdateCreatorAccount,
   authenticateArtist,
   authenticateCreator,
   changeAdminPasscode,
@@ -13,15 +15,20 @@ import {
   createCollaborationRequest,
   createContactMessage,
   createCreatorPost,
+  createCreatorWithdrawalRequest,
   createFeaturedCreatorProfile,
   createIndustryPartnerInquiry,
+  createNewsletterSubscriber,
   createSponsorshipInquiry,
   deleteAdminSectionPost,
   deleteArtistAccount,
   deleteArtistSubmission,
+  deleteContactMessageRecord,
   deleteCreatorAccount,
   deleteCreatorPost,
   deleteFeaturedCreatorProfile,
+  deleteInquiryRecord,
+  deleteNewsletterSubscriber,
   getAdminOverviewData,
   getAdminSetupStatus,
   getArtistDashboardData,
@@ -34,15 +41,21 @@ import {
   reviewArtistSubmission,
   reviewCreatorPost,
   reviewInquiryRecord,
+  reviewWithdrawalRequest,
   savePhotoUpload,
   updateAdminSectionPost,
+  updateContactMessageRecord,
   updateCreatorProfile,
   updateFeaturedCreatorProfile,
+  updateNewsletterSubscriber,
   updateSiteContentConfig,
   verifyAdminPasscode,
   ReviewStatus,
   SectionTarget,
   SiteContentConfig,
+  WithdrawalMethod,
+  WithdrawalPaymentDetails,
+  WithdrawalStatus,
 } from './server/db.js';
 import { AuthenticatedRequest, createSessionToken, requireAuth } from './server/auth.js';
 import { askDobeAssistant } from './server/dobeAi.js';
@@ -335,6 +348,72 @@ async function createServer() {
       });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Could not submit creator post.' });
+    }
+  });
+
+  app.post('/api/creators/me/withdrawals', requireAuth(['creator']), (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const amountUsd = Number(req.body?.amountUsd);
+      const method = cleanStr(req.body?.method, 30) as WithdrawalMethod;
+      const creatorNote = cleanStr(req.body?.creatorNote, 500);
+      const rawDetails = (req.body?.paymentDetails || {}) as Record<string, unknown>;
+
+      if (!['mpesa', 'wire_transfer', 'paypal'].includes(method)) {
+        res.status(400).json({ error: 'Select M-Pesa, Wire Transfer, or PayPal.' });
+        return;
+      }
+
+      const paymentDetails: WithdrawalPaymentDetails = {};
+      if (method === 'mpesa') {
+        paymentDetails.mpesaFullName = cleanStr(rawDetails.mpesaFullName, 120);
+        paymentDetails.mpesaPhone = cleanStr(rawDetails.mpesaPhone, 60);
+        paymentDetails.mpesaNetwork = cleanStr(rawDetails.mpesaNetwork, 80);
+        if (!paymentDetails.mpesaFullName || !paymentDetails.mpesaPhone || !paymentDetails.mpesaNetwork) {
+          res.status(400).json({ error: 'Please complete M-Pesa registered name, phone number, and network/country.' });
+          return;
+        }
+      } else if (method === 'wire_transfer') {
+        paymentDetails.bankAccountName = cleanStr(rawDetails.bankAccountName, 140);
+        paymentDetails.bankName = cleanStr(rawDetails.bankName, 140);
+        paymentDetails.bankAccountNumber = cleanStr(rawDetails.bankAccountNumber, 100);
+        paymentDetails.bankSwiftCode = cleanStr(rawDetails.bankSwiftCode, 60);
+        paymentDetails.bankCountry = cleanStr(rawDetails.bankCountry, 100);
+        if (
+          !paymentDetails.bankAccountName ||
+          !paymentDetails.bankName ||
+          !paymentDetails.bankAccountNumber ||
+          !paymentDetails.bankSwiftCode ||
+          !paymentDetails.bankCountry
+        ) {
+          res.status(400).json({
+            error: 'Please complete account holder name, bank name, account number/IBAN, SWIFT/BIC code, and bank country.',
+          });
+          return;
+        }
+      } else {
+        paymentDetails.paypalEmail = cleanStr(rawDetails.paypalEmail, 160);
+        paymentDetails.paypalAccountName = cleanStr(rawDetails.paypalAccountName, 120);
+        if (!EMAIL_REGEX.test(paymentDetails.paypalEmail) || !paymentDetails.paypalAccountName) {
+          res.status(400).json({ error: 'Please enter a valid PayPal email address and account holder name.' });
+          return;
+        }
+      }
+
+      const withdrawal = createCreatorWithdrawalRequest({
+        creatorId: req.auth!.sub,
+        amountUsd,
+        method,
+        paymentDetails,
+        creatorNote,
+      });
+
+      res.status(201).json({
+        ok: true,
+        withdrawal,
+        message: `Withdrawal request (${withdrawal.referenceId}) sent to Pending Withdrawals for Admin approval ahead of the ${withdrawal.payoutCycleLabel} payout cycle.`,
+      });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to submit withdrawal request.' });
     }
   });
 
@@ -899,6 +978,35 @@ async function createServer() {
     res.json({ ok: true });
   });
 
+  app.patch('/api/admin/creators/:id', requireAuth(['admin']), (req: AuthenticatedRequest, res: Response) => {
+    const id = String(req.params.id || '');
+    const updates: Record<string, unknown> = {};
+    if (typeof req.body?.manualAdjustmentUsd === 'number' && Number.isFinite(req.body.manualAdjustmentUsd)) {
+      updates.manualAdjustmentUsd = req.body.manualAdjustmentUsd;
+    }
+    if (req.body?.accountStatus === 'active' || req.body?.accountStatus === 'suspended') {
+      updates.accountStatus = req.body.accountStatus;
+    }
+    if (typeof req.body?.adminDashboardNote === 'string') {
+      updates.adminDashboardNote = cleanStr(req.body.adminDashboardNote, 500);
+    }
+    if (typeof req.body?.stageName === 'string' && cleanStr(req.body.stageName, 120)) {
+      updates.stageName = cleanStr(req.body.stageName, 120);
+    }
+    if (typeof req.body?.payoutMethod === 'string') {
+      updates.payoutMethod = cleanStr(req.body.payoutMethod, 80);
+    }
+    if (typeof req.body?.payoutDetails === 'string') {
+      updates.payoutDetails = cleanStr(req.body.payoutDetails, 160);
+    }
+    const updated = adminUpdateCreatorAccount(id, updates);
+    if (!updated) {
+      res.status(404).json({ error: 'Creator account not found.' });
+      return;
+    }
+    res.json({ ok: true, creator: updated });
+  });
+
   app.delete('/api/admin/creators/:id', requireAuth(['admin']), (req: AuthenticatedRequest, res: Response) => {
     const id = String(req.params.id || '');
     if (!deleteCreatorAccount(id)) {
@@ -908,10 +1016,104 @@ async function createServer() {
     res.json({ ok: true });
   });
 
+  app.patch('/api/admin/artists/:id', requireAuth(['admin']), (req: AuthenticatedRequest, res: Response) => {
+    const id = String(req.params.id || '');
+    const updates: Record<string, unknown> = {};
+    if (req.body?.accountStatus === 'active' || req.body?.accountStatus === 'suspended') {
+      updates.accountStatus = req.body.accountStatus;
+    }
+    if (typeof req.body?.adminDashboardNote === 'string') {
+      updates.adminDashboardNote = cleanStr(req.body.adminDashboardNote, 500);
+    }
+    if (typeof req.body?.stageName === 'string' && cleanStr(req.body.stageName, 120)) {
+      updates.stageName = cleanStr(req.body.stageName, 120);
+    }
+    const updated = adminUpdateArtistAccount(id, updates);
+    if (!updated) {
+      res.status(404).json({ error: 'Artist account not found.' });
+      return;
+    }
+    res.json({ ok: true, artist: updated });
+  });
+
   app.delete('/api/admin/artists/:id', requireAuth(['admin']), (req: AuthenticatedRequest, res: Response) => {
     const id = String(req.params.id || '');
     if (!deleteArtistAccount(id)) {
       res.status(404).json({ error: 'Artist account not found.' });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  app.patch('/api/admin/withdrawals/:id', requireAuth(['admin']), (req: AuthenticatedRequest, res: Response) => {
+    const id = String(req.params.id || '');
+    const status = cleanStr(req.body?.status, 30) as WithdrawalStatus;
+    if (!['pending', 'approved', 'completed', 'declined'].includes(status)) {
+      res.status(400).json({ error: 'Invalid withdrawal status.' });
+      return;
+    }
+    const adminNote = typeof req.body?.adminNote === 'string' ? cleanStr(req.body.adminNote, 400) : undefined;
+    const transactionRef =
+      typeof req.body?.transactionRef === 'string' ? cleanStr(req.body.transactionRef, 120) : undefined;
+    const updated = reviewWithdrawalRequest(id, { status, adminNote, transactionRef });
+    if (!updated) {
+      res.status(404).json({ error: 'Withdrawal request not found.' });
+      return;
+    }
+    res.json({ ok: true, withdrawal: updated });
+  });
+
+  app.patch('/api/admin/contact-messages/:id', requireAuth(['admin']), (req: AuthenticatedRequest, res: Response) => {
+    const id = String(req.params.id || '');
+    const status = typeof req.body?.status === 'string' ? cleanStr(req.body.status, 30) : undefined;
+    if (status && !['received', 'replied', 'archived'].includes(status)) {
+      res.status(400).json({ error: 'Invalid contact message status.' });
+      return;
+    }
+    const adminNote = typeof req.body?.adminNote === 'string' ? cleanStr(req.body.adminNote, 500) : undefined;
+    const updated = updateContactMessageRecord(id, {
+      status: status as 'received' | 'replied' | 'archived' | undefined,
+      adminNote,
+    });
+    if (!updated) {
+      res.status(404).json({ error: 'Contact message not found.' });
+      return;
+    }
+    res.json({ ok: true, message: updated });
+  });
+
+  app.delete('/api/admin/contact-messages/:id', requireAuth(['admin']), (req: AuthenticatedRequest, res: Response) => {
+    const id = String(req.params.id || '');
+    if (!deleteContactMessageRecord(id)) {
+      res.status(404).json({ error: 'Contact message not found.' });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  app.patch('/api/admin/newsletter/:id', requireAuth(['admin']), (req: AuthenticatedRequest, res: Response) => {
+    const id = String(req.params.id || '');
+    const status = typeof req.body?.status === 'string' ? cleanStr(req.body.status, 30) : undefined;
+    if (status && !['subscribed', 'replied'].includes(status)) {
+      res.status(400).json({ error: 'Invalid subscriber status.' });
+      return;
+    }
+    const adminNote = typeof req.body?.adminNote === 'string' ? cleanStr(req.body.adminNote, 500) : undefined;
+    const updated = updateNewsletterSubscriber(id, {
+      status: status as 'subscribed' | 'replied' | undefined,
+      adminNote,
+    });
+    if (!updated) {
+      res.status(404).json({ error: 'Subscriber not found.' });
+      return;
+    }
+    res.json({ ok: true, subscriber: updated });
+  });
+
+  app.delete('/api/admin/newsletter/:id', requireAuth(['admin']), (req: AuthenticatedRequest, res: Response) => {
+    const id = String(req.params.id || '');
+    if (!deleteNewsletterSubscriber(id)) {
+      res.status(404).json({ error: 'Subscriber not found.' });
       return;
     }
     res.json({ ok: true });
@@ -936,6 +1138,20 @@ async function createServer() {
       return;
     }
     res.json({ ok: true, inquiry: updated });
+  });
+
+  app.delete('/api/admin/inquiries/:kind/:id', requireAuth(['admin']), (req: AuthenticatedRequest, res: Response) => {
+    const kind = String(req.params.kind || '') as 'collaboration' | 'partner' | 'sponsor';
+    const id = String(req.params.id || '');
+    if (!['collaboration', 'partner', 'sponsor'].includes(kind)) {
+      res.status(400).json({ error: 'Invalid inquiry type.' });
+      return;
+    }
+    if (!deleteInquiryRecord(kind, id)) {
+      res.status(404).json({ error: 'Inquiry not found.' });
+      return;
+    }
+    res.json({ ok: true });
   });
 
   app.post('/api/admin/payouts/:creatorId', requireAuth(['admin']), (req: AuthenticatedRequest, res: Response) => {
@@ -1112,6 +1328,29 @@ async function createServer() {
       });
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to send message.' });
+    }
+  });
+
+  app.post('/api/newsletter', (req: Request, res: Response) => {
+    try {
+      const email = cleanStr(req.body?.email, 160);
+      const name = cleanStr(req.body?.name, 120);
+      const source = cleanStr(req.body?.source, 60) || 'footer';
+      if (!EMAIL_REGEX.test(email)) {
+        res.status(400).json({ error: 'Please enter a valid email address.' });
+        return;
+      }
+      const result = createNewsletterSubscriber({ email, name: name || undefined, source });
+      res.status(201).json({
+        ok: true,
+        referenceId: result.referenceId,
+        createdAt: result.createdAt,
+        message: result.alreadySubscribed
+          ? 'You are already subscribed to VYBZ NETWORK updates.'
+          : 'Subscribed! Welcome to VYBZ NETWORK updates.',
+      });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to subscribe right now.' });
     }
   });
 

@@ -1,19 +1,28 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   Calendar,
   CheckCircle2,
   Clock,
   ExternalLink,
+  Landmark,
   LogOut,
   Plus,
   RefreshCw,
   ShieldCheck,
+  Smartphone,
   Upload,
   UserCheck,
+  Wallet,
   XCircle,
 } from 'lucide-react';
 import { AFRICAN_COUNTRIES, DEFAULT_SITE_CONFIG } from '../content/platformContent';
-import { CreatorDashboardData, SiteContentConfig } from '../types/platform';
+import {
+  CreatorDashboardData,
+  SiteContentConfig,
+  WithdrawalMethod,
+  WithdrawalRequestItem,
+} from '../types/platform';
 import { EditorialImage } from '../components/EditorialImage';
 
 interface CreatorNetworkPageProps {
@@ -90,6 +99,24 @@ export function CreatorNetworkPage({ token, onAuthToken, siteConfig }: CreatorNe
   });
   const [postSubmitting, setPostSubmitting] = useState(false);
   const [postStatusMsg, setPostStatusMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  const [wdMethod, setWdMethod] = useState<WithdrawalMethod>('mpesa');
+  const [wdAmount, setWdAmount] = useState('');
+  const [wdNote, setWdNote] = useState('');
+  const [wdDetails, setWdDetails] = useState({
+    mpesaFullName: '',
+    mpesaPhone: '',
+    mpesaNetwork: 'Safaricom M-Pesa (Kenya)',
+    bankAccountName: '',
+    bankName: '',
+    bankAccountNumber: '',
+    bankSwiftCode: '',
+    bankCountry: '',
+    paypalEmail: '',
+    paypalAccountName: '',
+  });
+  const [wdSubmitting, setWdSubmitting] = useState(false);
+  const [wdStatusMsg, setWdStatusMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const fetchDashboard = useCallback(async () => {
     if (!token) return;
@@ -312,6 +339,89 @@ export function CreatorNetworkPage({ token, onAuthToken, siteConfig }: CreatorNe
     }
   };
 
+  const handleWithdrawalSubmit = async (e: React.FormEvent, availableBalance: number) => {
+    e.preventDefault();
+    if (!token) return;
+    setWdStatusMsg(null);
+    const amountNum = Number(wdAmount);
+    if (!Number.isFinite(amountNum) || amountNum <= 0) {
+      setWdStatusMsg({ type: 'err', text: 'Enter a valid USD withdrawal amount greater than 0.' });
+      return;
+    }
+    if (amountNum > availableBalance + 0.001) {
+      setWdStatusMsg({
+        type: 'err',
+        text: `Requested amount exceeds available balance ($${availableBalance.toFixed(2)}).`,
+      });
+      return;
+    }
+
+    const paymentDetails =
+      wdMethod === 'mpesa'
+        ? {
+            mpesaFullName: wdDetails.mpesaFullName.trim(),
+            mpesaPhone: wdDetails.mpesaPhone.trim(),
+            mpesaNetwork: wdDetails.mpesaNetwork.trim(),
+          }
+        : wdMethod === 'wire_transfer'
+          ? {
+              bankAccountName: wdDetails.bankAccountName.trim(),
+              bankName: wdDetails.bankName.trim(),
+              bankAccountNumber: wdDetails.bankAccountNumber.trim(),
+              bankSwiftCode: wdDetails.bankSwiftCode.trim(),
+              bankCountry: wdDetails.bankCountry.trim(),
+            }
+          : {
+              paypalEmail: wdDetails.paypalEmail.trim(),
+              paypalAccountName: wdDetails.paypalAccountName.trim(),
+            };
+
+    setWdSubmitting(true);
+    try {
+      const res = await fetch('/api/creators/me/withdrawals', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          amountUsd: Number(amountNum.toFixed(2)),
+          method: wdMethod,
+          paymentDetails,
+          creatorNote: wdNote.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Could not submit withdrawal request.');
+      setWdStatusMsg({
+        type: 'ok',
+        text:
+          data.message ||
+          'Withdrawal request sent to Pending Withdrawals for Admin approval and 26th settlement.',
+      });
+      setWdAmount('');
+      setWdNote('');
+      fetchDashboard();
+    } catch (err) {
+      setWdStatusMsg({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to submit withdrawal request.',
+      });
+    } finally {
+      setWdSubmitting(false);
+    }
+  };
+
+  const formatWithdrawalDest = (w: WithdrawalRequestItem) => {
+    if (w.method === 'mpesa') {
+      return `M-Pesa · ${w.paymentDetails.mpesaFullName || ''} (${w.paymentDetails.mpesaPhone || ''})`;
+    }
+    if (w.method === 'wire_transfer') {
+      return `Wire · ${w.paymentDetails.bankName || ''} (${w.paymentDetails.bankAccountNumber || ''})`;
+    }
+    return `PayPal · ${w.paymentDetails.paypalEmail || ''}`;
+  };
+
   // ==================== AUTHENTICATED CREATOR PROFILE & DASHBOARD ====================
   if (token && dashboard) {
     const computedPosts = dashboard.posts.map((post) => {
@@ -325,10 +435,18 @@ export function CreatorNetworkPage({ token, onAuthToken, siteConfig }: CreatorNe
     });
 
     const totalLiveViews = computedPosts.reduce((acc, p) => acc + p.liveViews, 0);
-    const grossEarningsUsd = Number(computedPosts.reduce((acc, p) => acc + p.earningsUsd, 0).toFixed(2));
+    const postEarningsUsd = Number(computedPosts.reduce((acc, p) => acc + p.earningsUsd, 0).toFixed(2));
+    const manualAdjustmentUsd = Number(dashboard.profile.manualAdjustmentUsd || 0);
+    const grossEarningsUsd = Number(Math.max(0, postEarningsUsd + manualAdjustmentUsd).toFixed(2));
     const pendingBalanceUsd = Number(
       Math.max(0, grossEarningsUsd - dashboard.profile.paidOutUsd).toFixed(2),
     );
+    const pendingWithdrawalsUsd = Number(dashboard.stats.pendingWithdrawalsUsd || 0);
+    const availableToWithdrawUsd = Number(
+      Math.max(0, pendingBalanceUsd - pendingWithdrawalsUsd).toFixed(2),
+    );
+    const withdrawalsList = dashboard.withdrawals || [];
+    const isSuspended = dashboard.profile.accountStatus === 'suspended';
 
     return (
       <div className="bg-[#000000] text-white min-h-screen py-10 lg:py-14">
@@ -470,6 +588,32 @@ export function CreatorNetworkPage({ token, onAuthToken, siteConfig }: CreatorNe
             )}
           </div>
 
+          {isSuspended && (
+            <div
+              role="alert"
+              className="rounded-2xl border border-[#FE2C55]/50 bg-[#FE2C55]/10 px-6 py-4 text-sm text-[#FE2C55] flex items-start gap-3"
+            >
+              <AlertTriangle className="w-5 h-5 shrink-0 mt-0.5" aria-hidden="true" />
+              <div>
+                <p className="font-bold">Account Restricted by Admin</p>
+                <p className="text-xs text-white/80 mt-1">
+                  {dashboard.profile.adminDashboardNote ||
+                    'Your creator account is temporarily suspended from new withdrawals or posts. Contact VYBZ Team for assistance.'}
+                </p>
+              </div>
+            </div>
+          )}
+
+          {!isSuspended && dashboard.profile.adminDashboardNote && (
+            <div
+              role="status"
+              className="rounded-2xl border border-[#25F4EE]/40 bg-[#25F4EE]/10 px-6 py-4 text-sm text-white"
+            >
+              <p className="text-xs font-bold text-[#25F4EE]">Message from VYBZ Admin</p>
+              <p className="mt-1 text-sm text-white/90">{dashboard.profile.adminDashboardNote}</p>
+            </div>
+          )}
+
           {/* Live Counts & Earnings KPI Strip */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
             <div className="rounded-2xl border border-white/10 bg-[#0B0C10] p-6">
@@ -483,12 +627,18 @@ export function CreatorNetworkPage({ token, onAuthToken, siteConfig }: CreatorNe
             </div>
 
             <div className="rounded-2xl border border-white/10 bg-[#0B0C10] p-6">
-              <p className="text-xs text-white/55">Live Accrued Balance (USD)</p>
+              <p className="text-xs text-white/55">Available to Withdraw (USD)</p>
               <p className="mt-2 font-display text-3xl font-extrabold tabular-nums text-white">
-                ${pendingBalanceUsd.toFixed(2)}
+                ${availableToWithdrawUsd.toFixed(2)}
               </p>
               <p className="mt-1 text-xs text-white/50 tabular-nums">
-                Gross earned: ${grossEarningsUsd.toFixed(2)}
+                Gross: ${grossEarningsUsd.toFixed(2)}
+                {manualAdjustmentUsd !== 0 && (
+                  <span> ({manualAdjustmentUsd > 0 ? '+' : ''}${manualAdjustmentUsd.toFixed(2)} adj)</span>
+                )}
+                {pendingWithdrawalsUsd > 0 && (
+                  <span> · ${pendingWithdrawalsUsd.toFixed(2)} pending</span>
+                )}
               </p>
             </div>
 
@@ -516,9 +666,10 @@ export function CreatorNetworkPage({ token, onAuthToken, siteConfig }: CreatorNe
             </div>
           </div>
 
-          {/* Submit New Post + Live Posts Feed */}
+          {/* Submit New Post + Withdrawals + Live Posts Feed */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-            <div className="lg:col-span-5 rounded-2xl border border-white/10 bg-[#0B0C10] p-6 sm:p-7">
+            <div className="lg:col-span-5 space-y-6">
+              <div className="rounded-2xl border border-white/10 bg-[#0B0C10] p-6 sm:p-7">
               <h2 className="font-display text-xl font-bold text-white">Post Content Link</h2>
               <p className="mt-1.5 text-xs text-white/65 leading-relaxed">
                 Submit each video or post you publish. Admin reviews new posts within 15 minutes to
@@ -617,13 +768,305 @@ export function CreatorNetworkPage({ token, onAuthToken, siteConfig }: CreatorNe
 
                 <button
                   type="submit"
-                  disabled={postSubmitting}
+                  disabled={postSubmitting || isSuspended}
                   className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-[#25F4EE] px-5 py-3 text-sm font-extrabold text-black hover:bg-[#52F7F2] disabled:opacity-60 transition-colors"
                 >
                   <Plus className="w-4 h-4" aria-hidden="true" />
                   <span>{postSubmitting ? 'Submitting...' : 'Post Link for Review'}</span>
                 </button>
               </form>
+              </div>
+
+              {/* Withdraw Earnings (26th Monthly Cycle) */}
+              <div className="rounded-2xl border border-white/10 bg-[#0B0C10] p-6 sm:p-7">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Wallet className="w-5 h-5 text-[#25F4EE]" aria-hidden="true" />
+                    <h2 className="font-display text-xl font-bold text-white">Withdraw Earnings</h2>
+                  </div>
+                  <span className="font-mono text-xs text-[#25F4EE] tabular-nums">
+                    Avail: ${availableToWithdrawUsd.toFixed(2)}
+                  </span>
+                </div>
+                <p className="mt-1.5 text-xs text-white/65 leading-relaxed">
+                  Choose M-Pesa, Wire Transfer, or PayPal. Requests enter Pending Withdrawals for
+                  Admin approval and disbursement every 26th of the month ({dashboard.payoutSchedule.nextPayoutLabel}).
+                </p>
+
+                {wdStatusMsg && (
+                  <div
+                    role="status"
+                    className={`mt-4 rounded-xl px-4 py-3 text-xs border ${
+                      wdStatusMsg.type === 'ok'
+                        ? 'bg-emerald-500/10 border-emerald-400/40 text-emerald-300'
+                        : 'bg-[#FE2C55]/10 border-[#FE2C55]/40 text-[#FE2C55]'
+                    }`}
+                  >
+                    {wdStatusMsg.text}
+                  </div>
+                )}
+
+                <form
+                  onSubmit={(e) => handleWithdrawalSubmit(e, availableToWithdrawUsd)}
+                  className="mt-5 space-y-4"
+                >
+                  <div>
+                    <p className="text-xs font-semibold text-white/80 mb-2">Payment Method *</p>
+                    <div className="grid grid-cols-3 gap-2">
+                      {(
+                        [
+                          ['mpesa', 'M-Pesa', Smartphone],
+                          ['wire_transfer', 'Wire Transfer', Landmark],
+                          ['paypal', 'PayPal', Wallet],
+                        ] as const
+                      ).map(([key, label, Icon]) => (
+                        <button
+                          key={key}
+                          type="button"
+                          onClick={() => setWdMethod(key)}
+                          className={`flex items-center justify-center gap-1.5 rounded-lg border px-2.5 py-2.5 text-xs font-bold transition-colors ${
+                            wdMethod === key
+                              ? 'bg-[#25F4EE] text-black border-[#25F4EE]'
+                              : 'bg-[#12141A] text-white/80 border-white/15 hover:border-white/35'
+                          }`}
+                        >
+                          <Icon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                          <span>{label}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label htmlFor="wdAmount" className="text-xs font-semibold text-white/80">
+                        Amount (USD) *
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => setWdAmount(availableToWithdrawUsd.toFixed(2))}
+                        disabled={availableToWithdrawUsd <= 0}
+                        className="text-[11px] font-bold text-[#25F4EE] hover:underline disabled:opacity-40"
+                      >
+                        Use Max (${availableToWithdrawUsd.toFixed(2)})
+                      </button>
+                    </div>
+                    <input
+                      id="wdAmount"
+                      type="number"
+                      step="0.01"
+                      min="1"
+                      max={availableToWithdrawUsd > 0 ? availableToWithdrawUsd : undefined}
+                      required
+                      value={wdAmount}
+                      onChange={(e) => setWdAmount(e.target.value)}
+                      placeholder="0.00"
+                      className="w-full rounded-lg border border-white/15 bg-[#12141A] px-3.5 py-2.5 text-sm font-mono tabular-nums text-white focus:border-[#25F4EE] focus:outline-none"
+                    />
+                  </div>
+
+                  {wdMethod === 'mpesa' && (
+                    <div className="space-y-3 rounded-xl border border-white/10 bg-[#12141A] p-4">
+                      <p className="text-xs font-bold text-[#25F4EE]">M-Pesa / Mobile Money Details</p>
+                      <div>
+                        <label htmlFor="mpesaName" className="block text-xs text-white/75 mb-1">
+                          Registered Full Name *
+                        </label>
+                        <input
+                          id="mpesaName"
+                          type="text"
+                          required
+                          value={wdDetails.mpesaFullName}
+                          onChange={(e) =>
+                            setWdDetails({ ...wdDetails, mpesaFullName: e.target.value })
+                          }
+                          placeholder="Full name on M-Pesa registration"
+                          className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-xs text-white focus:border-[#25F4EE] focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="mpesaPhone" className="block text-xs text-white/75 mb-1">
+                          M-Pesa Phone Number (with country code) *
+                        </label>
+                        <input
+                          id="mpesaPhone"
+                          type="tel"
+                          required
+                          value={wdDetails.mpesaPhone}
+                          onChange={(e) =>
+                            setWdDetails({ ...wdDetails, mpesaPhone: e.target.value })
+                          }
+                          placeholder="+254 7XX XXX XXX / +255 7XX XXX XXX"
+                          className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-xs text-white focus:border-[#25F4EE] focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="mpesaNetwork" className="block text-xs text-white/75 mb-1">
+                          Mobile Network / Country *
+                        </label>
+                        <input
+                          id="mpesaNetwork"
+                          type="text"
+                          required
+                          value={wdDetails.mpesaNetwork}
+                          onChange={(e) =>
+                            setWdDetails({ ...wdDetails, mpesaNetwork: e.target.value })
+                          }
+                          placeholder="e.g. Safaricom M-Pesa (Kenya) or Vodacom M-Pesa (Tanzania)"
+                          className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-xs text-white focus:border-[#25F4EE] focus:outline-none"
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {wdMethod === 'wire_transfer' && (
+                    <div className="space-y-3 rounded-xl border border-white/10 bg-[#12141A] p-4">
+                      <p className="text-xs font-bold text-[#25F4EE]">Bank Wire Transfer Details</p>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label htmlFor="bankAccountName" className="block text-xs text-white/75 mb-1">
+                            Account Holder Name *
+                          </label>
+                          <input
+                            id="bankAccountName"
+                            type="text"
+                            required
+                            value={wdDetails.bankAccountName}
+                            onChange={(e) =>
+                              setWdDetails({ ...wdDetails, bankAccountName: e.target.value })
+                            }
+                            className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-xs text-white focus:border-[#25F4EE] focus:outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor="bankName" className="block text-xs text-white/75 mb-1">
+                            Bank Name *
+                          </label>
+                          <input
+                            id="bankName"
+                            type="text"
+                            required
+                            value={wdDetails.bankName}
+                            onChange={(e) =>
+                              setWdDetails({ ...wdDetails, bankName: e.target.value })
+                            }
+                            className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-xs text-white focus:border-[#25F4EE] focus:outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor="bankAccNum" className="block text-xs text-white/75 mb-1">
+                            Account Number / IBAN *
+                          </label>
+                          <input
+                            id="bankAccNum"
+                            type="text"
+                            required
+                            value={wdDetails.bankAccountNumber}
+                            onChange={(e) =>
+                              setWdDetails({ ...wdDetails, bankAccountNumber: e.target.value })
+                            }
+                            className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-xs font-mono text-white focus:border-[#25F4EE] focus:outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor="bankSwift" className="block text-xs text-white/75 mb-1">
+                            SWIFT / BIC Code *
+                          </label>
+                          <input
+                            id="bankSwift"
+                            type="text"
+                            required
+                            value={wdDetails.bankSwiftCode}
+                            onChange={(e) =>
+                              setWdDetails({ ...wdDetails, bankSwiftCode: e.target.value })
+                            }
+                            className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-xs font-mono text-white focus:border-[#25F4EE] focus:outline-none"
+                          />
+                        </div>
+                      </div>
+                      <div>
+                        <label htmlFor="bankCountry" className="block text-xs text-white/75 mb-1">
+                          Bank Country *
+                        </label>
+                        <input
+                          id="bankCountry"
+                          type="text"
+                          required
+                          value={wdDetails.bankCountry}
+                          onChange={(e) =>
+                            setWdDetails({ ...wdDetails, bankCountry: e.target.value })
+                          }
+                          placeholder="e.g. Kenya, Tanzania, Nigeria, Uganda"
+                          className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-xs text-white focus:border-[#25F4EE] focus:outline-none"
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {wdMethod === 'paypal' && (
+                    <div className="space-y-3 rounded-xl border border-white/10 bg-[#12141A] p-4">
+                      <p className="text-xs font-bold text-[#25F4EE]">PayPal Payout Details</p>
+                      <div>
+                        <label htmlFor="paypalEmail" className="block text-xs text-white/75 mb-1">
+                          PayPal Email Address *
+                        </label>
+                        <input
+                          id="paypalEmail"
+                          type="email"
+                          required
+                          value={wdDetails.paypalEmail}
+                          onChange={(e) =>
+                            setWdDetails({ ...wdDetails, paypalEmail: e.target.value })
+                          }
+                          placeholder="payments@example.com"
+                          className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-xs text-white focus:border-[#25F4EE] focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="paypalName" className="block text-xs text-white/75 mb-1">
+                          PayPal Account Holder Name *
+                        </label>
+                        <input
+                          id="paypalName"
+                          type="text"
+                          required
+                          value={wdDetails.paypalAccountName}
+                          onChange={(e) =>
+                            setWdDetails({ ...wdDetails, paypalAccountName: e.target.value })
+                          }
+                          placeholder="Full name on PayPal account"
+                          className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-xs text-white focus:border-[#25F4EE] focus:outline-none"
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  <div>
+                    <label htmlFor="wdNote" className="block text-xs font-semibold text-white/80 mb-1">
+                      Note for Admin (optional)
+                    </label>
+                    <input
+                      id="wdNote"
+                      type="text"
+                      value={wdNote}
+                      onChange={(e) => setWdNote(e.target.value)}
+                      placeholder="Any delivery instruction or reference"
+                      className="w-full rounded-lg border border-white/15 bg-[#12141A] px-3.5 py-2 text-xs text-white focus:border-[#25F4EE] focus:outline-none"
+                    />
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={wdSubmitting || isSuspended || availableToWithdrawUsd <= 0}
+                    className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-[#D91B47] px-5 py-3 text-sm font-extrabold text-white hover:bg-[#FE2C55] disabled:opacity-50 transition-colors"
+                  >
+                    <Wallet className="w-4 h-4" aria-hidden="true" />
+                    <span>
+                      {wdSubmitting ? 'Sending Request...' : 'Request Withdrawal (26th Cycle)'}
+                    </span>
+                  </button>
+                </form>
+              </div>
             </div>
 
             {/* Creator Posts & Live Counts */}
@@ -706,6 +1149,71 @@ export function CreatorNetworkPage({ token, onAuthToken, siteConfig }: CreatorNe
                               ${post.earningsUsd.toFixed(2)}
                             </p>
                           </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Withdrawal Requests & Status Tracker */}
+              <div className="rounded-2xl border border-white/10 bg-[#0B0C10] p-6 sm:p-7">
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="font-display text-lg font-bold text-white">
+                    Withdrawal Requests &amp; 26th Payout Status
+                  </h2>
+                  <span className="font-mono text-xs text-white/55 tabular-nums">
+                    {withdrawalsList.length} requests
+                  </span>
+                </div>
+                <p className="mt-1 text-xs text-white/60">
+                  Withdrawals go to Admin Pending Withdrawals. Once approved and paid out on the
+                  26th, status updates to Completed.
+                </p>
+
+                {withdrawalsList.length === 0 ? (
+                  <p className="mt-4 text-xs text-white/50 py-4 border-t border-white/10">
+                    No withdrawal requests yet. Submit a payout request on the left when you have an
+                    available balance.
+                  </p>
+                ) : (
+                  <div className="mt-4 divide-y divide-white/10 border-t border-white/10">
+                    {withdrawalsList.map((w) => (
+                      <div key={w.id} className="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono text-white/50">{w.referenceId}</span>
+                            <span aria-hidden="true">·</span>
+                            <span className="text-white/75">{w.payoutCycleLabel}</span>
+                            <span aria-hidden="true">·</span>
+                            {w.status === 'completed' && (
+                              <span className="font-bold text-emerald-400">Completed &amp; Paid</span>
+                            )}
+                            {w.status === 'approved' && (
+                              <span className="font-bold text-[#25F4EE]">Approved for 26th Payout</span>
+                            )}
+                            {w.status === 'pending' && (
+                              <span className="font-bold text-amber-300">Pending Admin Approval</span>
+                            )}
+                            {w.status === 'declined' && (
+                              <span className="font-bold text-[#FE2C55]">Declined (Balance Returned)</span>
+                            )}
+                          </div>
+                          <p className="text-white/85 font-semibold">{formatWithdrawalDest(w)}</p>
+                          {w.transactionRef && (
+                            <p className="text-emerald-300 font-mono">Tx Ref: {w.transactionRef}</p>
+                          )}
+                          {w.adminNote && (
+                            <p className="text-white/60">Admin note: {w.adminNote}</p>
+                          )}
+                        </div>
+                        <div className="text-right shrink-0">
+                          <p className="font-mono text-base font-bold tabular-nums text-[#25F4EE]">
+                            ${w.amountUsd.toFixed(2)}
+                          </p>
+                          <p className="text-[11px] text-white/45">
+                            {new Date(w.createdAt).toLocaleDateString()}
+                          </p>
                         </div>
                       </div>
                     ))}

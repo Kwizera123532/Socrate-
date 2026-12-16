@@ -35,6 +35,9 @@ export interface CreatorAccountRecord {
   guardianContact?: string;
   photoFilename?: string;
   paidOutUsd: number;
+  manualAdjustmentUsd?: number;
+  accountStatus?: 'active' | 'suspended';
+  adminDashboardNote?: string;
   createdAt: string;
 }
 
@@ -69,6 +72,8 @@ export interface ArtistAccountRecord {
   country: string;
   phoneOrWhatsapp: string;
   socialLinks: string;
+  accountStatus?: 'active' | 'suspended';
+  adminDashboardNote?: string;
   createdAt: string;
 }
 
@@ -100,6 +105,52 @@ export interface PayoutRecord {
   payoutDateLabel: string; // e.g., "26 Dec 2026"
   method: string;
   status: 'paid';
+  createdAt: string;
+}
+
+export type WithdrawalMethod = 'mpesa' | 'wire_transfer' | 'paypal';
+export type WithdrawalStatus = 'pending' | 'approved' | 'completed' | 'declined';
+
+export interface WithdrawalPaymentDetails {
+  mpesaFullName?: string;
+  mpesaPhone?: string;
+  mpesaNetwork?: string;
+  bankAccountName?: string;
+  bankName?: string;
+  bankAccountNumber?: string;
+  bankSwiftCode?: string;
+  bankCountry?: string;
+  paypalEmail?: string;
+  paypalAccountName?: string;
+}
+
+export interface WithdrawalRequestRecord {
+  id: string;
+  referenceId: string;
+  creatorId: string;
+  creatorStageName: string;
+  creatorEmail: string;
+  amountUsd: number;
+  method: WithdrawalMethod;
+  paymentDetails: WithdrawalPaymentDetails;
+  creatorNote?: string;
+  status: WithdrawalStatus;
+  adminNote?: string;
+  transactionRef?: string;
+  payoutCycleLabel: string;
+  payoutRecorded?: boolean;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface NewsletterSubscriberRecord {
+  id: string;
+  referenceId: string;
+  email: string;
+  name?: string;
+  source: string;
+  status: 'subscribed' | 'replied';
+  adminNote?: string;
   createdAt: string;
 }
 
@@ -247,7 +298,9 @@ export interface ContactMessageRecord {
   whatsapp?: string;
   subject: string;
   message: string;
-  status: 'received';
+  status: 'received' | 'replied' | 'archived';
+  adminNote?: string;
+  repliedAt?: string;
   createdAt: string;
 }
 
@@ -280,10 +333,12 @@ interface DatabaseSchema {
   artist_accounts: ArtistAccountRecord[];
   artist_submissions: ArtistSubmissionRecord[];
   payouts: PayoutRecord[];
+  withdrawal_requests: WithdrawalRequestRecord[];
   collaboration_requests: CollaborationRequestRecord[];
   industry_partners: IndustryPartnerRecord[];
   sponsorship_inquiries: SponsorshipInquiryRecord[];
   contact_messages: ContactMessageRecord[];
+  newsletter_subscribers: NewsletterSubscriberRecord[];
 }
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
@@ -416,10 +471,12 @@ const EMPTY_DB: DatabaseSchema = {
   artist_accounts: [],
   artist_submissions: [],
   payouts: [],
+  withdrawal_requests: [],
   collaboration_requests: [],
   industry_partners: [],
   sponsorship_inquiries: [],
   contact_messages: [],
+  newsletter_subscribers: [],
 };
 
 export const PUBLIC_SAMPLE_CREATOR_PROFILES: PublicCreatorProfile[] = [
@@ -578,6 +635,7 @@ function readDb(): DatabaseSchema {
       artist_accounts: Array.isArray(parsed.artist_accounts) ? parsed.artist_accounts : [],
       artist_submissions: Array.isArray(parsed.artist_submissions) ? parsed.artist_submissions : [],
       payouts: Array.isArray(parsed.payouts) ? parsed.payouts : [],
+      withdrawal_requests: Array.isArray(parsed.withdrawal_requests) ? parsed.withdrawal_requests : [],
       collaboration_requests: Array.isArray(parsed.collaboration_requests)
         ? parsed.collaboration_requests
         : [],
@@ -586,6 +644,9 @@ function readDb(): DatabaseSchema {
         ? parsed.sponsorship_inquiries
         : [],
       contact_messages: Array.isArray(parsed.contact_messages) ? parsed.contact_messages : [],
+      newsletter_subscribers: Array.isArray(parsed.newsletter_subscribers)
+        ? parsed.newsletter_subscribers
+        : [],
     };
   } catch {
     return {
@@ -765,7 +826,37 @@ export function sanitizeCreatorProfile(c: CreatorAccountRecord) {
     isMinorWithGuardianConsent: c.isMinorWithGuardianConsent,
     photoUrl: c.photoFilename ? `/api/uploads/${c.photoFilename}` : undefined,
     paidOutUsd: c.paidOutUsd,
+    manualAdjustmentUsd: Number((c.manualAdjustmentUsd || 0).toFixed(2)),
+    accountStatus: c.accountStatus || 'active',
+    adminDashboardNote: c.adminDashboardNote,
     createdAt: c.createdAt,
+  };
+}
+
+function computeCreatorBalances(
+  account: CreatorAccountRecord,
+  posts: CreatorPostRecord[],
+  withdrawals: WithdrawalRequestRecord[],
+) {
+  const postEarningsUsd = posts.reduce((acc, p) => acc + computePostEarningsUsd(p), 0);
+  const manualAdjustmentUsd = Number((account.manualAdjustmentUsd || 0).toFixed(2));
+  const grossEarningsUsd = Number(Math.max(0, postEarningsUsd + manualAdjustmentUsd).toFixed(2));
+  const pendingBalanceUsd = Number(Math.max(0, grossEarningsUsd - account.paidOutUsd).toFixed(2));
+  const pendingWithdrawalsUsd = Number(
+    withdrawals
+      .filter((w) => w.creatorId === account.id && (w.status === 'pending' || w.status === 'approved'))
+      .reduce((acc, w) => acc + w.amountUsd, 0)
+      .toFixed(2),
+  );
+  const availableToWithdrawUsd = Number(
+    Math.max(0, pendingBalanceUsd - pendingWithdrawalsUsd).toFixed(2),
+  );
+  return {
+    manualAdjustmentUsd,
+    grossEarningsUsd,
+    pendingBalanceUsd,
+    pendingWithdrawalsUsd,
+    availableToWithdrawUsd,
   };
 }
 
@@ -911,20 +1002,23 @@ export function getCreatorDashboardData(creatorId: string) {
   const account = db.creator_accounts.find((c) => c.id === creatorId);
   if (!account) return null;
 
-  const posts = db.creator_posts
+  const rawPosts = db.creator_posts
     .filter((p) => p.creatorId === creatorId)
-    .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
-    .map((p) => ({
-      ...p,
-      liveViews: computeLiveViews(p),
-      earningsUsd: computePostEarningsUsd(p),
-    }));
+    .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+
+  const posts = rawPosts.map((p) => ({
+    ...p,
+    liveViews: computeLiveViews(p),
+    earningsUsd: computePostEarningsUsd(p),
+  }));
 
   const totalLiveViews = posts.reduce((acc, p) => acc + p.liveViews, 0);
-  const grossEarningsUsd = Number(posts.reduce((acc, p) => acc + p.earningsUsd, 0).toFixed(2));
-  const pendingBalanceUsd = Number(Math.max(0, grossEarningsUsd - account.paidOutUsd).toFixed(2));
+  const balances = computeCreatorBalances(account, rawPosts, db.withdrawal_requests);
   const payouts = db.payouts
     .filter((pay) => pay.creatorId === creatorId)
+    .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+  const withdrawals = db.withdrawal_requests
+    .filter((w) => w.creatorId === creatorId)
     .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
 
   return {
@@ -935,13 +1029,64 @@ export function getCreatorDashboardData(creatorId: string) {
       approvedPosts: posts.filter((p) => p.status === 'approved').length,
       pendingPosts: posts.filter((p) => p.status === 'pending_review').length,
       totalLiveViews,
-      grossEarningsUsd,
+      grossEarningsUsd: balances.grossEarningsUsd,
+      manualAdjustmentUsd: balances.manualAdjustmentUsd,
       paidOutUsd: account.paidOutUsd,
-      pendingBalanceUsd,
+      pendingBalanceUsd: balances.pendingBalanceUsd,
+      pendingWithdrawalsUsd: balances.pendingWithdrawalsUsd,
+      availableToWithdrawUsd: balances.availableToWithdrawUsd,
     },
     payoutSchedule: getNext26thPayoutInfo(),
     payouts,
+    withdrawals,
   };
+}
+
+export function createCreatorWithdrawalRequest(input: {
+  creatorId: string;
+  amountUsd: number;
+  method: WithdrawalMethod;
+  paymentDetails: WithdrawalPaymentDetails;
+  creatorNote?: string;
+}): WithdrawalRequestRecord {
+  const db = readDb();
+  const account = db.creator_accounts.find((c) => c.id === input.creatorId);
+  if (!account) {
+    throw new Error('Creator account not found.');
+  }
+  if (account.accountStatus === 'suspended') {
+    throw new Error('This creator account is currently paused. Contact VYBZ Admin for assistance.');
+  }
+  const creatorPosts = db.creator_posts.filter((p) => p.creatorId === account.id);
+  const balances = computeCreatorBalances(account, creatorPosts, db.withdrawal_requests);
+  const roundedAmount = Number(input.amountUsd.toFixed(2));
+  if (!Number.isFinite(roundedAmount) || roundedAmount <= 0) {
+    throw new Error('Enter a withdrawal amount greater than $0.00.');
+  }
+  if (roundedAmount > balances.availableToWithdrawUsd) {
+    throw new Error(
+      `Requested amount ($${roundedAmount.toFixed(2)}) exceeds your available balance ($${balances.availableToWithdrawUsd.toFixed(2)}).`,
+    );
+  }
+  const schedule = getNext26thPayoutInfo();
+  const withdrawal: WithdrawalRequestRecord = {
+    id: crypto.randomUUID(),
+    referenceId: makeRef('WDR'),
+    creatorId: account.id,
+    creatorStageName: account.stageName,
+    creatorEmail: account.email,
+    amountUsd: roundedAmount,
+    method: input.method,
+    paymentDetails: input.paymentDetails,
+    creatorNote: input.creatorNote || undefined,
+    status: 'pending',
+    payoutCycleLabel: schedule.nextPayoutLabel,
+    payoutRecorded: false,
+    createdAt: new Date().toISOString(),
+  };
+  db.withdrawal_requests.push(withdrawal);
+  writeDb(db);
+  return withdrawal;
 }
 
 // ---------- ARTIST ACCOUNTS & CONTENT SUBMISSIONS ----------
@@ -956,6 +1101,8 @@ export function sanitizeArtistProfile(a: ArtistAccountRecord) {
     country: a.country,
     phoneOrWhatsapp: a.phoneOrWhatsapp,
     socialLinks: a.socialLinks,
+    accountStatus: a.accountStatus || 'active',
+    adminDashboardNote: a.adminDashboardNote,
     createdAt: a.createdAt,
   };
 }
@@ -1094,16 +1241,18 @@ export function getAdminOverviewData() {
     .slice()
     .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
     .map((c) => {
+      const rawPosts = db.creator_posts.filter((p) => p.creatorId === c.id);
       const posts = creatorPosts.filter((p) => p.creatorId === c.id);
       const liveViews = posts.reduce((acc, p) => acc + p.liveViews, 0);
-      const grossEarningsUsd = Number(posts.reduce((acc, p) => acc + p.earningsUsd, 0).toFixed(2));
-      const pendingBalanceUsd = Number(Math.max(0, grossEarningsUsd - c.paidOutUsd).toFixed(2));
+      const balances = computeCreatorBalances(c, rawPosts, db.withdrawal_requests);
       return {
         ...sanitizeCreatorProfile(c),
         postCount: posts.length,
         liveViews,
-        grossEarningsUsd,
-        pendingBalanceUsd,
+        grossEarningsUsd: balances.grossEarningsUsd,
+        pendingBalanceUsd: balances.pendingBalanceUsd,
+        pendingWithdrawalsUsd: balances.pendingWithdrawalsUsd,
+        availableToWithdrawUsd: balances.availableToWithdrawUsd,
       };
     });
 
@@ -1120,6 +1269,19 @@ export function getAdminOverviewData() {
       };
     });
 
+  const withdrawalRequests = db.withdrawal_requests
+    .slice()
+    .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+  const pendingWithdrawalsCount = withdrawalRequests.filter(
+    (w) => w.status === 'pending' || w.status === 'approved',
+  ).length;
+  const pendingWithdrawalsTotalUsd = Number(
+    withdrawalRequests
+      .filter((w) => w.status === 'pending' || w.status === 'approved')
+      .reduce((acc, w) => acc + w.amountUsd, 0)
+      .toFixed(2),
+  );
+
   return {
     siteConfig: db.siteConfig,
     featuredCreators: db.featured_creators,
@@ -1132,20 +1294,26 @@ export function getAdminOverviewData() {
       approvedArtistLinks: artistSubmissions.filter((s) => s.status === 'approved').length,
       pendingCreatorPosts: creatorPosts.filter((p) => p.status === 'pending_review').length,
       approvedCreatorPosts: creatorPosts.filter((p) => p.status === 'approved').length,
+      pendingWithdrawals: pendingWithdrawalsCount,
+      pendingWithdrawalsTotalUsd,
       collaborationRequests: db.collaboration_requests.length,
       partnerInquiries: db.industry_partners.length,
       sponsorInquiries: db.sponsorship_inquiries.length,
       contactMessages: db.contact_messages.length,
+      unreadContactMessages: db.contact_messages.filter((m) => m.status === 'received').length,
+      newsletterSubscribers: db.newsletter_subscribers.length,
     },
     artistSubmissions,
     creatorPosts,
     creators,
     artists,
     payouts: db.payouts.slice().sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)),
+    withdrawalRequests,
     collaborationRequests: db.collaboration_requests.slice().reverse(),
     industryPartners: db.industry_partners.slice().reverse(),
     sponsorshipInquiries: db.sponsorship_inquiries.slice().reverse(),
     contactMessages: db.contact_messages.slice().reverse(),
+    newsletterSubscribers: db.newsletter_subscribers.slice().reverse(),
   };
 }
 
@@ -1478,18 +1646,228 @@ export function reviewInquiryRecord(
   return target;
 }
 
+export function deleteInquiryRecord(
+  kind: 'collaboration' | 'partner' | 'sponsor',
+  id: string,
+): boolean {
+  const db = readDb();
+  if (kind === 'collaboration') {
+    const before = db.collaboration_requests.length;
+    db.collaboration_requests = db.collaboration_requests.filter((i) => i.id !== id);
+    if (db.collaboration_requests.length === before) return false;
+  } else if (kind === 'partner') {
+    const before = db.industry_partners.length;
+    db.industry_partners = db.industry_partners.filter((i) => i.id !== id);
+    if (db.industry_partners.length === before) return false;
+  } else {
+    const before = db.sponsorship_inquiries.length;
+    db.sponsorship_inquiries = db.sponsorship_inquiries.filter((i) => i.id !== id);
+    if (db.sponsorship_inquiries.length === before) return false;
+  }
+  writeDb(db);
+  return true;
+}
+
+export function updateContactMessageRecord(
+  id: string,
+  updates: { status?: 'received' | 'replied' | 'archived'; adminNote?: string },
+) {
+  const db = readDb();
+  const target = db.contact_messages.find((m) => m.id === id);
+  if (!target) return null;
+  if (updates.status) {
+    target.status = updates.status;
+    if (updates.status === 'replied') {
+      target.repliedAt = new Date().toISOString();
+    }
+  }
+  if (updates.adminNote !== undefined) target.adminNote = updates.adminNote;
+  writeDb(db);
+  return target;
+}
+
+export function deleteContactMessageRecord(id: string): boolean {
+  const db = readDb();
+  const before = db.contact_messages.length;
+  db.contact_messages = db.contact_messages.filter((m) => m.id !== id);
+  if (db.contact_messages.length === before) return false;
+  writeDb(db);
+  return true;
+}
+
+export function createNewsletterSubscriber(input: {
+  email: string;
+  name?: string;
+  source?: string;
+}): { referenceId: string; createdAt: string; alreadySubscribed: boolean } {
+  const db = readDb();
+  const normalized = input.email.toLowerCase();
+  const existing = db.newsletter_subscribers.find((s) => s.email.toLowerCase() === normalized);
+  if (existing) {
+    if (input.name && !existing.name) {
+      existing.name = input.name;
+      writeDb(db);
+    }
+    return {
+      referenceId: existing.referenceId,
+      createdAt: existing.createdAt,
+      alreadySubscribed: true,
+    };
+  }
+  const now = new Date().toISOString();
+  const referenceId = makeRef('NWS');
+  db.newsletter_subscribers.push({
+    id: crypto.randomUUID(),
+    referenceId,
+    email: normalized,
+    name: input.name || undefined,
+    source: input.source || 'footer',
+    status: 'subscribed',
+    createdAt: now,
+  });
+  writeDb(db);
+  return { referenceId, createdAt: now, alreadySubscribed: false };
+}
+
+export function updateNewsletterSubscriber(
+  id: string,
+  updates: { status?: 'subscribed' | 'replied'; adminNote?: string },
+) {
+  const db = readDb();
+  const target = db.newsletter_subscribers.find((s) => s.id === id);
+  if (!target) return null;
+  if (updates.status) target.status = updates.status;
+  if (updates.adminNote !== undefined) target.adminNote = updates.adminNote;
+  writeDb(db);
+  return target;
+}
+
+export function deleteNewsletterSubscriber(id: string): boolean {
+  const db = readDb();
+  const before = db.newsletter_subscribers.length;
+  db.newsletter_subscribers = db.newsletter_subscribers.filter((s) => s.id !== id);
+  if (db.newsletter_subscribers.length === before) return false;
+  writeDb(db);
+  return true;
+}
+
+export function adminUpdateCreatorAccount(
+  creatorId: string,
+  updates: {
+    manualAdjustmentUsd?: number;
+    accountStatus?: 'active' | 'suspended';
+    adminDashboardNote?: string;
+    stageName?: string;
+    payoutMethod?: string;
+    payoutDetails?: string;
+  },
+) {
+  const db = readDb();
+  const creator = db.creator_accounts.find((c) => c.id === creatorId);
+  if (!creator) return null;
+  if (typeof updates.manualAdjustmentUsd === 'number' && Number.isFinite(updates.manualAdjustmentUsd)) {
+    creator.manualAdjustmentUsd = Number(updates.manualAdjustmentUsd.toFixed(2));
+  }
+  if (updates.accountStatus === 'active' || updates.accountStatus === 'suspended') {
+    creator.accountStatus = updates.accountStatus;
+  }
+  if (updates.adminDashboardNote !== undefined) {
+    creator.adminDashboardNote = updates.adminDashboardNote || undefined;
+  }
+  if (updates.stageName) creator.stageName = updates.stageName;
+  if (updates.payoutMethod !== undefined) creator.payoutMethod = updates.payoutMethod;
+  if (updates.payoutDetails !== undefined) creator.payoutDetails = updates.payoutDetails;
+  writeDb(db);
+  return sanitizeCreatorProfile(creator);
+}
+
+export function adminUpdateArtistAccount(
+  artistId: string,
+  updates: {
+    accountStatus?: 'active' | 'suspended';
+    adminDashboardNote?: string;
+    stageName?: string;
+  },
+) {
+  const db = readDb();
+  const artist = db.artist_accounts.find((a) => a.id === artistId);
+  if (!artist) return null;
+  if (updates.accountStatus === 'active' || updates.accountStatus === 'suspended') {
+    artist.accountStatus = updates.accountStatus;
+  }
+  if (updates.adminDashboardNote !== undefined) {
+    artist.adminDashboardNote = updates.adminDashboardNote || undefined;
+  }
+  if (updates.stageName) artist.stageName = updates.stageName;
+  writeDb(db);
+  return sanitizeArtistProfile(artist);
+}
+
+function formatWithdrawalMethodSummary(w: WithdrawalRequestRecord): string {
+  const d = w.paymentDetails || {};
+  if (w.method === 'mpesa') {
+    return `M-Pesa (${d.mpesaNetwork || 'Mobile Money'}): ${d.mpesaPhone || ''} — ${d.mpesaFullName || ''}`;
+  }
+  if (w.method === 'wire_transfer') {
+    return `Wire Transfer (${d.bankName || ''}): ${d.bankAccountNumber || ''} · SWIFT ${d.bankSwiftCode || ''}`;
+  }
+  return `PayPal: ${d.paypalEmail || ''} (${d.paypalAccountName || ''})`;
+}
+
+export function reviewWithdrawalRequest(
+  withdrawalId: string,
+  decision: {
+    status: WithdrawalStatus;
+    adminNote?: string;
+    transactionRef?: string;
+  },
+): WithdrawalRequestRecord | null {
+  const db = readDb();
+  const target = db.withdrawal_requests.find((w) => w.id === withdrawalId);
+  if (!target) return null;
+  const creator = db.creator_accounts.find((c) => c.id === target.creatorId);
+
+  target.status = decision.status;
+  if (decision.adminNote !== undefined) target.adminNote = decision.adminNote || undefined;
+  if (decision.transactionRef !== undefined) {
+    target.transactionRef = decision.transactionRef || undefined;
+  }
+  target.updatedAt = new Date().toISOString();
+
+  if (decision.status === 'completed' && !target.payoutRecorded && creator) {
+    creator.paidOutUsd = Number((creator.paidOutUsd + target.amountUsd).toFixed(2));
+    db.payouts.push({
+      id: crypto.randomUUID(),
+      referenceId: target.referenceId,
+      creatorId: creator.id,
+      creatorStageName: creator.stageName,
+      amountUsd: target.amountUsd,
+      payoutDateLabel: target.payoutCycleLabel || getNext26thPayoutInfo().nextPayoutLabel,
+      method: formatWithdrawalMethodSummary(target),
+      status: 'paid',
+      createdAt: new Date().toISOString(),
+    });
+    target.payoutRecorded = true;
+  } else if (decision.status !== 'completed' && target.payoutRecorded && creator) {
+    creator.paidOutUsd = Number(Math.max(0, creator.paidOutUsd - target.amountUsd).toFixed(2));
+    db.payouts = db.payouts.filter((p) => p.referenceId !== target.referenceId);
+    target.payoutRecorded = false;
+  }
+
+  writeDb(db);
+  return target;
+}
+
 export function recordMonthlyPayoutForCreator(creatorId: string) {
   const db = readDb();
   const creator = db.creator_accounts.find((c) => c.id === creatorId);
   if (!creator) return null;
 
   const creatorPosts = db.creator_posts.filter((p) => p.creatorId === creatorId);
-  const grossEarnings = Number(
-    creatorPosts.reduce((acc, p) => acc + computePostEarningsUsd(p), 0).toFixed(2),
-  );
-  const amountDue = Number(Math.max(0, grossEarnings - creator.paidOutUsd).toFixed(2));
+  const balances = computeCreatorBalances(creator, creatorPosts, db.withdrawal_requests);
+  const amountDue = balances.availableToWithdrawUsd;
   if (amountDue <= 0) {
-    throw new Error('No pending balance due for this creator.');
+    throw new Error('No available unpaid balance due for this creator.');
   }
 
   const now = new Date();

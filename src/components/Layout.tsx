@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Menu, X, ChevronDown } from 'lucide-react';
+import { Menu, X, ChevronDown, CheckCircle2 } from 'lucide-react';
 import { RoutePath, SiteContentConfig } from '../types/platform';
 import { CONTACT_PLACEHOLDERS, DEFAULT_SITE_CONFIG } from '../content/platformContent';
 import { DobeChatWidget } from './DobeChatWidget';
@@ -90,6 +90,43 @@ export function Layout({
   const [mobileOpen, setMobileOpen] = useState(false);
   const [openDropdown, setOpenDropdown] = useState<'creators' | 'partners' | 'company' | null>(null);
   const navRef = useRef<HTMLDivElement>(null);
+
+  const [nlEmail, setNlEmail] = useState('');
+  const [nlName, setNlName] = useState('');
+  const [nlLoading, setNlLoading] = useState(false);
+  const [nlStatus, setNlStatus] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  const handleNewsletterSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setNlStatus(null);
+    if (!nlEmail.trim()) {
+      setNlStatus({ type: 'err', text: 'Enter a valid email address.' });
+      return;
+    }
+    setNlLoading(true);
+    try {
+      const res = await fetch('/api/newsletter', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: nlEmail.trim(), name: nlName.trim(), source: 'footer' }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Could not subscribe.');
+      setNlStatus({
+        type: 'ok',
+        text: data.message || 'Subscribed to VYBZ NETWORK updates.',
+      });
+      setNlEmail('');
+      setNlName('');
+    } catch (err) {
+      setNlStatus({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to subscribe right now.',
+      });
+    } finally {
+      setNlLoading(false);
+    }
+  };
 
   useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {
@@ -374,18 +411,64 @@ export function Layout({
               </ul>
             </div>
 
-            <div className="lg:col-span-3 space-y-2 text-xs text-white/60">
-              <h2 className="text-xs font-semibold text-white/50">24/7 Concierge &amp; Channels</h2>
-              <p>
-                Assistant:{' '}
-                <span className="text-[#25F4EE] font-semibold">
-                  Chat with Team (Online 24 Hours)
-                </span>
+            <div className="lg:col-span-3 space-y-3 text-xs text-white/65">
+              <h2 className="text-xs font-semibold text-white/50">Newsletter &amp; Channels</h2>
+              <p className="text-white/60 leading-relaxed">
+                Get creator calls, music campaign updates, and 26th payout cycle notices.
               </p>
-              <p>Email: {CONTACT_PLACEHOLDERS.email}</p>
-              <p className="pt-2 text-white/45">
-                Creator Payout Cycle: 26th of every month · Artist Review Window: 15 min – 24 hrs
-              </p>
+
+              <form onSubmit={handleNewsletterSubmit} className="space-y-2" noValidate>
+                <input
+                  type="text"
+                  value={nlName}
+                  onChange={(e) => setNlName(e.target.value)}
+                  placeholder="Your name (optional)"
+                  aria-label="Newsletter name"
+                  className="w-full rounded-lg border border-white/15 bg-[#0E1015] px-3 py-2 text-xs text-white placeholder:text-white/40 focus:border-[#25F4EE] focus:outline-none"
+                />
+                <div className="flex gap-2">
+                  <input
+                    type="email"
+                    required
+                    value={nlEmail}
+                    onChange={(e) => setNlEmail(e.target.value)}
+                    placeholder="you@example.com"
+                    aria-label="Newsletter email address"
+                    className="flex-1 min-w-0 rounded-lg border border-white/15 bg-[#0E1015] px-3 py-2 text-xs text-white placeholder:text-white/40 focus:border-[#25F4EE] focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={nlLoading}
+                    className="rounded-lg bg-[#25F4EE] px-3.5 py-2 text-xs font-extrabold text-black hover:bg-[#52F7F2] disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
+                  >
+                    {nlLoading ? '...' : 'Subscribe'}
+                  </button>
+                </div>
+                {nlStatus && (
+                  <p
+                    role="status"
+                    className={`flex items-center gap-1.5 text-[11px] font-semibold ${
+                      nlStatus.type === 'ok' ? 'text-emerald-400' : 'text-[#FE2C55]'
+                    }`}
+                  >
+                    {nlStatus.type === 'ok' && <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />}
+                    <span>{nlStatus.text}</span>
+                  </p>
+                )}
+              </form>
+
+              <div className="pt-1 space-y-1 text-white/55">
+                <p>
+                  Assistant:{' '}
+                  <span className="text-[#25F4EE] font-semibold">
+                    Chat with Team (Online 24 Hours)
+                  </span>
+                </p>
+                <p>Email: {CONTACT_PLACEHOLDERS.email}</p>
+                <p className="text-white/45">
+                  Creator Payout Cycle: 26th of every month · Artist Review Window: 15 min – 24 hrs
+                </p>
+              </div>
             </div>
           </div>
 
