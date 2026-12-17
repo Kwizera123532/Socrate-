@@ -8,7 +8,8 @@ export type RoutePath =
   | '/support-african-creators'
   | '/about'
   | '/contact'
-  | '/admin';
+  | '/admin'
+  | `/posts/${string}`;
 
 export type ReviewStatus = 'pending_review' | 'approved' | 'rejected';
 
@@ -299,20 +300,90 @@ export interface SiteContentConfig {
   pages: SitePagesConfig;
 }
 
+export type PostPublishStatus = 'draft' | 'published' | 'archived';
+
+export interface MediaAssetItem {
+  id: string;
+  bucket: string;
+  storagePath: string;
+  publicUrl: string;
+  mediaType: 'image' | 'video';
+  mimeType: string;
+  sizeBytes: number;
+  originalFilename?: string;
+  altText?: string;
+  uploadedBy?: string;
+  createdAt: string;
+  usedIn?: string[];
+}
+
+export interface CategoryItem {
+  id: string;
+  name: string;
+  slug: string;
+  description?: string;
+  sortOrder: number;
+  createdAt: string;
+}
+
+export interface HomepageBannerItem {
+  id: string;
+  bannerKey: string;
+  eyebrow?: string;
+  title: string;
+  subtitle?: string;
+  ctaLabel?: string;
+  ctaUrl?: string;
+  mediaAssetId?: string;
+  imageUrl?: string;
+  videoAssetId?: string;
+  videoUrl?: string;
+  isActive: boolean;
+  sortOrder: number;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface SecurityAuditLogItem {
+  id: string;
+  eventType: string;
+  actorRole?: string;
+  actorId?: string;
+  ipAddress?: string;
+  path?: string;
+  details?: Record<string, unknown>;
+  createdAt: string;
+}
+
 export interface AdminSectionPost {
   id: string;
+  slug?: string;
   section: SectionTarget;
   badge: string;
   title: string;
   description: string;
+  body?: string;
+  categoryId?: string;
+  categoryName?: string;
+  tags?: string[];
+  featuredImageId?: string;
   imageUrl?: string;
+  videoAssetId?: string;
+  videoUrl?: string;
   linkLabel?: string;
   linkUrl?: string;
+  status?: PostPublishStatus;
   isActive: boolean;
+  isFeatured?: boolean;
+  publishedAt?: string;
   createdAt: string;
+  updatedAt?: string;
 }
 
 export interface SiteContentResponse {
   siteConfig: SiteContentConfig;
   sectionPosts: AdminSectionPost[];
+  categories?: CategoryItem[];
+  homepageBanners?: HomepageBannerItem[];
 }
+

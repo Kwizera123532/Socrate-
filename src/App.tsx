@@ -11,10 +11,13 @@ import { SupportCreatorsPage } from './pages/SupportCreatorsPage';
 import { AboutPage } from './pages/AboutPage';
 import { ContactPage } from './pages/ContactPage';
 import { AdminPage } from './pages/AdminPage';
+import { PostDetailPage } from './pages/PostDetailPage';
 import { NotFoundPage } from './pages/NotFoundPage';
 import { useDocumentMeta } from './hooks/useDocumentMeta';
 import {
   AdminSectionPost,
+  CategoryItem,
+  HomepageBannerItem,
   PublicCreatorProfile,
   RoutePath,
   SectionTarget,
@@ -48,6 +51,9 @@ const ROUTE_TO_SECTION: Partial<Record<RoutePath, SectionTarget>> = {
 
 function resolveRoute(pathname: string): RoutePath | '404' {
   const normalized = pathname.length > 1 && pathname.endsWith('/') ? pathname.slice(0, -1) : pathname;
+  if (normalized.startsWith('/posts/') && normalized.length > '/posts/'.length) {
+    return normalized as RoutePath;
+  }
   return VALID_ROUTES.has(normalized as RoutePath) ? (normalized as RoutePath) : '404';
 }
 
@@ -60,6 +66,8 @@ export default function App() {
   );
   const [siteConfig, setSiteConfig] = useState<SiteContentConfig>(DEFAULT_SITE_CONFIG);
   const [sectionPosts, setSectionPosts] = useState<AdminSectionPost[]>([]);
+  const [homepageBanners, setHomepageBanners] = useState<HomepageBannerItem[]>([]);
+  const [categories, setCategories] = useState<CategoryItem[]>([]);
 
   // Session Bearer tokens kept strictly in React memory (never persisted to localStorage)
   const [creatorToken, setCreatorToken] = useState<string | null>(null);
@@ -85,6 +93,12 @@ export default function App() {
         }
         if (Array.isArray(data?.sectionPosts)) {
           setSectionPosts(data.sectionPosts as AdminSectionPost[]);
+        }
+        if (Array.isArray(data?.homepageBanners)) {
+          setHomepageBanners(data.homepageBanners as HomepageBannerItem[]);
+        }
+        if (Array.isArray(data?.categories)) {
+          setCategories(data.categories as CategoryItem[]);
         }
       })
       .catch(() => {
@@ -124,6 +138,17 @@ export default function App() {
   };
 
   const renderPage = () => {
+    if (route.startsWith('/posts/')) {
+      const slugOrId = decodeURIComponent(route.slice('/posts/'.length));
+      return (
+        <PostDetailPage
+          slugOrId={slugOrId}
+          initialPosts={sectionPosts}
+          onNavigate={navigate}
+        />
+      );
+    }
+
     switch (route) {
       case '/':
         return (
@@ -132,6 +157,8 @@ export default function App() {
             sampleCreators={sampleCreators}
             siteConfig={siteConfig}
             sectionPosts={sectionPosts}
+            homepageBanners={homepageBanners}
+            categories={categories}
           />
         );
       case '/artists':

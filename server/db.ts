@@ -1,470 +1,64 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import crypto from 'node:crypto';
-import { hashPassword, verifyPassword } from './auth.js';
+import {
+  hashPassword,
+  registerSessionValidator,
+  timingSafeCompareStrings,
+  verifyPassword,
+} from './auth.js';
+import {
+  AdminCredentialRecord,
+  AdminSectionPost,
+  ArtistAccountRecord,
+  ArtistSubmissionRecord,
+  CategoryRecord,
+  CreatorAccountRecord,
+  CreatorPostRecord,
+  DatabaseSchema,
+  DEFAULT_CATEGORIES,
+  DEFAULT_SERVER_SITE_CONFIG,
+  HomepageBannerRecord,
+  MediaAssetRecord,
+  mergeSiteConfig,
+  PayoutRecord,
+  PostPublishStatus,
+  PUBLIC_SAMPLE_CREATOR_PROFILES,
+  PublicCreatorProfile,
+  ReviewStatus,
+  SectionTarget,
+  SecurityAuditLogRecord,
+  SiteContentConfig,
+  WithdrawalMethod,
+  WithdrawalPaymentDetails,
+  WithdrawalRequestRecord,
+  WithdrawalStatus,
+} from './dbTypes.js';
+import {
+  DATA_DIR,
+  deletePersistentMediaObject,
+  ensureLocalUploadDir,
+  MediaKind,
+  parseDataUrlToBuffer,
+  storePersistentMediaBuffer,
+  UPLOAD_DIR,
+} from './media.js';
+import { makeSlug } from './security.js';
+import { getSupabaseAdminClient, getSupabaseConfigStatus, probeSupabaseStatus } from './supabase.js';
+import { SupabaseRepo } from './supabaseRepo.js';
 
-export type ReviewStatus = 'pending_review' | 'approved' | 'rejected';
+export * from './dbTypes.js';
+export { UPLOAD_DIR };
 
-export interface AdminCredentialRecord {
-  hash: string;
-  salt: string;
-  claimedAt: string;
-}
-
-export interface CreatorAccountRecord {
-  id: string;
-  referenceId: string;
-  email: string;
-  passwordHash: string;
-  passwordSalt: string;
-  fullName: string;
-  stageName: string;
-  country: string;
-  city: string;
-  whatsapp: string;
-  bio: string;
-  platforms: string[];
-  profileLinks: string;
-  categories: string[];
-  languages: string;
-  payoutMethod: string;
-  payoutDetails: string;
-  ageConfirmed: boolean;
-  isMinorWithGuardianConsent: boolean;
-  guardianName?: string;
-  guardianContact?: string;
-  photoFilename?: string;
-  paidOutUsd: number;
-  manualAdjustmentUsd?: number;
-  accountStatus?: 'active' | 'suspended';
-  adminDashboardNote?: string;
-  createdAt: string;
-}
-
-export interface CreatorPostRecord {
-  id: string;
-  referenceId: string;
-  creatorId: string;
-  creatorStageName: string;
-  title: string;
-  platform: string;
-  contentUrl: string;
-  songOrCampaign: string;
-  notes: string;
-  status: ReviewStatus;
-  adminNote?: string;
-  baseViews: number;
-  liveRatePerSec: number;
-  earningPer1kViewsUsd: number;
-  bonusEarningsUsd: number;
-  approvedAt?: string;
-  createdAt: string;
-}
-
-export interface ArtistAccountRecord {
-  id: string;
-  referenceId: string;
-  email: string;
-  passwordHash: string;
-  passwordSalt: string;
-  artistName: string;
-  stageName: string;
-  country: string;
-  phoneOrWhatsapp: string;
-  socialLinks: string;
-  accountStatus?: 'active' | 'suspended';
-  adminDashboardNote?: string;
-  createdAt: string;
-}
-
-export interface ArtistSubmissionRecord {
-  id: string;
-  referenceId: string;
-  artistId: string;
-  artistStageName: string;
-  artistEmail: string;
-  songTitle: string;
-  contentLink: string;
-  platform: string;
-  objective: string;
-  notes: string;
-  status: ReviewStatus;
-  adminNote?: string;
-  baseViews: number;
-  liveRatePerSec: number;
-  approvedAt?: string;
-  createdAt: string;
-}
-
-export interface PayoutRecord {
-  id: string;
-  referenceId: string;
-  creatorId: string;
-  creatorStageName: string;
-  amountUsd: number;
-  payoutDateLabel: string; // e.g., "26 Dec 2026"
-  method: string;
-  status: 'paid';
-  createdAt: string;
-}
-
-export type WithdrawalMethod = 'mpesa' | 'wire_transfer' | 'paypal';
-export type WithdrawalStatus = 'pending' | 'approved' | 'completed' | 'declined';
-
-export interface WithdrawalPaymentDetails {
-  mpesaFullName?: string;
-  mpesaPhone?: string;
-  mpesaNetwork?: string;
-  bankAccountName?: string;
-  bankName?: string;
-  bankAccountNumber?: string;
-  bankSwiftCode?: string;
-  bankCountry?: string;
-  paypalEmail?: string;
-  paypalAccountName?: string;
-}
-
-export interface WithdrawalRequestRecord {
-  id: string;
-  referenceId: string;
-  creatorId: string;
-  creatorStageName: string;
-  creatorEmail: string;
-  amountUsd: number;
-  method: WithdrawalMethod;
-  paymentDetails: WithdrawalPaymentDetails;
-  creatorNote?: string;
-  status: WithdrawalStatus;
-  adminNote?: string;
-  transactionRef?: string;
-  payoutCycleLabel: string;
-  payoutRecorded?: boolean;
-  createdAt: string;
-  updatedAt?: string;
-}
-
-export interface NewsletterSubscriberRecord {
-  id: string;
-  referenceId: string;
-  email: string;
-  name?: string;
-  source: string;
-  status: 'subscribed' | 'replied';
-  adminNote?: string;
-  createdAt: string;
-}
-
-export type SectionTarget =
-  | 'home'
-  | 'artists'
-  | 'creator-network'
-  | 'featured-creators'
-  | 'industry-partners'
-  | 'sponsorship'
-  | 'support-african-creators'
-  | 'about'
-  | 'contact';
-
-export interface HomePortalCardConfig {
-  id: string;
-  eyebrow: string;
-  title: string;
-  description: string;
-  ctaLabel: string;
-  path: string;
-}
-
-export interface PageCopyConfig {
-  eyebrow: string;
-  title: string;
-  subtitle: string;
-  imageUrl?: string;
-}
-
-export interface SitePagesConfig {
-  artists: PageCopyConfig;
-  creatorNetwork: PageCopyConfig;
-  featuredCreators: PageCopyConfig;
-  industryPartners: PageCopyConfig;
-  sponsorship: PageCopyConfig;
-  supportCreators: PageCopyConfig;
-  about: PageCopyConfig & {
-    visionTitle: string;
-    visionBody: string;
-    missionTitle: string;
-    missionBody: string;
-  };
-  contact: PageCopyConfig & {
-    contactEmail: string;
-  };
-}
-
-export interface SiteContentConfig {
-  heroEyebrow: string;
-  heroTitle: string;
-  heroSubtitle: string;
-  heroImageUrl: string;
-  heroPrimaryBtn: string;
-  heroSecondaryBtn: string;
-  heroTertiaryBtn: string;
-  heroBadgeLeft: string;
-  heroBadgeRight: string;
-  cards: HomePortalCardConfig[];
-  featuredSectionEyebrow: string;
-  featuredSectionTitle: string;
-  officialShowcaseEyebrow: string;
-  officialShowcaseTitle: string;
-  officialShowcaseBody: string;
-  officialShowcaseImageUrl: string;
-  finalCtaTitle: string;
-  finalCtaSubtitle: string;
-  finalCtaPrimaryBtn: string;
-  finalCtaSecondaryBtn: string;
-  footerTagline: string;
-  footerSubtext: string;
-  sponsorshipHeroImageUrl: string;
-  pages: SitePagesConfig;
-}
-
-export interface AdminSectionPost {
-  id: string;
-  section: SectionTarget;
-  badge: string;
-  title: string;
-  description: string;
-  imageUrl?: string;
-  linkLabel?: string;
-  linkUrl?: string;
-  isActive: boolean;
-  createdAt: string;
-}
-
-export interface CollaborationRequestRecord {
-  id: string;
-  referenceId: string;
-  creatorId: string;
-  creatorName: string;
-  requesterName: string;
-  requesterEmail: string;
-  requesterOrganization: string;
-  country: string;
-  collaborationFormat: string;
-  campaignBrief: string;
-  proposedTimeline: string;
-  proposedBudget: string;
-  status: ReviewStatus;
-  adminNote?: string;
-  createdAt: string;
-}
-
-export interface IndustryPartnerRecord {
-  id: string;
-  referenceId: string;
-  organizationName: string;
-  website: string;
-  contactPerson: string;
-  email: string;
-  country: string;
-  organizationType: string;
-  proposedCollaboration: string;
-  additionalInfo: string;
-  status: ReviewStatus;
-  adminNote?: string;
-  createdAt: string;
-}
-
-export interface SponsorshipInquiryRecord {
-  id: string;
-  referenceId: string;
-  companyName: string;
-  contactPerson: string;
-  email: string;
-  country: string;
-  programme: string;
-  proposedBudget: string;
-  message: string;
-  status: ReviewStatus;
-  adminNote?: string;
-  createdAt: string;
-}
-
-export interface ContactMessageRecord {
-  id: string;
-  referenceId: string;
-  inquiryType: string;
-  fullName: string;
-  email: string;
-  organizationOrRole: string;
-  whatsapp?: string;
-  subject: string;
-  message: string;
-  status: 'received' | 'replied' | 'archived';
-  adminNote?: string;
-  repliedAt?: string;
-  createdAt: string;
-}
-
-export interface PublicCreatorProfile {
-  id: string;
-  slug: string;
-  name: string;
-  primaryRole: string;
-  categories: string[];
-  isIllustrativeSample: true;
-  imageUrl?: string;
-  portraitTone: 'gold' | 'cobalt' | 'ember' | 'stone';
-  countryLabel: string;
-  audienceStatsLabel: string;
-  languagesLabel: string;
-  previousCampaignsLabel: string;
-  portfolioSummary: string;
-  availableFormats: string[];
-  safeguardingNote?: string;
-  disclaimer: string;
-}
-
-interface DatabaseSchema {
-  adminCredential: AdminCredentialRecord | null;
-  siteConfig: SiteContentConfig;
-  featured_creators: PublicCreatorProfile[];
-  section_posts: AdminSectionPost[];
-  creator_accounts: CreatorAccountRecord[];
-  creator_posts: CreatorPostRecord[];
-  artist_accounts: ArtistAccountRecord[];
-  artist_submissions: ArtistSubmissionRecord[];
-  payouts: PayoutRecord[];
-  withdrawal_requests: WithdrawalRequestRecord[];
-  collaboration_requests: CollaborationRequestRecord[];
-  industry_partners: IndustryPartnerRecord[];
-  sponsorship_inquiries: SponsorshipInquiryRecord[];
-  contact_messages: ContactMessageRecord[];
-  newsletter_subscribers: NewsletterSubscriberRecord[];
-}
-
-const DATA_DIR = path.resolve(process.cwd(), 'data');
 const DB_FILE = path.join(DATA_DIR, 'vybz-network-db.json');
-export const UPLOAD_DIR = path.join(DATA_DIR, 'uploads');
-
-export const DEFAULT_SERVER_SITE_CONFIG: SiteContentConfig = {
-  heroEyebrow: 'African Creator Economy & Music Platform',
-  heroTitle: 'WE MAKE MUSIC TRAVEL.',
-  heroSubtitle:
-    'Connecting African music, creators, brands and opportunities. Create your account, submit content links, track live counts, and get paid every 26th of the month.',
-  heroImageUrl: '/src/assets/images/hero_african_music_culture_1797023155677.jpg',
-  heroPrimaryBtn: 'Creator Account & Dashboard',
-  heroSecondaryBtn: 'For Artists',
-  heroTertiaryBtn: 'Featured Creators',
-  heroBadgeLeft: 'Monthly Creator Payouts · Every 26th',
-  heroBadgeRight: '15m–24h Link Review · 24/7 Live',
-  cards: [
-    {
-      id: 'card-creators',
-      eyebrow: '01 · Creators',
-      title: 'Creator Profile & Live Earnings',
-      description:
-        'Create your creator account, post campaign links, view your live views and earnings counter, and receive monthly payouts on the 26th of every month.',
-      ctaLabel: 'Open Creator Portal',
-      path: '/creator-network',
-    },
-    {
-      id: 'card-artists',
-      eyebrow: '02 · For Artists',
-      title: '15m–24h Link Review & Live Counts',
-      description:
-        'Submit your music or content link for review. Status stays pending during the 15-minute to 24-hour check, then starts live counting once approved.',
-      ctaLabel: 'Open Artist Portal',
-      path: '/artists',
-    },
-    {
-      id: 'card-partners',
-      eyebrow: '03 · Brands & Sponsors',
-      title: 'Industry Partners & Sponsorship',
-      description:
-        'Collaborate with labels, distributors, brands, and sponsors to fund emerging African creators and coordinated music movement campaigns.',
-      ctaLabel: 'Explore Partnerships',
-      path: '/sponsorship',
-    },
-  ],
-  featuredSectionEyebrow: 'VYBZ Featured Creators',
-  featuredSectionTitle: 'Sample Creator Showcase',
-  officialShowcaseEyebrow: 'Official Brand Identity',
-  officialShowcaseTitle: 'VYBZ NETWORK — Built for African Music & Creators.',
-  officialShowcaseBody:
-    'From studio collaboration to global creator campaigns, VYBZ NETWORK connects emerging and established talent with verified opportunities, transparent 15-minute to 24-hour link checks, and scheduled monthly payouts every 26th.',
-  officialShowcaseImageUrl: '/assets/aistudio/WhatsApp_Image_2026-12-16_at_02.09.27_985cd71c.jpeg',
-  finalCtaTitle: 'Ready to start?',
-  finalCtaSubtitle:
-    'Create your Creator account to track live earnings, or sign in as an Artist to submit your track link for review.',
-  finalCtaPrimaryBtn: 'Create Creator Account',
-  finalCtaSecondaryBtn: 'Submit Artist Link',
-  footerTagline: 'WE MAKE MUSIC TRAVEL.',
-  footerSubtext:
-    'African Creator Economy & Music Opportunities Platform. Creator payouts processed monthly on the 26th of every month.',
-  sponsorshipHeroImageUrl: '/src/assets/images/sponsorship_next_gen_1797023157195.jpg',
-  pages: {
-    artists: {
-      eyebrow: 'For Artists · Accounts & Live Counts',
-      title: 'Submit your music or content link for direct Admin review.',
-      subtitle:
-        'Create your Artist account, submit your release link, wait 15 minutes to 24 hours for verification, and watch real-time live view counts start immediately after approval.',
-    },
-    creatorNetwork: {
-      eyebrow: 'VYBZ Creator Network',
-      title: 'Create your Creator account, post links, and get paid every 26th.',
-      subtitle:
-        'Join African digital creators turning music campaigns and culture into verified live views, transparent earnings, and scheduled monthly payouts on the 26th of every month.',
-    },
-    featuredCreators: {
-      eyebrow: 'Marketplace',
-      title: 'VYBZ FEATURED CREATORS',
-      subtitle:
-        'Explore creative profiles across dance, music entertainment, inspirational storytelling, and comedy — and submit collaboration requests directly to our team.',
-    },
-    industryPartners: {
-      eyebrow: 'Music Industry Partners',
-      title: 'Partner with an organized African creator network.',
-      subtitle:
-        'VYBZ NETWORK collaborates with music companies, rights holders, and live culture businesses across Africa and the diaspora to connect releases with vetted creators.',
-    },
-    sponsorship: {
-      eyebrow: 'Brand & Institutional Sponsorship',
-      title: 'SPONSOR THE NEXT GENERATION',
-      subtitle:
-        'Structured sponsorship programmes enabling companies, brands, and institutions to invest directly in African creators, emerging music talent, and regional creative ecosystems—backed by written agreements and transparent reporting.',
-      imageUrl: '/src/assets/images/sponsorship_next_gen_1797023157195.jpg',
-    },
-    supportCreators: {
-      eyebrow: 'VYBZ Creator Opportunity Fund',
-      title: 'SUPPORT AFRICAN CREATORS',
-      subtitle:
-        'A dedicated community-support initiative designed to expand access, tools, and fair paid opportunities for emerging digital creators across Africa—governed with strict financial transparency.',
-    },
-    about: {
-      eyebrow: 'About VYBZ NETWORK',
-      title: 'An African creator and music opportunities network built on trust and access.',
-      subtitle:
-        'VYBZ NETWORK is designed to bridge the gap between talented African musicians, independent digital creators, music industry companies, and forward-looking sponsors.',
-      visionTitle: 'Vision',
-      visionBody:
-        'A connected African creative economy where music travels across borders naturally and digital creators of every tier earn fairly from culture.',
-      missionTitle: 'Mission',
-      missionBody:
-        'To provide accessible music promotion infrastructure for artists, structured paid opportunities for creators, and accountable collaboration rails for labels, partners, and sponsors.',
-    },
-    contact: {
-      eyebrow: 'Contact VYBZ NETWORK',
-      title: 'Direct inquiries for artists, creators, partners, and sponsors.',
-      subtitle:
-        'Route your message to the appropriate desk below and our team will respond directly via email.',
-      contactEmail: 'hello@vybznetwork.com',
-    },
-  },
-};
 
 const EMPTY_DB: DatabaseSchema = {
   adminCredential: null,
   siteConfig: DEFAULT_SERVER_SITE_CONFIG,
-  featured_creators: [],
+  categories: DEFAULT_CATEGORIES.map((c) => ({ ...c })),
+  media_assets: [],
+  homepage_banners: [],
+  featured_creators: PUBLIC_SAMPLE_CREATOR_PROFILES.map((p) => ({ ...p })),
   section_posts: [],
   creator_accounts: [],
   creator_posts: [],
@@ -477,159 +71,95 @@ const EMPTY_DB: DatabaseSchema = {
   sponsorship_inquiries: [],
   contact_messages: [],
   newsletter_subscribers: [],
+  security_audit_logs: [],
 };
 
-export const PUBLIC_SAMPLE_CREATOR_PROFILES: PublicCreatorProfile[] = [
-  {
-    id: 'sample-baby-passion',
-    slug: 'baby-passion',
-    name: 'Baby Passion',
-    primaryRole: 'Dance / Entertainment',
-    categories: ['Dance', 'Entertainment'],
-    isIllustrativeSample: true,
-    imageUrl: '/src/assets/images/creator_sample_dance_1797023155642.jpg',
-    portraitTone: 'gold',
-    countryLabel: 'Verified upon official onboarding',
-    audienceStatsLabel: 'Verified analytics pending profile confirmation',
-    languagesLabel: 'Provided upon profile verification',
-    previousCampaignsLabel: 'Illustrative profile — no prior VYBZ campaigns claimed',
-    portfolioSummary:
-      'Sample showcase profile illustrating choreography-led music rollout formats, dance challenge creation, and short-form visual storytelling.',
-    availableFormats: [
-      'Choreography Challenge Lead',
-      'Featured Music Video Appearance',
-      'Custom Sound Launch Collaboration',
-    ],
-    safeguardingNote:
-      'Subject to official profile verification, direct talent agreement, and guardian consent compliance where applicable.',
-    disclaimer:
-      'Illustrative sample profile only. Does not indicate confirmed membership, endorsement, availability, or pricing.',
-  },
-  {
-    id: 'sample-t-afrokid',
-    slug: 't-afrokid',
-    name: 'T_Afrokid',
-    primaryRole: 'Dance / Inspirational Content',
-    categories: ['Dance', 'Inspirational Content'],
-    isIllustrativeSample: true,
-    imageUrl: '/src/assets/images/creator_sample_music_style_1797023156515.jpg',
-    portraitTone: 'cobalt',
-    countryLabel: 'Verified upon official onboarding',
-    audienceStatsLabel: 'Verified analytics pending profile confirmation',
-    languagesLabel: 'Provided upon profile verification',
-    previousCampaignsLabel: 'Illustrative profile — no prior VYBZ campaigns claimed',
-    portfolioSummary:
-      'Sample showcase profile illustrating movement storytelling, uplifting community narratives, and artist release integrations.',
-    availableFormats: [
-      'Inspirational Story Reel',
-      'Original Movement Piece',
-      'Cross-Border Artist Spotlight',
-    ],
-    safeguardingNote:
-      'All collaborations involving minors require verified parent/guardian written consent and safeguarding review.',
-    disclaimer:
-      'Illustrative sample profile only. Does not indicate confirmed membership, endorsement, availability, or pricing.',
-  },
-  {
-    id: 'sample-zayra-baby',
-    slug: 'zayra-baby',
-    name: 'Zayra Baby',
-    primaryRole: 'Dance / Entertainment',
-    categories: ['Dance', 'Entertainment'],
-    isIllustrativeSample: true,
-    portraitTone: 'stone',
-    countryLabel: 'Verified upon official onboarding',
-    audienceStatsLabel: 'Verified analytics pending profile confirmation',
-    languagesLabel: 'Provided upon profile verification',
-    previousCampaignsLabel: 'Illustrative profile — no prior VYBZ campaigns claimed',
-    portfolioSummary:
-      'Sample showcase profile illustrating high-energy Afro-fusion dance interpretation, duet formats, and release-week entertainment clips.',
-    availableFormats: [
-      'Release-Week Dance Integration',
-      'Creator Duet & Remix Series',
-      'Brand & Artist Visual Feature',
-    ],
-    safeguardingNote:
-      'All youth talent profiles require documented guardian authorization and age-appropriate deliverables before any booking review.',
-    disclaimer:
-      'Illustrative sample profile only. Does not indicate confirmed membership, endorsement, availability, or pricing.',
-  },
-  {
-    id: 'sample-tenge-tenge',
-    slug: 'tenge-tenge',
-    name: 'Tenge Tenge',
-    primaryRole: 'Comedy / Entertainment',
-    categories: ['Comedy', 'Entertainment'],
-    isIllustrativeSample: true,
-    imageUrl: '/src/assets/images/creator_sample_comedy_1797023157312.jpg',
-    portraitTone: 'ember',
-    countryLabel: 'Verified upon official onboarding',
-    audienceStatsLabel: 'Verified analytics pending profile confirmation',
-    languagesLabel: 'Provided upon profile verification',
-    previousCampaignsLabel: 'Illustrative profile — no prior VYBZ campaigns claimed',
-    portfolioSummary:
-      'Sample showcase profile illustrating character-driven comedy skits, cultural commentary, and organic soundtrack integration.',
-    availableFormats: [
-      'Original Comedy Skit with Track Audio',
-      'Character Reaction Integration',
-      'Negotiated Campaign Feature',
-    ],
-    safeguardingNote:
-      'Bookings are reviewed manually for creator availability, scope, safeguarding compliance, and individually negotiated rates.',
-    disclaimer:
-      'Illustrative sample profile only. Does not indicate confirmed membership, endorsement, availability, or pricing.',
-  },
-];
+let writeQueue: Promise<void> = Promise.resolve();
 
-function ensureStorage(): void {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-  }
-  if (!fs.existsSync(UPLOAD_DIR)) {
-    fs.mkdirSync(UPLOAD_DIR, { recursive: true });
-  }
+function enqueueMutation<T>(task: () => Promise<T>): Promise<T> {
+  const run = writeQueue.then(task, task);
+  writeQueue = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
+
+async function getRepo(): Promise<SupabaseRepo | null> {
+  const client = getSupabaseAdminClient();
+  if (!client) return null;
+  const probe = await probeSupabaseStatus();
+  return probe.schemaReady ? new SupabaseRepo(client) : null;
+}
+
+function ensureLocalStorage(): void {
+  ensureLocalUploadDir();
   if (!fs.existsSync(DB_FILE)) {
     fs.writeFileSync(DB_FILE, JSON.stringify(EMPTY_DB, null, 2), 'utf8');
   }
 }
 
-function mergeSiteConfig(
-  base: SiteContentConfig,
-  incoming?: Partial<SiteContentConfig>,
-): SiteContentConfig {
-  const incPages = (incoming?.pages || {}) as Partial<SitePagesConfig>;
+function normalizeSectionPost(raw: Partial<AdminSectionPost>): AdminSectionPost {
+  const status: PostPublishStatus =
+    raw.status === 'draft' || raw.status === 'archived' || raw.status === 'published'
+      ? raw.status
+      : raw.isActive === false
+        ? 'draft'
+        : 'published';
+  const createdAt = raw.createdAt || new Date().toISOString();
   return {
-    ...base,
-    ...(incoming || {}),
-    cards:
-      Array.isArray(incoming?.cards) && incoming.cards.length > 0 ? incoming.cards : base.cards,
-    pages: {
-      artists: { ...base.pages.artists, ...(incPages.artists || {}) },
-      creatorNetwork: { ...base.pages.creatorNetwork, ...(incPages.creatorNetwork || {}) },
-      featuredCreators: { ...base.pages.featuredCreators, ...(incPages.featuredCreators || {}) },
-      industryPartners: { ...base.pages.industryPartners, ...(incPages.industryPartners || {}) },
-      sponsorship: { ...base.pages.sponsorship, ...(incPages.sponsorship || {}) },
-      supportCreators: { ...base.pages.supportCreators, ...(incPages.supportCreators || {}) },
-      about: { ...base.pages.about, ...(incPages.about || {}) },
-      contact: { ...base.pages.contact, ...(incPages.contact || {}) },
-    },
+    id: raw.id || crypto.randomUUID(),
+    slug: raw.slug || makeSlug(raw.title || 'post', 'post'),
+    section: (raw.section || 'home') as SectionTarget,
+    badge: raw.badge || 'Featured Update',
+    title: raw.title || 'Untitled',
+    description: raw.description || '',
+    body: raw.body || undefined,
+    categoryId: raw.categoryId || undefined,
+    categoryName: raw.categoryName || undefined,
+    tags: Array.isArray(raw.tags) ? raw.tags : [],
+    featuredImageId: raw.featuredImageId || undefined,
+    imageUrl: raw.imageUrl || undefined,
+    videoAssetId: raw.videoAssetId || undefined,
+    videoUrl: raw.videoUrl || undefined,
+    linkLabel: raw.linkLabel || undefined,
+    linkUrl: raw.linkUrl || undefined,
+    status,
+    isActive: status === 'published' && raw.isActive !== false,
+    isFeatured: Boolean(raw.isFeatured),
+    publishedAt: raw.publishedAt || (status === 'published' ? createdAt : undefined),
+    createdAt,
+    updatedAt: raw.updatedAt || createdAt,
   };
 }
 
-function readDb(): DatabaseSchema {
-  ensureStorage();
+function readLocalDb(): DatabaseSchema {
+  ensureLocalStorage();
   try {
     const raw = fs.readFileSync(DB_FILE, 'utf8');
     const parsed = JSON.parse(raw) as Partial<DatabaseSchema>;
     const mergedConfig = mergeSiteConfig(DEFAULT_SERVER_SITE_CONFIG, parsed.siteConfig);
     return {
-      adminCredential: parsed.adminCredential ?? null,
+      adminCredential: parsed.adminCredential
+        ? {
+            ...parsed.adminCredential,
+            tokenVersion: parsed.adminCredential.tokenVersion || 1,
+          }
+        : null,
       siteConfig: mergedConfig,
+      categories:
+        Array.isArray(parsed.categories) && parsed.categories.length > 0
+          ? parsed.categories
+          : DEFAULT_CATEGORIES.map((c) => ({ ...c })),
+      media_assets: Array.isArray(parsed.media_assets) ? parsed.media_assets : [],
+      homepage_banners: Array.isArray(parsed.homepage_banners) ? parsed.homepage_banners : [],
       featured_creators:
         Array.isArray(parsed.featured_creators) && parsed.featured_creators.length > 0
           ? parsed.featured_creators
           : PUBLIC_SAMPLE_CREATOR_PROFILES.map((p) => ({ ...p })),
-      section_posts: Array.isArray(parsed.section_posts) ? parsed.section_posts : [],
+      section_posts: Array.isArray(parsed.section_posts)
+        ? parsed.section_posts.map(normalizeSectionPost)
+        : [],
       creator_accounts: Array.isArray(parsed.creator_accounts) ? parsed.creator_accounts : [],
       creator_posts: Array.isArray(parsed.creator_posts) ? parsed.creator_posts : [],
       artist_accounts: Array.isArray(parsed.artist_accounts) ? parsed.artist_accounts : [],
@@ -647,25 +177,99 @@ function readDb(): DatabaseSchema {
       newsletter_subscribers: Array.isArray(parsed.newsletter_subscribers)
         ? parsed.newsletter_subscribers
         : [],
+      security_audit_logs: Array.isArray(parsed.security_audit_logs)
+        ? parsed.security_audit_logs
+        : [],
     };
   } catch {
     return {
       ...EMPTY_DB,
+      categories: DEFAULT_CATEGORIES.map((c) => ({ ...c })),
       featured_creators: PUBLIC_SAMPLE_CREATOR_PROFILES.map((p) => ({ ...p })),
     };
   }
 }
 
-function writeDb(data: DatabaseSchema): void {
-  ensureStorage();
+function writeLocalDb(data: DatabaseSchema): void {
+  ensureLocalStorage();
   const tempFile = `${DB_FILE}.${crypto.randomBytes(4).toString('hex')}.tmp`;
   fs.writeFileSync(tempFile, JSON.stringify(data, null, 2), 'utf8');
   fs.renameSync(tempFile, DB_FILE);
 }
 
+async function readDb(): Promise<DatabaseSchema> {
+  const repo = await getRepo();
+  if (repo) {
+    return repo.readFullDatabase();
+  }
+  return readLocalDb();
+}
+
 function makeRef(prefix: string): string {
   const token = crypto.randomBytes(3).toString('hex').toUpperCase();
   return `VYBZ-${prefix}-${token}`;
+}
+
+export async function getPersistenceDiagnostics() {
+  const supa = getSupabaseConfigStatus();
+  const probe = await probeSupabaseStatus();
+  return {
+    mode: probe.schemaReady ? ('supabase' as const) : ('local_fallback' as const),
+    supabaseConfigured: supa.configured,
+    supabaseSchemaReady: probe.schemaReady,
+    diagnosticReason: probe.reason,
+    hasSupabaseUrl: supa.hasUrl,
+    hasSupabaseAnonKey: supa.hasAnonKey,
+    hasSupabaseServiceRoleKey: supa.hasServiceRoleKey,
+    mediaBucket: supa.bucket,
+  };
+}
+
+// Register server-side session validation (token revocation & suspended account blocking)
+registerSessionValidator(async (payload) => {
+  if (payload.role === 'admin') {
+    const repo = await getRepo();
+    const cred = repo ? await repo.getAdminCredential() : readLocalDb().adminCredential;
+    const currentVer = cred?.tokenVersion || 1;
+    if (typeof payload.ver === 'number' && payload.ver !== currentVer) {
+      return false;
+    }
+    return true;
+  }
+  const db = await readDb();
+  if (payload.role === 'creator') {
+    const acc = db.creator_accounts.find((c) => c.id === payload.sub);
+    return Boolean(acc && (acc.accountStatus || 'active') !== 'suspended');
+  }
+  if (payload.role === 'artist') {
+    const acc = db.artist_accounts.find((a) => a.id === payload.sub);
+    return Boolean(acc && (acc.accountStatus || 'active') !== 'suspended');
+  }
+  return false;
+});
+
+export async function logSecurityEvent(entry: Omit<SecurityAuditLogRecord, 'id' | 'createdAt'>): Promise<void> {
+  try {
+    const repo = await getRepo();
+    if (repo) {
+      await repo.insertSecurityLog(entry);
+      return;
+    }
+    await enqueueMutation(async () => {
+      const db = readLocalDb();
+      db.security_audit_logs.unshift({
+        id: crypto.randomUUID(),
+        ...entry,
+        createdAt: new Date().toISOString(),
+      });
+      if (db.security_audit_logs.length > 300) {
+        db.security_audit_logs = db.security_audit_logs.slice(0, 300);
+      }
+      writeLocalDb(db);
+    });
+  } catch {
+    // Audit logging must never crash primary request handling
+  }
 }
 
 export function computeLiveViews(item: {
@@ -717,95 +321,280 @@ export function getNext26thPayoutInfo(): {
   };
 }
 
-export function savePhotoUpload(
+// ---------- MEDIA ASSETS & PERSISTENT STORAGE ----------
+
+export async function saveUploadedMedia(params: {
+  buffer: Buffer;
+  declaredMime?: string;
+  hint: string;
+  originalFilename?: string;
+  altText?: string;
+  uploadedBy?: string;
+  allowedKind?: MediaKind;
+}): Promise<{ asset: MediaAssetRecord; storageProvider: 'supabase' | 'local_fallback' }> {
+  const stored = await storePersistentMediaBuffer({
+    buffer: params.buffer,
+    declaredMime: params.declaredMime,
+    hint: params.hint,
+    originalFilename: params.originalFilename,
+    allowedKind: params.allowedKind,
+  });
+
+  try {
+    const repo = await getRepo();
+    if (repo) {
+      const asset = await repo.insertMediaAsset({
+        bucket: stored.bucket,
+        storagePath: stored.storagePath,
+        publicUrl: stored.publicUrl,
+        mediaType: stored.mediaType,
+        mimeType: stored.mimeType,
+        sizeBytes: stored.sizeBytes,
+        originalFilename: params.originalFilename,
+        altText: params.altText,
+        uploadedBy: params.uploadedBy || 'admin',
+      });
+      return { asset, storageProvider: stored.storageProvider };
+    }
+
+    const asset = await enqueueMutation(async () => {
+      const db = readLocalDb();
+      const created: MediaAssetRecord = {
+        id: crypto.randomUUID(),
+        bucket: stored.bucket,
+        storagePath: stored.storagePath,
+        publicUrl: stored.publicUrl,
+        mediaType: stored.mediaType,
+        mimeType: stored.mimeType,
+        sizeBytes: stored.sizeBytes,
+        originalFilename: params.originalFilename,
+        altText: params.altText,
+        uploadedBy: params.uploadedBy || 'admin',
+        createdAt: new Date().toISOString(),
+      };
+      db.media_assets.unshift(created);
+      writeLocalDb(db);
+      return created;
+    });
+
+    return { asset, storageProvider: stored.storageProvider };
+  } catch (err) {
+    // Roll back storage upload if DB metadata insert failed
+    await deletePersistentMediaObject(stored.bucket, stored.storagePath).catch(() => undefined);
+    throw err;
+  }
+}
+
+export async function savePhotoUpload(
   base64DataUrl: string | undefined,
   creatorSlugHint: string,
-): string | undefined {
-  if (!base64DataUrl || typeof base64DataUrl !== 'string') return undefined;
-  const match = base64DataUrl.match(/^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/);
-  if (!match) {
-    throw new Error('Invalid profile image format. Upload a JPEG, PNG, or WebP image.');
+): Promise<{ assetId?: string; publicUrl?: string; filename?: string }> {
+  if (!base64DataUrl || typeof base64DataUrl !== 'string') return {};
+  const { buffer, spec } = parseDataUrlToBuffer(base64DataUrl, 'image');
+  const { asset } = await saveUploadedMedia({
+    buffer,
+    declaredMime: spec.mimeType,
+    hint: creatorSlugHint,
+    uploadedBy: 'creator-registration',
+    allowedKind: 'image',
+  });
+  return {
+    assetId: asset.id,
+    publicUrl: asset.publicUrl,
+    filename: path.basename(asset.storagePath),
+  };
+}
+
+function findMediaReferences(db: DatabaseSchema, asset: MediaAssetRecord): string[] {
+  const refs: string[] = [];
+  const matchesUrl = (url?: string) => Boolean(url && url === asset.publicUrl);
+
+  if (matchesUrl(db.siteConfig.heroImageUrl)) refs.push('Site Hero Banner');
+  if (matchesUrl(db.siteConfig.officialShowcaseImageUrl)) refs.push('Official Brand Showcase');
+  if (matchesUrl(db.siteConfig.sponsorshipHeroImageUrl)) refs.push('Sponsorship Hero');
+
+  for (const [pageKey, pageCfg] of Object.entries(db.siteConfig.pages || {})) {
+    if (matchesUrl((pageCfg as { imageUrl?: string })?.imageUrl)) {
+      refs.push(`Page Header (${pageKey})`);
+    }
   }
-  const mime = match[1];
-  const ext = mime === 'image/png' ? 'png' : mime === 'image/webp' ? 'webp' : 'jpg';
-  const buffer = Buffer.from(match[2], 'base64');
-  if (buffer.byteLength > 2 * 1024 * 1024) {
-    throw new Error('Profile photo exceeds the 2 MB maximum upload size.');
+  for (const b of db.homepage_banners) {
+    if (b.mediaAssetId === asset.id || b.videoAssetId === asset.id || matchesUrl(b.imageUrl) || matchesUrl(b.videoUrl)) {
+      refs.push(`Banner: ${b.title}`);
+    }
   }
-  ensureStorage();
-  const safeHint = creatorSlugHint.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24) || 'creator';
-  const filename = `${safeHint}-${Date.now()}-${crypto.randomBytes(3).toString('hex')}.${ext}`;
-  const resolved = path.resolve(UPLOAD_DIR, filename);
-  if (!resolved.startsWith(UPLOAD_DIR + path.sep)) {
-    throw new Error('Invalid upload path.');
+  for (const p of db.section_posts) {
+    if (
+      p.featuredImageId === asset.id ||
+      p.videoAssetId === asset.id ||
+      matchesUrl(p.imageUrl) ||
+      matchesUrl(p.videoUrl)
+    ) {
+      refs.push(`Post: ${p.title}`);
+    }
   }
-  fs.writeFileSync(resolved, buffer);
-  return filename;
+  for (const fc of db.featured_creators) {
+    if (fc.mediaAssetId === asset.id || matchesUrl(fc.imageUrl)) {
+      refs.push(`Featured Creator: ${fc.name}`);
+    }
+  }
+  for (const c of db.creator_accounts) {
+    if (c.photoAssetId === asset.id || matchesUrl(c.photoUrl)) {
+      refs.push(`Creator Profile: ${c.stageName}`);
+    }
+  }
+  return refs;
+}
+
+export async function listMediaAssets() {
+  const db = await readDb();
+  return db.media_assets
+    .slice()
+    .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+    .map((asset) => ({
+      ...asset,
+      usedIn: findMediaReferences(db, asset),
+    }));
+}
+
+export async function deleteMediaAssetSafe(assetId: string, force = false): Promise<boolean> {
+  const db = await readDb();
+  const asset = db.media_assets.find((m) => m.id === assetId);
+  if (!asset) return false;
+
+  const usedIn = findMediaReferences(db, asset);
+  if (usedIn.length > 0 && !force) {
+    throw new Error(
+      `Cannot delete media while still referenced by: ${usedIn.slice(0, 4).join(', ')}. Replace or detach it first.`,
+    );
+  }
+
+  const repo = await getRepo();
+  if (repo) {
+    await repo.deleteMediaAsset(asset.id);
+    await deletePersistentMediaObject(asset.bucket, asset.storagePath);
+    return true;
+  }
+
+  await enqueueMutation(async () => {
+    const local = readLocalDb();
+    local.media_assets = local.media_assets.filter((m) => m.id !== asset.id);
+    writeLocalDb(local);
+  });
+  await deletePersistentMediaObject(asset.bucket, asset.storagePath);
+  return true;
 }
 
 // ---------- ADMIN AUTH ----------
 
-export function getAdminSetupStatus(): { configured: boolean; usesEnvSecret: boolean } {
-  const db = readDb();
-  if (db.adminCredential) {
-    return { configured: true, usesEnvSecret: false };
+export async function getAdminSetupStatus(): Promise<{
+  configured: boolean;
+  usesEnvSecret: boolean;
+  tokenVersion: number;
+}> {
+  const repo = await getRepo();
+  const cred = repo ? await repo.getAdminCredential() : readLocalDb().adminCredential;
+  if (cred) {
+    return { configured: true, usesEnvSecret: false, tokenVersion: cred.tokenVersion || 1 };
   }
   const envPass = (process.env.ADMIN_PASSCODE || '').trim();
   if (envPass.length > 0) {
-    return { configured: true, usesEnvSecret: true };
+    return { configured: true, usesEnvSecret: true, tokenVersion: 1 };
   }
-  return { configured: false, usesEnvSecret: false };
+  return { configured: false, usesEnvSecret: false, tokenVersion: 1 };
 }
 
-export function claimFirstRunAdminPasscode(passcode: string): void {
-  const db = readDb();
+export async function claimFirstRunAdminPasscode(passcode: string): Promise<AdminCredentialRecord> {
+  const repo = await getRepo();
+  const existingCred = repo ? await repo.getAdminCredential() : readLocalDb().adminCredential;
   const envPass = (process.env.ADMIN_PASSCODE || '').trim();
-  if (db.adminCredential || envPass.length > 0) {
+  if (existingCred || envPass.length > 0) {
     throw new Error('Admin password is already configured. Please sign in.');
   }
   const { hash, salt } = hashPassword(passcode);
-  db.adminCredential = {
+  const cred: AdminCredentialRecord = {
     hash,
     salt,
+    tokenVersion: 1,
     claimedAt: new Date().toISOString(),
   };
-  writeDb(db);
+
+  if (repo) {
+    await repo.saveAdminCredential(cred);
+    return cred;
+  }
+
+  return enqueueMutation(async () => {
+    const db = readLocalDb();
+    if (db.adminCredential) {
+      throw new Error('Admin password is already configured. Please sign in.');
+    }
+    db.adminCredential = cred;
+    writeLocalDb(db);
+    return cred;
+  });
 }
 
-export function verifyAdminPasscode(passcode: string): boolean {
-  const db = readDb();
-  if (db.adminCredential) {
-    return verifyPassword(passcode, db.adminCredential.hash, db.adminCredential.salt);
+export async function verifyAdminPasscode(passcode: string): Promise<{ valid: boolean; tokenVersion: number }> {
+  const repo = await getRepo();
+  const cred = repo ? await repo.getAdminCredential() : readLocalDb().adminCredential;
+  if (cred) {
+    return {
+      valid: verifyPassword(passcode, cred.hash, cred.salt),
+      tokenVersion: cred.tokenVersion || 1,
+    };
   }
   const envPass = (process.env.ADMIN_PASSCODE || '').trim();
   if (envPass.length > 0) {
-    const a = Buffer.from(passcode, 'utf8');
-    const b = Buffer.from(envPass, 'utf8');
-    return a.length === b.length && crypto.timingSafeEqual(a, b);
+    return {
+      valid: timingSafeCompareStrings(passcode, envPass),
+      tokenVersion: 1,
+    };
   }
-  return false;
+  return { valid: false, tokenVersion: 1 };
 }
 
-export function changeAdminPasscode(currentPassword: string, newPassword: string): void {
-  if (!verifyAdminPasscode(currentPassword)) {
+export async function changeAdminPasscode(
+  currentPassword: string,
+  newPassword: string,
+): Promise<AdminCredentialRecord> {
+  const check = await verifyAdminPasscode(currentPassword);
+  if (!check.valid) {
     throw new Error('Current admin password is incorrect.');
   }
-  if (newPassword.trim().length < 6) {
-    throw new Error('New admin password must be at least 6 characters.');
+  if (newPassword.trim().length < 8) {
+    throw new Error('New admin password must be at least 8 characters.');
   }
-  const db = readDb();
   const { hash, salt } = hashPassword(newPassword.trim());
-  db.adminCredential = {
+  const nextCred: AdminCredentialRecord = {
     hash,
     salt,
+    tokenVersion: (check.tokenVersion || 1) + 1,
     claimedAt: new Date().toISOString(),
   };
-  writeDb(db);
+
+  const repo = await getRepo();
+  if (repo) {
+    await repo.saveAdminCredential(nextCred);
+    return nextCred;
+  }
+
+  return enqueueMutation(async () => {
+    const db = readLocalDb();
+    db.adminCredential = nextCred;
+    writeLocalDb(db);
+    return nextCred;
+  });
 }
 
 // ---------- CREATOR ACCOUNTS & POSTS ----------
 
 export function sanitizeCreatorProfile(c: CreatorAccountRecord) {
+  const resolvedPhotoUrl = c.photoUrl
+    ? c.photoUrl
+    : c.photoFilename
+      ? `/api/uploads/${c.photoFilename}`
+      : undefined;
   return {
     id: c.id,
     referenceId: c.referenceId,
@@ -824,7 +613,7 @@ export function sanitizeCreatorProfile(c: CreatorAccountRecord) {
     payoutDetails: c.payoutDetails,
     ageConfirmed: c.ageConfirmed,
     isMinorWithGuardianConsent: c.isMinorWithGuardianConsent,
-    photoUrl: c.photoFilename ? `/api/uploads/${c.photoFilename}` : undefined,
+    photoUrl: resolvedPhotoUrl,
     paidOutUsd: c.paidOutUsd,
     manualAdjustmentUsd: Number((c.manualAdjustmentUsd || 0).toFixed(2)),
     accountStatus: c.accountStatus || 'active',
@@ -860,7 +649,7 @@ function computeCreatorBalances(
   };
 }
 
-export function registerCreatorAccount(input: {
+export async function registerCreatorAccount(input: {
   email: string;
   password: string;
   fullName: string;
@@ -881,15 +670,16 @@ export function registerCreatorAccount(input: {
   guardianContact?: string;
   photoDataUrl?: string;
 }) {
-  const db = readDb();
+  const db = await readDb();
   const normalizedEmail = input.email.toLowerCase();
   if (db.creator_accounts.some((c) => c.email.toLowerCase() === normalizedEmail)) {
     throw new Error('An account with this email already exists. Please sign in.');
   }
   const { hash, salt } = hashPassword(input.password);
-  const photoFilename = savePhotoUpload(input.photoDataUrl, input.stageName || input.fullName);
-  const record: CreatorAccountRecord = {
-    id: crypto.randomUUID(),
+  const uploadedPhoto = await savePhotoUpload(input.photoDataUrl, input.stageName || input.fullName);
+
+  const repo = await getRepo();
+  const baseRecord: Omit<CreatorAccountRecord, 'id' | 'createdAt'> = {
     referenceId: makeRef('CRT'),
     email: normalizedEmail,
     passwordHash: hash,
@@ -910,27 +700,50 @@ export function registerCreatorAccount(input: {
     isMinorWithGuardianConsent: input.isMinorWithGuardianConsent,
     guardianName: input.guardianName,
     guardianContact: input.guardianContact,
-    photoFilename,
+    photoAssetId: uploadedPhoto.assetId,
+    photoUrl: uploadedPhoto.publicUrl,
+    photoFilename: uploadedPhoto.filename,
     paidOutUsd: 0,
-    createdAt: new Date().toISOString(),
+    manualAdjustmentUsd: 0,
+    accountStatus: 'active',
   };
-  db.creator_accounts.push(record);
-  writeDb(db);
-  return sanitizeCreatorProfile(record);
+
+  if (repo) {
+    const created = await repo.insertCreatorAccount(baseRecord);
+    return sanitizeCreatorProfile(created);
+  }
+
+  return enqueueMutation(async () => {
+    const local = readLocalDb();
+    if (local.creator_accounts.some((c) => c.email.toLowerCase() === normalizedEmail)) {
+      throw new Error('An account with this email already exists. Please sign in.');
+    }
+    const created: CreatorAccountRecord = {
+      id: crypto.randomUUID(),
+      ...baseRecord,
+      createdAt: new Date().toISOString(),
+    };
+    local.creator_accounts.push(created);
+    writeLocalDb(local);
+    return sanitizeCreatorProfile(created);
+  });
 }
 
-export function authenticateCreator(email: string, password: string) {
-  const db = readDb();
+export async function authenticateCreator(email: string, password: string) {
+  const db = await readDb();
   const account = db.creator_accounts.find(
     (c) => c.email.toLowerCase() === email.toLowerCase(),
   );
   if (!account || !verifyPassword(password, account.passwordHash, account.passwordSalt)) {
     return null;
   }
+  if ((account.accountStatus || 'active') === 'suspended') {
+    throw new Error('This creator account is currently suspended. Contact VYBZ NETWORK Admin.');
+  }
   return sanitizeCreatorProfile(account);
 }
 
-export function updateCreatorProfile(
+export async function updateCreatorProfile(
   creatorId: string,
   updates: {
     stageName?: string;
@@ -943,22 +756,39 @@ export function updateCreatorProfile(
     payoutDetails?: string;
   },
 ) {
-  const db = readDb();
-  const account = db.creator_accounts.find((c) => c.id === creatorId);
-  if (!account) return null;
-  if (updates.stageName) account.stageName = updates.stageName;
-  if (updates.city) account.city = updates.city;
-  if (updates.whatsapp) account.whatsapp = updates.whatsapp;
-  if (updates.bio !== undefined) account.bio = updates.bio;
-  if (updates.languages !== undefined) account.languages = updates.languages;
-  if (updates.profileLinks !== undefined) account.profileLinks = updates.profileLinks;
-  if (updates.payoutMethod !== undefined) account.payoutMethod = updates.payoutMethod;
-  if (updates.payoutDetails !== undefined) account.payoutDetails = updates.payoutDetails;
-  writeDb(db);
-  return sanitizeCreatorProfile(account);
+  const repo = await getRepo();
+  if (repo) {
+    const patch: Record<string, unknown> = {};
+    if (updates.stageName) patch.stage_name = updates.stageName;
+    if (updates.city) patch.city = updates.city;
+    if (updates.whatsapp) patch.whatsapp = updates.whatsapp;
+    if (updates.bio !== undefined) patch.bio = updates.bio;
+    if (updates.languages !== undefined) patch.languages = updates.languages;
+    if (updates.profileLinks !== undefined) patch.profile_links = updates.profileLinks;
+    if (updates.payoutMethod !== undefined) patch.payout_method = updates.payoutMethod;
+    if (updates.payoutDetails !== undefined) patch.payout_details = updates.payoutDetails;
+    const updated = await repo.updateCreatorAccount(creatorId, patch);
+    return updated ? sanitizeCreatorProfile(updated) : null;
+  }
+
+  return enqueueMutation(async () => {
+    const db = readLocalDb();
+    const account = db.creator_accounts.find((c) => c.id === creatorId);
+    if (!account) return null;
+    if (updates.stageName) account.stageName = updates.stageName;
+    if (updates.city) account.city = updates.city;
+    if (updates.whatsapp) account.whatsapp = updates.whatsapp;
+    if (updates.bio !== undefined) account.bio = updates.bio;
+    if (updates.languages !== undefined) account.languages = updates.languages;
+    if (updates.profileLinks !== undefined) account.profileLinks = updates.profileLinks;
+    if (updates.payoutMethod !== undefined) account.payoutMethod = updates.payoutMethod;
+    if (updates.payoutDetails !== undefined) account.payoutDetails = updates.payoutDetails;
+    writeLocalDb(db);
+    return sanitizeCreatorProfile(account);
+  });
 }
 
-export function createCreatorPost(input: {
+export async function createCreatorPost(input: {
   creatorId: string;
   title: string;
   platform: string;
@@ -966,13 +796,13 @@ export function createCreatorPost(input: {
   songOrCampaign: string;
   notes: string;
 }) {
-  const db = readDb();
+  const db = await readDb();
   const account = db.creator_accounts.find((c) => c.id === input.creatorId);
   if (!account) {
     throw new Error('Creator account not found.');
   }
-  const post: CreatorPostRecord = {
-    id: crypto.randomUUID(),
+
+  const basePost: Omit<CreatorPostRecord, 'id' | 'createdAt'> = {
     referenceId: makeRef('PST'),
     creatorId: account.id,
     creatorStageName: account.stageName,
@@ -986,19 +816,29 @@ export function createCreatorPost(input: {
     liveRatePerSec: 0,
     earningPer1kViewsUsd: 1.5,
     bonusEarningsUsd: 0,
-    createdAt: new Date().toISOString(),
   };
-  db.creator_posts.push(post);
-  writeDb(db);
-  return {
-    ...post,
-    liveViews: 0,
-    earningsUsd: 0,
-  };
+
+  const repo = await getRepo();
+  if (repo) {
+    const post = await repo.insertCreatorPost(basePost);
+    return { ...post, liveViews: 0, earningsUsd: 0 };
+  }
+
+  return enqueueMutation(async () => {
+    const local = readLocalDb();
+    const post: CreatorPostRecord = {
+      id: crypto.randomUUID(),
+      ...basePost,
+      createdAt: new Date().toISOString(),
+    };
+    local.creator_posts.push(post);
+    writeLocalDb(local);
+    return { ...post, liveViews: 0, earningsUsd: 0 };
+  });
 }
 
-export function getCreatorDashboardData(creatorId: string) {
-  const db = readDb();
+export async function getCreatorDashboardData(creatorId: string) {
+  const db = await readDb();
   const account = db.creator_accounts.find((c) => c.id === creatorId);
   if (!account) return null;
 
@@ -1042,14 +882,14 @@ export function getCreatorDashboardData(creatorId: string) {
   };
 }
 
-export function createCreatorWithdrawalRequest(input: {
+export async function createCreatorWithdrawalRequest(input: {
   creatorId: string;
   amountUsd: number;
   method: WithdrawalMethod;
   paymentDetails: WithdrawalPaymentDetails;
   creatorNote?: string;
-}): WithdrawalRequestRecord {
-  const db = readDb();
+}): Promise<WithdrawalRequestRecord> {
+  const db = await readDb();
   const account = db.creator_accounts.find((c) => c.id === input.creatorId);
   if (!account) {
     throw new Error('Creator account not found.');
@@ -1069,8 +909,7 @@ export function createCreatorWithdrawalRequest(input: {
     );
   }
   const schedule = getNext26thPayoutInfo();
-  const withdrawal: WithdrawalRequestRecord = {
-    id: crypto.randomUUID(),
+  const base: Omit<WithdrawalRequestRecord, 'id' | 'createdAt'> = {
     referenceId: makeRef('WDR'),
     creatorId: account.id,
     creatorStageName: account.stageName,
@@ -1082,11 +921,24 @@ export function createCreatorWithdrawalRequest(input: {
     status: 'pending',
     payoutCycleLabel: schedule.nextPayoutLabel,
     payoutRecorded: false,
-    createdAt: new Date().toISOString(),
   };
-  db.withdrawal_requests.push(withdrawal);
-  writeDb(db);
-  return withdrawal;
+
+  const repo = await getRepo();
+  if (repo) {
+    return repo.insertWithdrawalRequest(base);
+  }
+
+  return enqueueMutation(async () => {
+    const local = readLocalDb();
+    const withdrawal: WithdrawalRequestRecord = {
+      id: crypto.randomUUID(),
+      ...base,
+      createdAt: new Date().toISOString(),
+    };
+    local.withdrawal_requests.push(withdrawal);
+    writeLocalDb(local);
+    return withdrawal;
+  });
 }
 
 // ---------- ARTIST ACCOUNTS & CONTENT SUBMISSIONS ----------
@@ -1107,7 +959,7 @@ export function sanitizeArtistProfile(a: ArtistAccountRecord) {
   };
 }
 
-export function registerArtistAccount(input: {
+export async function registerArtistAccount(input: {
   email: string;
   password: string;
   artistName: string;
@@ -1116,14 +968,13 @@ export function registerArtistAccount(input: {
   phoneOrWhatsapp: string;
   socialLinks: string;
 }) {
-  const db = readDb();
+  const db = await readDb();
   const normalizedEmail = input.email.toLowerCase();
   if (db.artist_accounts.some((a) => a.email.toLowerCase() === normalizedEmail)) {
     throw new Error('An artist account with this email already exists. Please sign in.');
   }
   const { hash, salt } = hashPassword(input.password);
-  const record: ArtistAccountRecord = {
-    id: crypto.randomUUID(),
+  const base: Omit<ArtistAccountRecord, 'id' | 'createdAt'> = {
     referenceId: makeRef('ART'),
     email: normalizedEmail,
     passwordHash: hash,
@@ -1133,25 +984,45 @@ export function registerArtistAccount(input: {
     country: input.country,
     phoneOrWhatsapp: input.phoneOrWhatsapp,
     socialLinks: input.socialLinks,
-    createdAt: new Date().toISOString(),
+    accountStatus: 'active',
   };
-  db.artist_accounts.push(record);
-  writeDb(db);
-  return sanitizeArtistProfile(record);
+
+  const repo = await getRepo();
+  if (repo) {
+    return sanitizeArtistProfile(await repo.insertArtistAccount(base));
+  }
+
+  return enqueueMutation(async () => {
+    const local = readLocalDb();
+    if (local.artist_accounts.some((a) => a.email.toLowerCase() === normalizedEmail)) {
+      throw new Error('An artist account with this email already exists. Please sign in.');
+    }
+    const record: ArtistAccountRecord = {
+      id: crypto.randomUUID(),
+      ...base,
+      createdAt: new Date().toISOString(),
+    };
+    local.artist_accounts.push(record);
+    writeLocalDb(local);
+    return sanitizeArtistProfile(record);
+  });
 }
 
-export function authenticateArtist(email: string, password: string) {
-  const db = readDb();
+export async function authenticateArtist(email: string, password: string) {
+  const db = await readDb();
   const account = db.artist_accounts.find(
     (a) => a.email.toLowerCase() === email.toLowerCase(),
   );
   if (!account || !verifyPassword(password, account.passwordHash, account.passwordSalt)) {
     return null;
   }
+  if ((account.accountStatus || 'active') === 'suspended') {
+    throw new Error('This artist account is currently suspended. Contact VYBZ NETWORK Admin.');
+  }
   return sanitizeArtistProfile(account);
 }
 
-export function createArtistSubmission(input: {
+export async function createArtistSubmission(input: {
   artistId: string;
   songTitle: string;
   contentLink: string;
@@ -1159,13 +1030,12 @@ export function createArtistSubmission(input: {
   objective: string;
   notes: string;
 }) {
-  const db = readDb();
+  const db = await readDb();
   const artist = db.artist_accounts.find((a) => a.id === input.artistId);
   if (!artist) {
     throw new Error('Artist account not found.');
   }
-  const submission: ArtistSubmissionRecord = {
-    id: crypto.randomUUID(),
+  const base: Omit<ArtistSubmissionRecord, 'id' | 'createdAt'> = {
     referenceId: makeRef('LNK'),
     artistId: artist.id,
     artistStageName: artist.stageName,
@@ -1178,18 +1048,29 @@ export function createArtistSubmission(input: {
     status: 'pending_review',
     baseViews: 0,
     liveRatePerSec: 0,
-    createdAt: new Date().toISOString(),
   };
-  db.artist_submissions.push(submission);
-  writeDb(db);
-  return {
-    ...submission,
-    liveViews: 0,
-  };
+
+  const repo = await getRepo();
+  if (repo) {
+    const submission = await repo.insertArtistSubmission(base);
+    return { ...submission, liveViews: 0 };
+  }
+
+  return enqueueMutation(async () => {
+    const local = readLocalDb();
+    const submission: ArtistSubmissionRecord = {
+      id: crypto.randomUUID(),
+      ...base,
+      createdAt: new Date().toISOString(),
+    };
+    local.artist_submissions.push(submission);
+    writeLocalDb(local);
+    return { ...submission, liveViews: 0 };
+  });
 }
 
-export function getArtistDashboardData(artistId: string) {
-  const db = readDb();
+export async function getArtistDashboardData(artistId: string) {
+  const db = await readDb();
   const artist = db.artist_accounts.find((a) => a.id === artistId);
   if (!artist) return null;
 
@@ -1215,10 +1096,10 @@ export function getArtistDashboardData(artistId: string) {
   };
 }
 
-// ---------- ADMIN OPERATIONS ----------
+// ---------- ADMIN OVERVIEW & PUBLIC CONTENT ----------
 
-export function getAdminOverviewData() {
-  const db = readDb();
+export async function getAdminOverviewData() {
+  const db = await readDb();
 
   const artistSubmissions = db.artist_submissions
     .slice()
@@ -1282,10 +1163,25 @@ export function getAdminOverviewData() {
       .toFixed(2),
   );
 
+  const mediaAssets = db.media_assets
+    .slice()
+    .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+    .map((m) => ({
+      ...m,
+      usedIn: findMediaReferences(db, m),
+    }));
+
   return {
+    persistence: await getPersistenceDiagnostics(),
     siteConfig: db.siteConfig,
+    categories: db.categories,
+    mediaAssets,
+    homepageBanners: db.homepage_banners.slice().sort((a, b) => a.sortOrder - b.sortOrder),
     featuredCreators: db.featured_creators,
-    sectionPosts: db.section_posts.slice().sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)),
+    sectionPosts: db.section_posts
+      .slice()
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)),
+    securityLogs: db.security_audit_logs.slice(0, 50),
     payoutSchedule: getNext26thPayoutInfo(),
     summary: {
       totalCreators: creators.length,
@@ -1317,42 +1213,59 @@ export function getAdminOverviewData() {
   };
 }
 
-export function getPublicSiteContent() {
-  const db = readDb();
+export async function getPublicSiteContent() {
+  const db = await readDb();
   return {
     siteConfig: db.siteConfig,
+    categories: db.categories,
+    homepageBanners: db.homepage_banners
+      .filter((b) => b.isActive)
+      .sort((a, b) => a.sortOrder - b.sortOrder),
     sectionPosts: db.section_posts
-      .filter((p) => p.isActive)
-      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)),
+      .filter((p) => p.status === 'published' && p.isActive)
+      .sort((a, b) => {
+        if (a.isFeatured !== b.isFeatured) return a.isFeatured ? -1 : 1;
+        return Date.parse(b.createdAt) - Date.parse(a.createdAt);
+      }),
   };
 }
 
-export function getPublicFeaturedCreators(): PublicCreatorProfile[] {
-  const db = readDb();
+export async function getPublicPostBySlugOrId(slugOrId: string): Promise<AdminSectionPost | null> {
+  const db = await readDb();
+  const post = db.section_posts.find(
+    (p) =>
+      p.status === 'published' &&
+      p.isActive &&
+      (p.slug === slugOrId || p.id === slugOrId),
+  );
+  return post || null;
+}
+
+export async function getPublicFeaturedCreators(): Promise<PublicCreatorProfile[]> {
+  const db = await readDb();
   return db.featured_creators;
 }
 
-export function createFeaturedCreatorProfile(input: {
+// ---------- FEATURED CREATORS CRUD ----------
+
+export async function createFeaturedCreatorProfile(input: {
   name: string;
   primaryRole: string;
   categories: string[];
+  mediaAssetId?: string;
   imageUrl?: string;
   portraitTone?: 'gold' | 'cobalt' | 'ember' | 'stone';
   portfolioSummary: string;
   availableFormats: string[];
-}): PublicCreatorProfile {
-  const db = readDb();
-  const slugBase = input.name
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-|-$/g, '') || 'creator';
-  const profile: PublicCreatorProfile = {
-    id: `featured-${crypto.randomUUID().slice(0, 8)}`,
+}): Promise<PublicCreatorProfile> {
+  const slugBase = makeSlug(input.name, 'creator');
+  const baseProfile: Omit<PublicCreatorProfile, 'id'> = {
     slug: `${slugBase}-${crypto.randomBytes(2).toString('hex')}`,
     name: input.name,
     primaryRole: input.primaryRole,
     categories: input.categories.length > 0 ? input.categories : ['Entertainment'],
     isIllustrativeSample: true,
+    mediaAssetId: input.mediaAssetId || undefined,
     imageUrl: input.imageUrl || undefined,
     portraitTone: input.portraitTone || 'gold',
     countryLabel: 'Verified upon official onboarding',
@@ -1368,112 +1281,453 @@ export function createFeaturedCreatorProfile(input: {
     disclaimer:
       'Showcase profile managed by VYBZ NETWORK Admin. Collaboration inquiries reviewed individually.',
   };
-  db.featured_creators.push(profile);
-  writeDb(db);
-  return profile;
+
+  const repo = await getRepo();
+  if (repo) {
+    return repo.insertFeaturedCreator(baseProfile);
+  }
+
+  return enqueueMutation(async () => {
+    const db = readLocalDb();
+    const profile: PublicCreatorProfile = {
+      id: `featured-${crypto.randomUUID().slice(0, 8)}`,
+      ...baseProfile,
+    };
+    db.featured_creators.push(profile);
+    writeLocalDb(db);
+    return profile;
+  });
 }
 
-export function updateFeaturedCreatorProfile(
+export async function updateFeaturedCreatorProfile(
   id: string,
   updates: Partial<{
     name: string;
     primaryRole: string;
     categories: string[];
+    mediaAssetId: string;
     imageUrl: string;
     portraitTone: 'gold' | 'cobalt' | 'ember' | 'stone';
     portfolioSummary: string;
     availableFormats: string[];
   }>,
-): PublicCreatorProfile | null {
-  const db = readDb();
-  const target = db.featured_creators.find((c) => c.id === id);
-  if (!target) return null;
-  if (updates.name) target.name = updates.name;
-  if (updates.primaryRole) target.primaryRole = updates.primaryRole;
-  if (updates.categories && updates.categories.length > 0) target.categories = updates.categories;
-  if (updates.imageUrl !== undefined) target.imageUrl = updates.imageUrl || undefined;
-  if (updates.portraitTone) target.portraitTone = updates.portraitTone;
-  if (updates.portfolioSummary !== undefined) target.portfolioSummary = updates.portfolioSummary;
-  if (updates.availableFormats && updates.availableFormats.length > 0) {
-    target.availableFormats = updates.availableFormats;
+): Promise<PublicCreatorProfile | null> {
+  const repo = await getRepo();
+  if (repo) {
+    return repo.updateFeaturedCreator(id, updates);
   }
-  writeDb(db);
-  return target;
+
+  return enqueueMutation(async () => {
+    const db = readLocalDb();
+    const target = db.featured_creators.find((c) => c.id === id);
+    if (!target) return null;
+    if (updates.name) target.name = updates.name;
+    if (updates.primaryRole) target.primaryRole = updates.primaryRole;
+    if (updates.categories && updates.categories.length > 0) target.categories = updates.categories;
+    if (updates.mediaAssetId !== undefined) target.mediaAssetId = updates.mediaAssetId || undefined;
+    if (updates.imageUrl !== undefined) target.imageUrl = updates.imageUrl || undefined;
+    if (updates.portraitTone) target.portraitTone = updates.portraitTone;
+    if (updates.portfolioSummary !== undefined) target.portfolioSummary = updates.portfolioSummary;
+    if (updates.availableFormats && updates.availableFormats.length > 0) {
+      target.availableFormats = updates.availableFormats;
+    }
+    writeLocalDb(db);
+    return target;
+  });
 }
 
-export function deleteFeaturedCreatorProfile(id: string): boolean {
-  const db = readDb();
-  const before = db.featured_creators.length;
-  db.featured_creators = db.featured_creators.filter((c) => c.id !== id);
-  if (db.featured_creators.length === before) return false;
-  writeDb(db);
-  return true;
+export async function deleteFeaturedCreatorProfile(id: string): Promise<boolean> {
+  const repo = await getRepo();
+  if (repo) {
+    return repo.deleteFeaturedCreator(id);
+  }
+  return enqueueMutation(async () => {
+    const db = readLocalDb();
+    const before = db.featured_creators.length;
+    db.featured_creators = db.featured_creators.filter((c) => c.id !== id);
+    if (db.featured_creators.length === before) return false;
+    writeLocalDb(db);
+    return true;
+  });
 }
 
-export function updateSiteContentConfig(updates: Partial<SiteContentConfig>): SiteContentConfig {
-  const db = readDb();
-  db.siteConfig = mergeSiteConfig(db.siteConfig, updates);
-  writeDb(db);
-  return db.siteConfig;
+// ---------- SITE CONFIG, CATEGORIES, BANNERS & SECTION POSTS ----------
+
+export async function updateSiteContentConfig(
+  updates: Partial<SiteContentConfig>,
+): Promise<SiteContentConfig> {
+  const db = await readDb();
+  const nextConfig = mergeSiteConfig(db.siteConfig, updates);
+  const repo = await getRepo();
+  if (repo) {
+    return repo.saveSiteConfig(nextConfig);
+  }
+  return enqueueMutation(async () => {
+    const local = readLocalDb();
+    local.siteConfig = mergeSiteConfig(local.siteConfig, updates);
+    writeLocalDb(local);
+    return local.siteConfig;
+  });
 }
 
-export function createAdminSectionPost(input: {
+export async function createCategory(input: {
+  name: string;
+  description?: string;
+}): Promise<CategoryRecord> {
+  const slug = makeSlug(input.name, 'category');
+  const db = await readDb();
+  if (db.categories.some((c) => c.slug === slug)) {
+    throw new Error(`Category "${input.name}" already exists.`);
+  }
+  const repo = await getRepo();
+  if (repo) {
+    return repo.insertCategory({
+      name: input.name,
+      slug,
+      description: input.description,
+      sortOrder: db.categories.length + 1,
+    });
+  }
+  return enqueueMutation(async () => {
+    const local = readLocalDb();
+    const record: CategoryRecord = {
+      id: `cat-${crypto.randomUUID().slice(0, 8)}`,
+      name: input.name,
+      slug,
+      description: input.description || undefined,
+      sortOrder: local.categories.length + 1,
+      createdAt: new Date().toISOString(),
+    };
+    local.categories.push(record);
+    writeLocalDb(local);
+    return record;
+  });
+}
+
+export async function deleteCategory(id: string): Promise<boolean> {
+  const repo = await getRepo();
+  if (repo) return repo.deleteCategory(id);
+  return enqueueMutation(async () => {
+    const db = readLocalDb();
+    const before = db.categories.length;
+    db.categories = db.categories.filter((c) => c.id !== id);
+    if (db.categories.length === before) return false;
+    writeLocalDb(db);
+    return true;
+  });
+}
+
+export async function upsertHomepageBanner(input: {
+  id?: string;
+  bannerKey: string;
+  eyebrow?: string;
+  title: string;
+  subtitle?: string;
+  ctaLabel?: string;
+  ctaUrl?: string;
+  mediaAssetId?: string;
+  imageUrl?: string;
+  videoAssetId?: string;
+  videoUrl?: string;
+  isActive: boolean;
+  sortOrder?: number;
+}): Promise<HomepageBannerRecord> {
+  const repo = await getRepo();
+  if (repo) {
+    return repo.upsertBanner({
+      id: input.id,
+      bannerKey: input.bannerKey,
+      eyebrow: input.eyebrow,
+      title: input.title,
+      subtitle: input.subtitle,
+      ctaLabel: input.ctaLabel,
+      ctaUrl: input.ctaUrl,
+      mediaAssetId: input.mediaAssetId,
+      imageUrl: input.imageUrl,
+      videoAssetId: input.videoAssetId,
+      videoUrl: input.videoUrl,
+      isActive: input.isActive,
+      sortOrder: input.sortOrder ?? 0,
+    });
+  }
+  return enqueueMutation(async () => {
+    const db = readLocalDb();
+    const now = new Date().toISOString();
+    const existing = db.homepage_banners.find(
+      (b) => (input.id && b.id === input.id) || b.bannerKey === input.bannerKey,
+    );
+    if (existing) {
+      existing.eyebrow = input.eyebrow;
+      existing.title = input.title;
+      existing.subtitle = input.subtitle;
+      existing.ctaLabel = input.ctaLabel;
+      existing.ctaUrl = input.ctaUrl;
+      existing.mediaAssetId = input.mediaAssetId;
+      existing.imageUrl = input.imageUrl;
+      existing.videoAssetId = input.videoAssetId;
+      existing.videoUrl = input.videoUrl;
+      existing.isActive = input.isActive;
+      existing.sortOrder = input.sortOrder ?? existing.sortOrder;
+      existing.updatedAt = now;
+      writeLocalDb(db);
+      return existing;
+    }
+    const created: HomepageBannerRecord = {
+      id: crypto.randomUUID(),
+      bannerKey: input.bannerKey,
+      eyebrow: input.eyebrow,
+      title: input.title,
+      subtitle: input.subtitle,
+      ctaLabel: input.ctaLabel,
+      ctaUrl: input.ctaUrl,
+      mediaAssetId: input.mediaAssetId,
+      imageUrl: input.imageUrl,
+      videoAssetId: input.videoAssetId,
+      videoUrl: input.videoUrl,
+      isActive: input.isActive,
+      sortOrder: input.sortOrder ?? db.homepage_banners.length,
+      createdAt: now,
+      updatedAt: now,
+    };
+    db.homepage_banners.push(created);
+    writeLocalDb(db);
+    return created;
+  });
+}
+
+export async function deleteHomepageBanner(id: string): Promise<boolean> {
+  const repo = await getRepo();
+  if (repo) return repo.deleteBanner(id);
+  return enqueueMutation(async () => {
+    const db = readLocalDb();
+    const before = db.homepage_banners.length;
+    db.homepage_banners = db.homepage_banners.filter((b) => b.id !== id);
+    if (db.homepage_banners.length === before) return false;
+    writeLocalDb(db);
+    return true;
+  });
+}
+
+export async function createAdminSectionPost(input: {
   section: SectionTarget;
   badge: string;
   title: string;
   description: string;
+  body?: string;
+  categoryId?: string;
+  categoryName?: string;
+  tags?: string[];
+  featuredImageId?: string;
   imageUrl?: string;
+  videoAssetId?: string;
+  videoUrl?: string;
   linkLabel?: string;
   linkUrl?: string;
-  isActive: boolean;
-}): AdminSectionPost {
-  const db = readDb();
-  const post: AdminSectionPost = {
-    id: crypto.randomUUID(),
+  status?: PostPublishStatus;
+  isActive?: boolean;
+  isFeatured?: boolean;
+}): Promise<AdminSectionPost> {
+  const db = await readDb();
+  const nowMs = Date.now();
+  const duplicate = db.section_posts.find(
+    (p) =>
+      p.section === input.section &&
+      p.title.trim().toLowerCase() === input.title.trim().toLowerCase() &&
+      nowMs - Date.parse(p.createdAt) < 15_000,
+  );
+  if (duplicate) {
+    throw new Error('Duplicate post submission detected. This post was already saved moments ago.');
+  }
+
+  const status: PostPublishStatus = input.status || (input.isActive === false ? 'draft' : 'published');
+  const isActive = status === 'published' && input.isActive !== false;
+  const resolvedCategory = input.categoryId
+    ? db.categories.find((c) => c.id === input.categoryId)
+    : input.categoryName
+      ? db.categories.find((c) => c.name.toLowerCase() === input.categoryName!.toLowerCase())
+      : undefined;
+
+  const slug = `${makeSlug(input.title, 'post')}-${crypto.randomBytes(2).toString('hex')}`;
+  const nowIso = new Date().toISOString();
+
+  // Match media asset ID automatically if imageUrl/videoUrl points to a known asset
+  const matchedImageAsset =
+    input.featuredImageId ||
+    (input.imageUrl ? db.media_assets.find((m) => m.publicUrl === input.imageUrl)?.id : undefined);
+  const matchedVideoAsset =
+    input.videoAssetId ||
+    (input.videoUrl ? db.media_assets.find((m) => m.publicUrl === input.videoUrl)?.id : undefined);
+
+  const basePost: Omit<AdminSectionPost, 'id' | 'createdAt' | 'updatedAt'> = {
+    slug,
     section: input.section,
     badge: input.badge,
     title: input.title,
     description: input.description,
+    body: input.body || undefined,
+    categoryId: resolvedCategory?.id,
+    categoryName: resolvedCategory?.name || input.categoryName || undefined,
+    tags: Array.isArray(input.tags) ? input.tags : [],
+    featuredImageId: matchedImageAsset,
     imageUrl: input.imageUrl || undefined,
+    videoAssetId: matchedVideoAsset,
+    videoUrl: input.videoUrl || undefined,
     linkLabel: input.linkLabel || undefined,
     linkUrl: input.linkUrl || undefined,
-    isActive: input.isActive,
-    createdAt: new Date().toISOString(),
+    status,
+    isActive,
+    isFeatured: Boolean(input.isFeatured),
+    publishedAt: status === 'published' ? nowIso : undefined,
   };
-  db.section_posts.push(post);
-  writeDb(db);
-  return post;
+
+  const repo = await getRepo();
+  if (repo) {
+    return repo.insertSectionPost(basePost);
+  }
+
+  return enqueueMutation(async () => {
+    const local = readLocalDb();
+    const post: AdminSectionPost = {
+      id: crypto.randomUUID(),
+      ...basePost,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    local.section_posts.push(post);
+    writeLocalDb(local);
+    return post;
+  });
 }
 
-export function updateAdminSectionPost(
+export async function updateAdminSectionPost(
   postId: string,
-  updates: Partial<Omit<AdminSectionPost, 'id' | 'createdAt'>>,
-): AdminSectionPost | null {
-  const db = readDb();
-  const target = db.section_posts.find((p) => p.id === postId);
-  if (!target) return null;
-  if (updates.section) target.section = updates.section;
-  if (updates.badge !== undefined) target.badge = updates.badge;
-  if (updates.title !== undefined) target.title = updates.title;
-  if (updates.description !== undefined) target.description = updates.description;
-  if (updates.imageUrl !== undefined) target.imageUrl = updates.imageUrl || undefined;
-  if (updates.linkLabel !== undefined) target.linkLabel = updates.linkLabel || undefined;
-  if (updates.linkUrl !== undefined) target.linkUrl = updates.linkUrl || undefined;
-  if (typeof updates.isActive === 'boolean') target.isActive = updates.isActive;
-  writeDb(db);
-  return target;
+  updates: Partial<{
+    section: SectionTarget;
+    badge: string;
+    title: string;
+    description: string;
+    body: string;
+    categoryId: string;
+    categoryName: string;
+    tags: string[];
+    featuredImageId: string;
+    imageUrl: string;
+    videoAssetId: string;
+    videoUrl: string;
+    linkLabel: string;
+    linkUrl: string;
+    status: PostPublishStatus;
+    isActive: boolean;
+    isFeatured: boolean;
+  }>,
+): Promise<AdminSectionPost | null> {
+  const db = await readDb();
+  const existing = db.section_posts.find((p) => p.id === postId);
+  if (!existing) return null;
+
+  const nextStatus: PostPublishStatus =
+    updates.status !== undefined
+      ? updates.status
+      : typeof updates.isActive === 'boolean'
+        ? updates.isActive
+          ? 'published'
+          : 'draft'
+        : existing.status;
+
+  const nextIsActive = nextStatus === 'published';
+  const nextPublishedAt =
+    nextStatus === 'published' && !existing.publishedAt
+      ? new Date().toISOString()
+      : existing.publishedAt;
+
+  const resolvedCategory = updates.categoryId
+    ? db.categories.find((c) => c.id === updates.categoryId)
+    : undefined;
+
+  const nextImageUrl = updates.imageUrl !== undefined ? updates.imageUrl || undefined : existing.imageUrl;
+  const nextFeaturedImageId =
+    updates.imageUrl === ''
+      ? undefined
+      : updates.featuredImageId !== undefined
+        ? updates.featuredImageId || undefined
+        : updates.imageUrl
+          ? db.media_assets.find((m) => m.publicUrl === updates.imageUrl)?.id || existing.featuredImageId
+          : existing.featuredImageId;
+
+  const nextVideoUrl = updates.videoUrl !== undefined ? updates.videoUrl || undefined : existing.videoUrl;
+  const nextVideoAssetId =
+    updates.videoUrl === ''
+      ? undefined
+      : updates.videoAssetId !== undefined
+        ? updates.videoAssetId || undefined
+        : updates.videoUrl
+          ? db.media_assets.find((m) => m.publicUrl === updates.videoUrl)?.id || existing.videoAssetId
+          : existing.videoAssetId;
+
+  const patch: Partial<AdminSectionPost> = {
+    section: updates.section ?? existing.section,
+    badge: updates.badge !== undefined ? updates.badge : existing.badge,
+    title: updates.title !== undefined ? updates.title : existing.title,
+    description: updates.description !== undefined ? updates.description : existing.description,
+    body: updates.body !== undefined ? updates.body || undefined : existing.body,
+    categoryId:
+      updates.categoryId !== undefined
+        ? resolvedCategory?.id || undefined
+        : existing.categoryId,
+    categoryName:
+      updates.categoryId !== undefined
+        ? resolvedCategory?.name
+        : updates.categoryName !== undefined
+          ? updates.categoryName || undefined
+          : existing.categoryName,
+    tags: updates.tags !== undefined ? updates.tags : existing.tags,
+    featuredImageId: nextFeaturedImageId,
+    imageUrl: nextImageUrl,
+    videoAssetId: nextVideoAssetId,
+    videoUrl: nextVideoUrl,
+    linkLabel: updates.linkLabel !== undefined ? updates.linkLabel || undefined : existing.linkLabel,
+    linkUrl: updates.linkUrl !== undefined ? updates.linkUrl || undefined : existing.linkUrl,
+    status: nextStatus,
+    isActive: nextIsActive,
+    isFeatured: updates.isFeatured !== undefined ? updates.isFeatured : existing.isFeatured,
+    publishedAt: nextPublishedAt,
+    updatedAt: new Date().toISOString(),
+  };
+
+  const repo = await getRepo();
+  if (repo) {
+    return repo.updateSectionPost(postId, patch);
+  }
+
+  return enqueueMutation(async () => {
+    const local = readLocalDb();
+    const target = local.section_posts.find((p) => p.id === postId);
+    if (!target) return null;
+    Object.assign(target, patch);
+    writeLocalDb(local);
+    return target;
+  });
 }
 
-export function deleteAdminSectionPost(postId: string): boolean {
-  const db = readDb();
-  const before = db.section_posts.length;
-  db.section_posts = db.section_posts.filter((p) => p.id !== postId);
-  if (db.section_posts.length === before) return false;
-  writeDb(db);
-  return true;
+export async function deleteAdminSectionPost(postId: string): Promise<boolean> {
+  // Safe deletion: deletes ONLY the post record and NEVER removes referenced media assets/files
+  const repo = await getRepo();
+  if (repo) {
+    return repo.deleteSectionPost(postId);
+  }
+  return enqueueMutation(async () => {
+    const db = readLocalDb();
+    const before = db.section_posts.length;
+    db.section_posts = db.section_posts.filter((p) => p.id !== postId);
+    if (db.section_posts.length === before) return false;
+    writeLocalDb(db);
+    return true;
+  });
 }
 
-export function reviewArtistSubmission(
+// ---------- REVIEWS, PAYOUTS & INQUIRIES ----------
+
+export async function reviewArtistSubmission(
   submissionId: string,
   decision: {
     status: ReviewStatus;
@@ -1485,55 +1739,75 @@ export function reviewArtistSubmission(
     contentLink?: string;
   },
 ) {
-  const db = readDb();
+  const db = await readDb();
   const target = db.artist_submissions.find((s) => s.id === submissionId);
   if (!target) return null;
 
-  target.status = decision.status;
-  if (decision.adminNote !== undefined) target.adminNote = decision.adminNote;
-  if (decision.songTitle) target.songTitle = decision.songTitle;
-  if (decision.platform) target.platform = decision.platform;
-  if (decision.contentLink) target.contentLink = decision.contentLink;
-
-  if (decision.status === 'approved') {
-    if (!target.approvedAt) {
-      target.approvedAt = new Date().toISOString();
-    }
-    target.baseViews =
-      typeof decision.baseViews === 'number' && decision.baseViews >= 0
+  const approvedAt =
+    decision.status === 'approved' ? target.approvedAt || new Date().toISOString() : undefined;
+  const baseViews =
+    decision.status === 'approved'
+      ? typeof decision.baseViews === 'number' && decision.baseViews >= 0
         ? decision.baseViews
         : target.baseViews > 0
           ? target.baseViews
-          : 1;
-    target.liveRatePerSec =
-      typeof decision.liveRatePerSec === 'number' && decision.liveRatePerSec >= 0
+          : 1
+      : 0;
+  const liveRatePerSec =
+    decision.status === 'approved'
+      ? typeof decision.liveRatePerSec === 'number' && decision.liveRatePerSec >= 0
         ? decision.liveRatePerSec
         : target.liveRatePerSec > 0
           ? target.liveRatePerSec
-          : 0.4;
-  } else {
-    target.approvedAt = undefined;
-    target.baseViews = 0;
-    target.liveRatePerSec = 0;
+          : 0.4
+      : 0;
+
+  const repo = await getRepo();
+  if (repo) {
+    const updated = await repo.updateArtistSubmission(submissionId, {
+      status: decision.status,
+      admin_note: decision.adminNote !== undefined ? decision.adminNote : target.adminNote || null,
+      song_title: decision.songTitle || target.songTitle,
+      platform: decision.platform || target.platform,
+      content_link: decision.contentLink || target.contentLink,
+      approved_at: approvedAt || null,
+      base_views: baseViews,
+      live_rate_per_sec: liveRatePerSec,
+    });
+    return updated ? { ...updated, liveViews: computeLiveViews(updated) } : null;
   }
 
-  writeDb(db);
-  return {
-    ...target,
-    liveViews: computeLiveViews(target),
-  };
+  return enqueueMutation(async () => {
+    const local = readLocalDb();
+    const row = local.artist_submissions.find((s) => s.id === submissionId);
+    if (!row) return null;
+    row.status = decision.status;
+    if (decision.adminNote !== undefined) row.adminNote = decision.adminNote;
+    if (decision.songTitle) row.songTitle = decision.songTitle;
+    if (decision.platform) row.platform = decision.platform;
+    if (decision.contentLink) row.contentLink = decision.contentLink;
+    row.approvedAt = approvedAt;
+    row.baseViews = baseViews;
+    row.liveRatePerSec = liveRatePerSec;
+    writeLocalDb(local);
+    return { ...row, liveViews: computeLiveViews(row) };
+  });
 }
 
-export function deleteArtistSubmission(submissionId: string): boolean {
-  const db = readDb();
-  const before = db.artist_submissions.length;
-  db.artist_submissions = db.artist_submissions.filter((s) => s.id !== submissionId);
-  if (db.artist_submissions.length === before) return false;
-  writeDb(db);
-  return true;
+export async function deleteArtistSubmission(submissionId: string): Promise<boolean> {
+  const repo = await getRepo();
+  if (repo) return repo.deleteArtistSubmission(submissionId);
+  return enqueueMutation(async () => {
+    const db = readLocalDb();
+    const before = db.artist_submissions.length;
+    db.artist_submissions = db.artist_submissions.filter((s) => s.id !== submissionId);
+    if (db.artist_submissions.length === before) return false;
+    writeLocalDb(db);
+    return true;
+  });
 }
 
-export function reviewCreatorPost(
+export async function reviewCreatorPost(
   postId: string,
   decision: {
     status: ReviewStatus;
@@ -1547,166 +1821,265 @@ export function reviewCreatorPost(
     contentUrl?: string;
   },
 ) {
-  const db = readDb();
+  const db = await readDb();
   const target = db.creator_posts.find((p) => p.id === postId);
   if (!target) return null;
 
-  target.status = decision.status;
-  if (decision.adminNote !== undefined) target.adminNote = decision.adminNote;
-  if (decision.title) target.title = decision.title;
-  if (decision.platform) target.platform = decision.platform;
-  if (decision.contentUrl) target.contentUrl = decision.contentUrl;
-
-  if (decision.status === 'approved') {
-    if (!target.approvedAt) {
-      target.approvedAt = new Date().toISOString();
-    }
-    target.baseViews =
-      typeof decision.baseViews === 'number' && decision.baseViews >= 0
+  const approvedAt =
+    decision.status === 'approved' ? target.approvedAt || new Date().toISOString() : undefined;
+  const baseViews =
+    decision.status === 'approved'
+      ? typeof decision.baseViews === 'number' && decision.baseViews >= 0
         ? decision.baseViews
         : target.baseViews > 0
           ? target.baseViews
-          : 1;
-    target.liveRatePerSec =
-      typeof decision.liveRatePerSec === 'number' && decision.liveRatePerSec >= 0
+          : 1
+      : 0;
+  const liveRatePerSec =
+    decision.status === 'approved'
+      ? typeof decision.liveRatePerSec === 'number' && decision.liveRatePerSec >= 0
         ? decision.liveRatePerSec
         : target.liveRatePerSec > 0
           ? target.liveRatePerSec
-          : 0.5;
-    if (typeof decision.bonusEarningsUsd === 'number' && decision.bonusEarningsUsd >= 0) {
-      target.bonusEarningsUsd = decision.bonusEarningsUsd;
-    } else if (target.bonusEarningsUsd === 0) {
-      target.bonusEarningsUsd = 3.0;
-    }
-    if (typeof decision.earningPer1kViewsUsd === 'number' && decision.earningPer1kViewsUsd >= 0) {
-      target.earningPer1kViewsUsd = decision.earningPer1kViewsUsd;
-    }
-  } else {
-    target.approvedAt = undefined;
-    target.baseViews = 0;
-    target.liveRatePerSec = 0;
-    target.bonusEarningsUsd = 0;
+          : 0.5
+      : 0;
+  const bonusEarningsUsd =
+    decision.status === 'approved'
+      ? typeof decision.bonusEarningsUsd === 'number' && decision.bonusEarningsUsd >= 0
+        ? decision.bonusEarningsUsd
+        : target.bonusEarningsUsd === 0
+          ? 3.0
+          : target.bonusEarningsUsd
+      : 0;
+  const earningPer1kViewsUsd =
+    decision.status === 'approved' &&
+    typeof decision.earningPer1kViewsUsd === 'number' &&
+    decision.earningPer1kViewsUsd >= 0
+      ? decision.earningPer1kViewsUsd
+      : target.earningPer1kViewsUsd;
+
+  const repo = await getRepo();
+  if (repo) {
+    const updated = await repo.updateCreatorPost(postId, {
+      status: decision.status,
+      admin_note: decision.adminNote !== undefined ? decision.adminNote : target.adminNote || null,
+      title: decision.title || target.title,
+      platform: decision.platform || target.platform,
+      content_url: decision.contentUrl || target.contentUrl,
+      approved_at: approvedAt || null,
+      base_views: baseViews,
+      live_rate_per_sec: liveRatePerSec,
+      bonus_earnings_usd: bonusEarningsUsd,
+      earning_per_1k_views_usd: earningPer1kViewsUsd,
+    });
+    return updated
+      ? {
+          ...updated,
+          liveViews: computeLiveViews(updated),
+          earningsUsd: computePostEarningsUsd(updated),
+        }
+      : null;
   }
 
-  writeDb(db);
-  return {
-    ...target,
-    liveViews: computeLiveViews(target),
-    earningsUsd: computePostEarningsUsd(target),
-  };
+  return enqueueMutation(async () => {
+    const local = readLocalDb();
+    const row = local.creator_posts.find((p) => p.id === postId);
+    if (!row) return null;
+    row.status = decision.status;
+    if (decision.adminNote !== undefined) row.adminNote = decision.adminNote;
+    if (decision.title) row.title = decision.title;
+    if (decision.platform) row.platform = decision.platform;
+    if (decision.contentUrl) row.contentUrl = decision.contentUrl;
+    row.approvedAt = approvedAt;
+    row.baseViews = baseViews;
+    row.liveRatePerSec = liveRatePerSec;
+    row.bonusEarningsUsd = bonusEarningsUsd;
+    row.earningPer1kViewsUsd = earningPer1kViewsUsd;
+    writeLocalDb(local);
+    return {
+      ...row,
+      liveViews: computeLiveViews(row),
+      earningsUsd: computePostEarningsUsd(row),
+    };
+  });
 }
 
-export function deleteCreatorPost(postId: string): boolean {
-  const db = readDb();
-  const before = db.creator_posts.length;
-  db.creator_posts = db.creator_posts.filter((p) => p.id !== postId);
-  if (db.creator_posts.length === before) return false;
-  writeDb(db);
-  return true;
+export async function deleteCreatorPost(postId: string): Promise<boolean> {
+  const repo = await getRepo();
+  if (repo) return repo.deleteCreatorPost(postId);
+  return enqueueMutation(async () => {
+    const db = readLocalDb();
+    const before = db.creator_posts.length;
+    db.creator_posts = db.creator_posts.filter((p) => p.id !== postId);
+    if (db.creator_posts.length === before) return false;
+    writeLocalDb(db);
+    return true;
+  });
 }
 
-export function deleteCreatorAccount(creatorId: string): boolean {
-  const db = readDb();
-  const before = db.creator_accounts.length;
-  db.creator_accounts = db.creator_accounts.filter((c) => c.id !== creatorId);
-  if (db.creator_accounts.length === before) return false;
-  db.creator_posts = db.creator_posts.filter((p) => p.creatorId !== creatorId);
-  writeDb(db);
-  return true;
+export async function deleteCreatorAccount(creatorId: string): Promise<boolean> {
+  const repo = await getRepo();
+  if (repo) return repo.deleteCreatorAccount(creatorId);
+  return enqueueMutation(async () => {
+    const db = readLocalDb();
+    const before = db.creator_accounts.length;
+    db.creator_accounts = db.creator_accounts.filter((c) => c.id !== creatorId);
+    if (db.creator_accounts.length === before) return false;
+    db.creator_posts = db.creator_posts.filter((p) => p.creatorId !== creatorId);
+    writeLocalDb(db);
+    return true;
+  });
 }
 
-export function deleteArtistAccount(artistId: string): boolean {
-  const db = readDb();
-  const before = db.artist_accounts.length;
-  db.artist_accounts = db.artist_accounts.filter((a) => a.id !== artistId);
-  if (db.artist_accounts.length === before) return false;
-  db.artist_submissions = db.artist_submissions.filter((s) => s.artistId !== artistId);
-  writeDb(db);
-  return true;
+export async function deleteArtistAccount(artistId: string): Promise<boolean> {
+  const repo = await getRepo();
+  if (repo) return repo.deleteArtistAccount(artistId);
+  return enqueueMutation(async () => {
+    const db = readLocalDb();
+    const before = db.artist_accounts.length;
+    db.artist_accounts = db.artist_accounts.filter((a) => a.id !== artistId);
+    if (db.artist_accounts.length === before) return false;
+    db.artist_submissions = db.artist_submissions.filter((s) => s.artistId !== artistId);
+    writeLocalDb(db);
+    return true;
+  });
 }
 
-export function reviewInquiryRecord(
+export async function reviewInquiryRecord(
   kind: 'collaboration' | 'partner' | 'sponsor',
   id: string,
   status: ReviewStatus,
   adminNote?: string,
 ) {
-  const db = readDb();
-  const list =
-    kind === 'collaboration'
-      ? db.collaboration_requests
-      : kind === 'partner'
-        ? db.industry_partners
-        : db.sponsorship_inquiries;
-  const target = list.find((item) => item.id === id);
-  if (!target) return null;
-  target.status = status;
-  if (adminNote !== undefined) target.adminNote = adminNote;
-  writeDb(db);
-  return target;
+  const repo = await getRepo();
+  if (repo) {
+    const table =
+      kind === 'collaboration'
+        ? 'collaboration_requests'
+        : kind === 'partner'
+          ? 'industry_partners'
+          : 'sponsorship_inquiries';
+    const patch: Record<string, unknown> = { status };
+    if (adminNote !== undefined) patch.admin_note = adminNote;
+    return repo.updateGeneric(table, id, patch);
+  }
+  return enqueueMutation(async () => {
+    const db = readLocalDb();
+    const list =
+      kind === 'collaboration'
+        ? db.collaboration_requests
+        : kind === 'partner'
+          ? db.industry_partners
+          : db.sponsorship_inquiries;
+    const target = list.find((item) => item.id === id);
+    if (!target) return null;
+    target.status = status;
+    if (adminNote !== undefined) target.adminNote = adminNote;
+    writeLocalDb(db);
+    return target;
+  });
 }
 
-export function deleteInquiryRecord(
+export async function deleteInquiryRecord(
   kind: 'collaboration' | 'partner' | 'sponsor',
   id: string,
-): boolean {
-  const db = readDb();
-  if (kind === 'collaboration') {
-    const before = db.collaboration_requests.length;
-    db.collaboration_requests = db.collaboration_requests.filter((i) => i.id !== id);
-    if (db.collaboration_requests.length === before) return false;
-  } else if (kind === 'partner') {
-    const before = db.industry_partners.length;
-    db.industry_partners = db.industry_partners.filter((i) => i.id !== id);
-    if (db.industry_partners.length === before) return false;
-  } else {
-    const before = db.sponsorship_inquiries.length;
-    db.sponsorship_inquiries = db.sponsorship_inquiries.filter((i) => i.id !== id);
-    if (db.sponsorship_inquiries.length === before) return false;
+): Promise<boolean> {
+  const repo = await getRepo();
+  if (repo) {
+    const table =
+      kind === 'collaboration'
+        ? 'collaboration_requests'
+        : kind === 'partner'
+          ? 'industry_partners'
+          : 'sponsorship_inquiries';
+    return repo.deleteGeneric(table, id);
   }
-  writeDb(db);
-  return true;
+  return enqueueMutation(async () => {
+    const db = readLocalDb();
+    if (kind === 'collaboration') {
+      const before = db.collaboration_requests.length;
+      db.collaboration_requests = db.collaboration_requests.filter((i) => i.id !== id);
+      if (db.collaboration_requests.length === before) return false;
+    } else if (kind === 'partner') {
+      const before = db.industry_partners.length;
+      db.industry_partners = db.industry_partners.filter((i) => i.id !== id);
+      if (db.industry_partners.length === before) return false;
+    } else {
+      const before = db.sponsorship_inquiries.length;
+      db.sponsorship_inquiries = db.sponsorship_inquiries.filter((i) => i.id !== id);
+      if (db.sponsorship_inquiries.length === before) return false;
+    }
+    writeLocalDb(db);
+    return true;
+  });
 }
 
-export function updateContactMessageRecord(
+export async function updateContactMessageRecord(
   id: string,
   updates: { status?: 'received' | 'replied' | 'archived'; adminNote?: string },
 ) {
-  const db = readDb();
-  const target = db.contact_messages.find((m) => m.id === id);
-  if (!target) return null;
-  if (updates.status) {
-    target.status = updates.status;
-    if (updates.status === 'replied') {
-      target.repliedAt = new Date().toISOString();
+  const repo = await getRepo();
+  if (repo) {
+    const patch: Record<string, unknown> = {};
+    if (updates.status) {
+      patch.status = updates.status;
+      if (updates.status === 'replied') patch.replied_at = new Date().toISOString();
     }
+    if (updates.adminNote !== undefined) patch.admin_note = updates.adminNote;
+    return repo.updateGeneric('contact_messages', id, patch);
   }
-  if (updates.adminNote !== undefined) target.adminNote = updates.adminNote;
-  writeDb(db);
-  return target;
+  return enqueueMutation(async () => {
+    const db = readLocalDb();
+    const target = db.contact_messages.find((m) => m.id === id);
+    if (!target) return null;
+    if (updates.status) {
+      target.status = updates.status;
+      if (updates.status === 'replied') {
+        target.repliedAt = new Date().toISOString();
+      }
+    }
+    if (updates.adminNote !== undefined) target.adminNote = updates.adminNote;
+    writeLocalDb(db);
+    return target;
+  });
 }
 
-export function deleteContactMessageRecord(id: string): boolean {
-  const db = readDb();
-  const before = db.contact_messages.length;
-  db.contact_messages = db.contact_messages.filter((m) => m.id !== id);
-  if (db.contact_messages.length === before) return false;
-  writeDb(db);
-  return true;
+export async function deleteContactMessageRecord(id: string): Promise<boolean> {
+  const repo = await getRepo();
+  if (repo) return repo.deleteGeneric('contact_messages', id);
+  return enqueueMutation(async () => {
+    const db = readLocalDb();
+    const before = db.contact_messages.length;
+    db.contact_messages = db.contact_messages.filter((m) => m.id !== id);
+    if (db.contact_messages.length === before) return false;
+    writeLocalDb(db);
+    return true;
+  });
 }
 
-export function createNewsletterSubscriber(input: {
+export async function createNewsletterSubscriber(input: {
   email: string;
   name?: string;
   source?: string;
-}): { referenceId: string; createdAt: string; alreadySubscribed: boolean } {
-  const db = readDb();
+}): Promise<{ referenceId: string; createdAt: string; alreadySubscribed: boolean }> {
+  const db = await readDb();
   const normalized = input.email.toLowerCase();
   const existing = db.newsletter_subscribers.find((s) => s.email.toLowerCase() === normalized);
   if (existing) {
     if (input.name && !existing.name) {
-      existing.name = input.name;
-      writeDb(db);
+      const repo = await getRepo();
+      if (repo) {
+        await repo.updateGeneric('newsletter_subscribers', existing.id, { name: input.name });
+      } else {
+        await enqueueMutation(async () => {
+          const local = readLocalDb();
+          const row = local.newsletter_subscribers.find((s) => s.id === existing.id);
+          if (row) {
+            row.name = input.name;
+            writeLocalDb(local);
+          }
+        });
+      }
     }
     return {
       referenceId: existing.referenceId,
@@ -1716,42 +2089,69 @@ export function createNewsletterSubscriber(input: {
   }
   const now = new Date().toISOString();
   const referenceId = makeRef('NWS');
-  db.newsletter_subscribers.push({
-    id: crypto.randomUUID(),
-    referenceId,
-    email: normalized,
-    name: input.name || undefined,
-    source: input.source || 'footer',
-    status: 'subscribed',
-    createdAt: now,
+  const repo = await getRepo();
+  if (repo) {
+    await repo.insertGeneric('newsletter_subscribers', {
+      reference_id: referenceId,
+      email: normalized,
+      name: input.name || null,
+      source: input.source || 'footer',
+      status: 'subscribed',
+    });
+    return { referenceId, createdAt: now, alreadySubscribed: false };
+  }
+  return enqueueMutation(async () => {
+    const local = readLocalDb();
+    local.newsletter_subscribers.push({
+      id: crypto.randomUUID(),
+      referenceId,
+      email: normalized,
+      name: input.name || undefined,
+      source: input.source || 'footer',
+      status: 'subscribed',
+      createdAt: now,
+    });
+    writeLocalDb(local);
+    return { referenceId, createdAt: now, alreadySubscribed: false };
   });
-  writeDb(db);
-  return { referenceId, createdAt: now, alreadySubscribed: false };
 }
 
-export function updateNewsletterSubscriber(
+export async function updateNewsletterSubscriber(
   id: string,
   updates: { status?: 'subscribed' | 'replied'; adminNote?: string },
 ) {
-  const db = readDb();
-  const target = db.newsletter_subscribers.find((s) => s.id === id);
-  if (!target) return null;
-  if (updates.status) target.status = updates.status;
-  if (updates.adminNote !== undefined) target.adminNote = updates.adminNote;
-  writeDb(db);
-  return target;
+  const repo = await getRepo();
+  if (repo) {
+    const patch: Record<string, unknown> = {};
+    if (updates.status) patch.status = updates.status;
+    if (updates.adminNote !== undefined) patch.admin_note = updates.adminNote;
+    return repo.updateGeneric('newsletter_subscribers', id, patch);
+  }
+  return enqueueMutation(async () => {
+    const db = readLocalDb();
+    const target = db.newsletter_subscribers.find((s) => s.id === id);
+    if (!target) return null;
+    if (updates.status) target.status = updates.status;
+    if (updates.adminNote !== undefined) target.adminNote = updates.adminNote;
+    writeLocalDb(db);
+    return target;
+  });
 }
 
-export function deleteNewsletterSubscriber(id: string): boolean {
-  const db = readDb();
-  const before = db.newsletter_subscribers.length;
-  db.newsletter_subscribers = db.newsletter_subscribers.filter((s) => s.id !== id);
-  if (db.newsletter_subscribers.length === before) return false;
-  writeDb(db);
-  return true;
+export async function deleteNewsletterSubscriber(id: string): Promise<boolean> {
+  const repo = await getRepo();
+  if (repo) return repo.deleteGeneric('newsletter_subscribers', id);
+  return enqueueMutation(async () => {
+    const db = readLocalDb();
+    const before = db.newsletter_subscribers.length;
+    db.newsletter_subscribers = db.newsletter_subscribers.filter((s) => s.id !== id);
+    if (db.newsletter_subscribers.length === before) return false;
+    writeLocalDb(db);
+    return true;
+  });
 }
 
-export function adminUpdateCreatorAccount(
+export async function adminUpdateCreatorAccount(
   creatorId: string,
   updates: {
     manualAdjustmentUsd?: number;
@@ -1762,26 +2162,47 @@ export function adminUpdateCreatorAccount(
     payoutDetails?: string;
   },
 ) {
-  const db = readDb();
-  const creator = db.creator_accounts.find((c) => c.id === creatorId);
-  if (!creator) return null;
-  if (typeof updates.manualAdjustmentUsd === 'number' && Number.isFinite(updates.manualAdjustmentUsd)) {
-    creator.manualAdjustmentUsd = Number(updates.manualAdjustmentUsd.toFixed(2));
+  const repo = await getRepo();
+  if (repo) {
+    const patch: Record<string, unknown> = {};
+    if (typeof updates.manualAdjustmentUsd === 'number' && Number.isFinite(updates.manualAdjustmentUsd)) {
+      patch.manual_adjustment_usd = Number(updates.manualAdjustmentUsd.toFixed(2));
+    }
+    if (updates.accountStatus === 'active' || updates.accountStatus === 'suspended') {
+      patch.account_status = updates.accountStatus;
+    }
+    if (updates.adminDashboardNote !== undefined) {
+      patch.admin_dashboard_note = updates.adminDashboardNote || null;
+    }
+    if (updates.stageName) patch.stage_name = updates.stageName;
+    if (updates.payoutMethod !== undefined) patch.payout_method = updates.payoutMethod;
+    if (updates.payoutDetails !== undefined) patch.payout_details = updates.payoutDetails;
+    const updated = await repo.updateCreatorAccount(creatorId, patch);
+    return updated ? sanitizeCreatorProfile(updated) : null;
   }
-  if (updates.accountStatus === 'active' || updates.accountStatus === 'suspended') {
-    creator.accountStatus = updates.accountStatus;
-  }
-  if (updates.adminDashboardNote !== undefined) {
-    creator.adminDashboardNote = updates.adminDashboardNote || undefined;
-  }
-  if (updates.stageName) creator.stageName = updates.stageName;
-  if (updates.payoutMethod !== undefined) creator.payoutMethod = updates.payoutMethod;
-  if (updates.payoutDetails !== undefined) creator.payoutDetails = updates.payoutDetails;
-  writeDb(db);
-  return sanitizeCreatorProfile(creator);
+
+  return enqueueMutation(async () => {
+    const db = readLocalDb();
+    const creator = db.creator_accounts.find((c) => c.id === creatorId);
+    if (!creator) return null;
+    if (typeof updates.manualAdjustmentUsd === 'number' && Number.isFinite(updates.manualAdjustmentUsd)) {
+      creator.manualAdjustmentUsd = Number(updates.manualAdjustmentUsd.toFixed(2));
+    }
+    if (updates.accountStatus === 'active' || updates.accountStatus === 'suspended') {
+      creator.accountStatus = updates.accountStatus;
+    }
+    if (updates.adminDashboardNote !== undefined) {
+      creator.adminDashboardNote = updates.adminDashboardNote || undefined;
+    }
+    if (updates.stageName) creator.stageName = updates.stageName;
+    if (updates.payoutMethod !== undefined) creator.payoutMethod = updates.payoutMethod;
+    if (updates.payoutDetails !== undefined) creator.payoutDetails = updates.payoutDetails;
+    writeLocalDb(db);
+    return sanitizeCreatorProfile(creator);
+  });
 }
 
-export function adminUpdateArtistAccount(
+export async function adminUpdateArtistAccount(
   artistId: string,
   updates: {
     accountStatus?: 'active' | 'suspended';
@@ -1789,18 +2210,34 @@ export function adminUpdateArtistAccount(
     stageName?: string;
   },
 ) {
-  const db = readDb();
-  const artist = db.artist_accounts.find((a) => a.id === artistId);
-  if (!artist) return null;
-  if (updates.accountStatus === 'active' || updates.accountStatus === 'suspended') {
-    artist.accountStatus = updates.accountStatus;
+  const repo = await getRepo();
+  if (repo) {
+    const patch: Record<string, unknown> = {};
+    if (updates.accountStatus === 'active' || updates.accountStatus === 'suspended') {
+      patch.account_status = updates.accountStatus;
+    }
+    if (updates.adminDashboardNote !== undefined) {
+      patch.admin_dashboard_note = updates.adminDashboardNote || null;
+    }
+    if (updates.stageName) patch.stage_name = updates.stageName;
+    const updated = await repo.updateArtistAccount(artistId, patch);
+    return updated ? sanitizeArtistProfile(updated) : null;
   }
-  if (updates.adminDashboardNote !== undefined) {
-    artist.adminDashboardNote = updates.adminDashboardNote || undefined;
-  }
-  if (updates.stageName) artist.stageName = updates.stageName;
-  writeDb(db);
-  return sanitizeArtistProfile(artist);
+
+  return enqueueMutation(async () => {
+    const db = readLocalDb();
+    const artist = db.artist_accounts.find((a) => a.id === artistId);
+    if (!artist) return null;
+    if (updates.accountStatus === 'active' || updates.accountStatus === 'suspended') {
+      artist.accountStatus = updates.accountStatus;
+    }
+    if (updates.adminDashboardNote !== undefined) {
+      artist.adminDashboardNote = updates.adminDashboardNote || undefined;
+    }
+    if (updates.stageName) artist.stageName = updates.stageName;
+    writeLocalDb(db);
+    return sanitizeArtistProfile(artist);
+  });
 }
 
 function formatWithdrawalMethodSummary(w: WithdrawalRequestRecord): string {
@@ -1814,52 +2251,95 @@ function formatWithdrawalMethodSummary(w: WithdrawalRequestRecord): string {
   return `PayPal: ${d.paypalEmail || ''} (${d.paypalAccountName || ''})`;
 }
 
-export function reviewWithdrawalRequest(
+export async function reviewWithdrawalRequest(
   withdrawalId: string,
   decision: {
     status: WithdrawalStatus;
     adminNote?: string;
     transactionRef?: string;
   },
-): WithdrawalRequestRecord | null {
-  const db = readDb();
+): Promise<WithdrawalRequestRecord | null> {
+  const db = await readDb();
   const target = db.withdrawal_requests.find((w) => w.id === withdrawalId);
   if (!target) return null;
   const creator = db.creator_accounts.find((c) => c.id === target.creatorId);
 
-  target.status = decision.status;
-  if (decision.adminNote !== undefined) target.adminNote = decision.adminNote || undefined;
-  if (decision.transactionRef !== undefined) {
-    target.transactionRef = decision.transactionRef || undefined;
-  }
-  target.updatedAt = new Date().toISOString();
+  const repo = await getRepo();
+  if (repo) {
+    let payoutRecorded = Boolean(target.payoutRecorded);
+    if (decision.status === 'completed' && !payoutRecorded && creator) {
+      await repo.updateCreatorAccount(creator.id, {
+        paid_out_usd: Number((creator.paidOutUsd + target.amountUsd).toFixed(2)),
+      });
+      await repo.insertPayout({
+        referenceId: target.referenceId,
+        creatorId: creator.id,
+        creatorStageName: creator.stageName,
+        amountUsd: target.amountUsd,
+        payoutDateLabel: target.payoutCycleLabel || getNext26thPayoutInfo().nextPayoutLabel,
+        method: formatWithdrawalMethodSummary(target),
+        status: 'paid',
+      });
+      payoutRecorded = true;
+    } else if (decision.status !== 'completed' && payoutRecorded && creator) {
+      await repo.updateCreatorAccount(creator.id, {
+        paid_out_usd: Number(Math.max(0, creator.paidOutUsd - target.amountUsd).toFixed(2)),
+      });
+      await repo.deletePayoutByReference(target.referenceId);
+      payoutRecorded = false;
+    }
 
-  if (decision.status === 'completed' && !target.payoutRecorded && creator) {
-    creator.paidOutUsd = Number((creator.paidOutUsd + target.amountUsd).toFixed(2));
-    db.payouts.push({
-      id: crypto.randomUUID(),
-      referenceId: target.referenceId,
-      creatorId: creator.id,
-      creatorStageName: creator.stageName,
-      amountUsd: target.amountUsd,
-      payoutDateLabel: target.payoutCycleLabel || getNext26thPayoutInfo().nextPayoutLabel,
-      method: formatWithdrawalMethodSummary(target),
-      status: 'paid',
-      createdAt: new Date().toISOString(),
+    return repo.updateWithdrawalRequest(withdrawalId, {
+      status: decision.status,
+      admin_note: decision.adminNote !== undefined ? decision.adminNote || null : target.adminNote || null,
+      transaction_ref:
+        decision.transactionRef !== undefined
+          ? decision.transactionRef || null
+          : target.transactionRef || null,
+      payout_recorded: payoutRecorded,
     });
-    target.payoutRecorded = true;
-  } else if (decision.status !== 'completed' && target.payoutRecorded && creator) {
-    creator.paidOutUsd = Number(Math.max(0, creator.paidOutUsd - target.amountUsd).toFixed(2));
-    db.payouts = db.payouts.filter((p) => p.referenceId !== target.referenceId);
-    target.payoutRecorded = false;
   }
 
-  writeDb(db);
-  return target;
+  return enqueueMutation(async () => {
+    const local = readLocalDb();
+    const row = local.withdrawal_requests.find((w) => w.id === withdrawalId);
+    if (!row) return null;
+    const localCreator = local.creator_accounts.find((c) => c.id === row.creatorId);
+
+    row.status = decision.status;
+    if (decision.adminNote !== undefined) row.adminNote = decision.adminNote || undefined;
+    if (decision.transactionRef !== undefined) {
+      row.transactionRef = decision.transactionRef || undefined;
+    }
+    row.updatedAt = new Date().toISOString();
+
+    if (decision.status === 'completed' && !row.payoutRecorded && localCreator) {
+      localCreator.paidOutUsd = Number((localCreator.paidOutUsd + row.amountUsd).toFixed(2));
+      local.payouts.push({
+        id: crypto.randomUUID(),
+        referenceId: row.referenceId,
+        creatorId: localCreator.id,
+        creatorStageName: localCreator.stageName,
+        amountUsd: row.amountUsd,
+        payoutDateLabel: row.payoutCycleLabel || getNext26thPayoutInfo().nextPayoutLabel,
+        method: formatWithdrawalMethodSummary(row),
+        status: 'paid',
+        createdAt: new Date().toISOString(),
+      });
+      row.payoutRecorded = true;
+    } else if (decision.status !== 'completed' && row.payoutRecorded && localCreator) {
+      localCreator.paidOutUsd = Number(Math.max(0, localCreator.paidOutUsd - row.amountUsd).toFixed(2));
+      local.payouts = local.payouts.filter((p) => p.referenceId !== row.referenceId);
+      row.payoutRecorded = false;
+    }
+
+    writeLocalDb(local);
+    return row;
+  });
 }
 
-export function recordMonthlyPayoutForCreator(creatorId: string) {
-  const db = readDb();
+export async function recordMonthlyPayoutForCreator(creatorId: string) {
+  const db = await readDb();
   const creator = db.creator_accounts.find((c) => c.id === creatorId);
   if (!creator) return null;
 
@@ -1876,8 +2356,8 @@ export function recordMonthlyPayoutForCreator(creatorId: string) {
     year: 'numeric',
     timeZone: 'UTC',
   });
-  const payout: PayoutRecord = {
-    id: crypto.randomUUID(),
+
+  const basePayout: Omit<PayoutRecord, 'id' | 'createdAt'> = {
     referenceId: makeRef('PAY'),
     creatorId: creator.id,
     creatorStageName: creator.stageName,
@@ -1885,18 +2365,35 @@ export function recordMonthlyPayoutForCreator(creatorId: string) {
     payoutDateLabel: `26 ${monthYear}`,
     method: `${creator.payoutMethod || 'Mobile Money'}: ${creator.payoutDetails || creator.whatsapp}`,
     status: 'paid',
-    createdAt: now.toISOString(),
   };
 
-  creator.paidOutUsd = Number((creator.paidOutUsd + amountDue).toFixed(2));
-  db.payouts.push(payout);
-  writeDb(db);
-  return payout;
+  const repo = await getRepo();
+  if (repo) {
+    await repo.updateCreatorAccount(creator.id, {
+      paid_out_usd: Number((creator.paidOutUsd + amountDue).toFixed(2)),
+    });
+    return repo.insertPayout(basePayout);
+  }
+
+  return enqueueMutation(async () => {
+    const local = readLocalDb();
+    const localCreator = local.creator_accounts.find((c) => c.id === creatorId);
+    if (!localCreator) return null;
+    const payout: PayoutRecord = {
+      id: crypto.randomUUID(),
+      ...basePayout,
+      createdAt: now.toISOString(),
+    };
+    localCreator.paidOutUsd = Number((localCreator.paidOutUsd + amountDue).toFixed(2));
+    local.payouts.push(payout);
+    writeLocalDb(local);
+    return payout;
+  });
 }
 
 // ---------- OTHER PUBLIC INQUIRIES ----------
 
-export function createCollaborationRequest(input: {
+export async function createCollaborationRequest(input: {
   creatorId: string;
   creatorName: string;
   requesterName: string;
@@ -1907,22 +2404,42 @@ export function createCollaborationRequest(input: {
   campaignBrief: string;
   proposedTimeline: string;
   proposedBudget: string;
-}): { referenceId: string; createdAt: string } {
-  const db = readDb();
+}): Promise<{ referenceId: string; createdAt: string }> {
   const now = new Date().toISOString();
   const referenceId = makeRef('COL');
-  db.collaboration_requests.push({
-    id: crypto.randomUUID(),
-    referenceId,
-    ...input,
-    status: 'pending_review',
-    createdAt: now,
+  const repo = await getRepo();
+  if (repo) {
+    await repo.insertGeneric('collaboration_requests', {
+      reference_id: referenceId,
+      creator_id: input.creatorId,
+      creator_name: input.creatorName,
+      requester_name: input.requesterName,
+      requester_email: input.requesterEmail,
+      requester_organization: input.requesterOrganization,
+      country: input.country,
+      collaboration_format: input.collaborationFormat,
+      campaign_brief: input.campaignBrief,
+      proposed_timeline: input.proposedTimeline,
+      proposed_budget: input.proposedBudget,
+      status: 'pending_review',
+    });
+    return { referenceId, createdAt: now };
+  }
+  return enqueueMutation(async () => {
+    const db = readLocalDb();
+    db.collaboration_requests.push({
+      id: crypto.randomUUID(),
+      referenceId,
+      ...input,
+      status: 'pending_review',
+      createdAt: now,
+    });
+    writeLocalDb(db);
+    return { referenceId, createdAt: now };
   });
-  writeDb(db);
-  return { referenceId, createdAt: now };
 }
 
-export function createIndustryPartnerInquiry(input: {
+export async function createIndustryPartnerInquiry(input: {
   organizationName: string;
   website: string;
   contactPerson: string;
@@ -1931,22 +2448,40 @@ export function createIndustryPartnerInquiry(input: {
   organizationType: string;
   proposedCollaboration: string;
   additionalInfo: string;
-}): { referenceId: string; createdAt: string } {
-  const db = readDb();
+}): Promise<{ referenceId: string; createdAt: string }> {
   const now = new Date().toISOString();
   const referenceId = makeRef('PRT');
-  db.industry_partners.push({
-    id: crypto.randomUUID(),
-    referenceId,
-    ...input,
-    status: 'pending_review',
-    createdAt: now,
+  const repo = await getRepo();
+  if (repo) {
+    await repo.insertGeneric('industry_partners', {
+      reference_id: referenceId,
+      organization_name: input.organizationName,
+      website: input.website,
+      contact_person: input.contactPerson,
+      email: input.email,
+      country: input.country,
+      organization_type: input.organizationType,
+      proposed_collaboration: input.proposedCollaboration,
+      additional_info: input.additionalInfo,
+      status: 'pending_review',
+    });
+    return { referenceId, createdAt: now };
+  }
+  return enqueueMutation(async () => {
+    const db = readLocalDb();
+    db.industry_partners.push({
+      id: crypto.randomUUID(),
+      referenceId,
+      ...input,
+      status: 'pending_review',
+      createdAt: now,
+    });
+    writeLocalDb(db);
+    return { referenceId, createdAt: now };
   });
-  writeDb(db);
-  return { referenceId, createdAt: now };
 }
 
-export function createSponsorshipInquiry(input: {
+export async function createSponsorshipInquiry(input: {
   companyName: string;
   contactPerson: string;
   email: string;
@@ -1954,22 +2489,39 @@ export function createSponsorshipInquiry(input: {
   programme: string;
   proposedBudget: string;
   message: string;
-}): { referenceId: string; createdAt: string } {
-  const db = readDb();
+}): Promise<{ referenceId: string; createdAt: string }> {
   const now = new Date().toISOString();
   const referenceId = makeRef('SPN');
-  db.sponsorship_inquiries.push({
-    id: crypto.randomUUID(),
-    referenceId,
-    ...input,
-    status: 'pending_review',
-    createdAt: now,
+  const repo = await getRepo();
+  if (repo) {
+    await repo.insertGeneric('sponsorship_inquiries', {
+      reference_id: referenceId,
+      company_name: input.companyName,
+      contact_person: input.contactPerson,
+      email: input.email,
+      country: input.country,
+      programme: input.programme,
+      proposed_budget: input.proposedBudget,
+      message: input.message,
+      status: 'pending_review',
+    });
+    return { referenceId, createdAt: now };
+  }
+  return enqueueMutation(async () => {
+    const db = readLocalDb();
+    db.sponsorship_inquiries.push({
+      id: crypto.randomUUID(),
+      referenceId,
+      ...input,
+      status: 'pending_review',
+      createdAt: now,
+    });
+    writeLocalDb(db);
+    return { referenceId, createdAt: now };
   });
-  writeDb(db);
-  return { referenceId, createdAt: now };
 }
 
-export function createContactMessage(input: {
+export async function createContactMessage(input: {
   inquiryType: string;
   fullName: string;
   email: string;
@@ -1977,17 +2529,34 @@ export function createContactMessage(input: {
   whatsapp?: string;
   subject: string;
   message: string;
-}): { referenceId: string; createdAt: string } {
-  const db = readDb();
+}): Promise<{ referenceId: string; createdAt: string }> {
   const now = new Date().toISOString();
   const referenceId = makeRef('MSG');
-  db.contact_messages.push({
-    id: crypto.randomUUID(),
-    referenceId,
-    ...input,
-    status: 'received',
-    createdAt: now,
+  const repo = await getRepo();
+  if (repo) {
+    await repo.insertGeneric('contact_messages', {
+      reference_id: referenceId,
+      inquiry_type: input.inquiryType,
+      full_name: input.fullName,
+      email: input.email,
+      organization_or_role: input.organizationOrRole,
+      whatsapp: input.whatsapp || null,
+      subject: input.subject,
+      message: input.message,
+      status: 'received',
+    });
+    return { referenceId, createdAt: now };
+  }
+  return enqueueMutation(async () => {
+    const db = readLocalDb();
+    db.contact_messages.push({
+      id: crypto.randomUUID(),
+      referenceId,
+      ...input,
+      status: 'received',
+      createdAt: now,
+    });
+    writeLocalDb(db);
+    return { referenceId, createdAt: now };
   });
-  writeDb(db);
-  return { referenceId, createdAt: now };
 }

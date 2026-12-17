@@ -1,20 +1,39 @@
+import { randomBytes, scryptSync } from 'node:crypto';
+import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import { askDobeAssistant } from './server/dobeAi';
-
-interface D1PreparedStatementLike {
-  bind(...values: unknown[]): D1PreparedStatementLike;
-  first<T = Record<string, unknown>>(colName?: string): Promise<T | null>;
-  run(): Promise<{ success: boolean }>;
-  all<T = Record<string, unknown>>(): Promise<{ results: T[] }>;
-}
-
-interface D1DatabaseLike {
-  prepare(query: string): D1PreparedStatementLike;
-}
-
-interface KVNamespaceLike {
-  get(key: string): Promise<string | null>;
-  put(key: string, value: string): Promise<void>;
-}
+import {
+  AdminCredentialRecord,
+  AdminSectionPost,
+  ArtistAccountRecord,
+  ArtistSubmissionRecord,
+  CategoryRecord,
+  CreatorAccountRecord,
+  CreatorPostRecord,
+  DatabaseSchema,
+  DEFAULT_SERVER_SITE_CONFIG,
+  HomepageBannerRecord,
+  MediaAssetRecord,
+  mergeSiteConfig,
+  PayoutRecord,
+  PostPublishStatus,
+  PublicCreatorProfile,
+  ReviewStatus,
+  SectionTarget,
+  SiteContentConfig,
+  WithdrawalMethod,
+  WithdrawalPaymentDetails,
+  WithdrawalRequestRecord,
+  WithdrawalStatus,
+} from './server/dbTypes';
+import {
+  cleanText,
+  cleanTextArray,
+  isValidHttpUrl,
+  isValidLinkUrl,
+  isValidMediaUrl,
+  makeSlug,
+} from './server/security';
+import { SupabaseRepo } from './server/supabaseRepo';
 
 interface FetcherLike {
   fetch(request: Request): Promise<Response>;
@@ -22,99 +41,17 @@ interface FetcherLike {
 
 export interface Env {
   ASSETS: FetcherLike;
-  DB?: D1DatabaseLike;
-  KV?: KVNamespaceLike;
+  SUPABASE_URL?: string;
+  SUPABASE_ANON_KEY?: string;
+  SUPABASE_SERVICE_ROLE_KEY?: string;
+  SUPABASE_MEDIA_BUCKET?: string;
   ADMIN_PASSCODE?: string;
   SESSION_SECRET?: string;
+  APP_URL?: string;
+  ALLOWED_ORIGINS?: string;
   GEMINI_API_KEY?: string;
 }
 
-type SectionTarget =
-  | 'home'
-  | 'artists'
-  | 'creator-network'
-  | 'featured-creators'
-  | 'industry-partners'
-  | 'sponsorship'
-  | 'support-african-creators'
-  | 'about'
-  | 'contact';
-
-interface HomePortalCardConfig {
-  id: string;
-  eyebrow: string;
-  title: string;
-  description: string;
-  ctaLabel: string;
-  path: string;
-}
-
-interface PageCopyConfig {
-  eyebrow: string;
-  title: string;
-  subtitle: string;
-  imageUrl?: string;
-}
-
-interface SitePagesConfig {
-  artists: PageCopyConfig;
-  creatorNetwork: PageCopyConfig;
-  featuredCreators: PageCopyConfig;
-  industryPartners: PageCopyConfig;
-  sponsorship: PageCopyConfig;
-  supportCreators: PageCopyConfig;
-  about: PageCopyConfig & {
-    visionTitle: string;
-    visionBody: string;
-    missionTitle: string;
-    missionBody: string;
-  };
-  contact: PageCopyConfig & {
-    contactEmail: string;
-  };
-}
-
-interface SiteContentConfig {
-  heroEyebrow: string;
-  heroTitle: string;
-  heroSubtitle: string;
-  heroImageUrl: string;
-  heroPrimaryBtn: string;
-  heroSecondaryBtn: string;
-  heroTertiaryBtn: string;
-  heroBadgeLeft: string;
-  heroBadgeRight: string;
-  cards: HomePortalCardConfig[];
-  featuredSectionEyebrow: string;
-  featuredSectionTitle: string;
-  officialShowcaseEyebrow: string;
-  officialShowcaseTitle: string;
-  officialShowcaseBody: string;
-  officialShowcaseImageUrl: string;
-  finalCtaTitle: string;
-  finalCtaSubtitle: string;
-  finalCtaPrimaryBtn: string;
-  finalCtaSecondaryBtn: string;
-  footerTagline: string;
-  footerSubtext: string;
-  sponsorshipHeroImageUrl: string;
-  pages: SitePagesConfig;
-}
-
-interface AdminSectionPost {
-  id: string;
-  section: SectionTarget;
-  badge: string;
-  title: string;
-  description: string;
-  imageUrl?: string;
-  linkLabel?: string;
-  linkUrl?: string;
-  isActive: boolean;
-  createdAt: string;
-}
-
-type ReviewStatus = 'pending_review' | 'approved' | 'rejected';
 type SessionRole = 'creator' | 'artist' | 'admin';
 
 interface SessionPayload {
@@ -122,598 +59,42 @@ interface SessionPayload {
   role: SessionRole;
   email: string;
   name: string;
+  ver?: number;
+  iat?: number;
   exp: number;
 }
 
-interface CreatorAccountRecord {
-  id: string;
-  referenceId: string;
-  email: string;
-  passwordHash: string;
-  passwordSalt: string;
-  fullName: string;
-  stageName: string;
-  country: string;
-  city: string;
-  whatsapp: string;
-  bio: string;
-  platforms: string[];
-  profileLinks: string;
-  categories: string[];
-  languages: string;
-  payoutMethod: string;
-  payoutDetails: string;
-  ageConfirmed: boolean;
-  isMinorWithGuardianConsent: boolean;
-  guardianName?: string;
-  guardianContact?: string;
-  photoId?: string;
-  paidOutUsd: number;
-  manualAdjustmentUsd?: number;
-  accountStatus?: 'active' | 'suspended';
-  adminDashboardNote?: string;
-  createdAt: string;
-}
-
-interface CreatorPostRecord {
-  id: string;
-  referenceId: string;
-  creatorId: string;
-  creatorStageName: string;
-  title: string;
-  platform: string;
-  contentUrl: string;
-  songOrCampaign: string;
-  notes: string;
-  status: ReviewStatus;
-  adminNote?: string;
-  baseViews: number;
-  liveRatePerSec: number;
-  earningPer1kViewsUsd: number;
-  bonusEarningsUsd: number;
-  approvedAt?: string;
-  createdAt: string;
-}
-
-interface ArtistAccountRecord {
-  id: string;
-  referenceId: string;
-  email: string;
-  passwordHash: string;
-  passwordSalt: string;
-  artistName: string;
-  stageName: string;
-  country: string;
-  phoneOrWhatsapp: string;
-  socialLinks: string;
-  accountStatus?: 'active' | 'suspended';
-  adminDashboardNote?: string;
-  createdAt: string;
-}
-
-interface ArtistSubmissionRecord {
-  id: string;
-  referenceId: string;
-  artistId: string;
-  artistStageName: string;
-  artistEmail: string;
-  songTitle: string;
-  contentLink: string;
-  platform: string;
-  objective: string;
-  notes: string;
-  status: ReviewStatus;
-  adminNote?: string;
-  baseViews: number;
-  liveRatePerSec: number;
-  approvedAt?: string;
-  createdAt: string;
-}
-
-interface PayoutRecord {
-  id: string;
-  referenceId: string;
-  creatorId: string;
-  creatorStageName: string;
-  amountUsd: number;
-  payoutDateLabel: string;
-  method: string;
-  status: 'paid';
-  createdAt: string;
-}
-
-type WithdrawalMethod = 'mpesa' | 'wire_transfer' | 'paypal';
-type WithdrawalStatus = 'pending' | 'approved' | 'completed' | 'declined';
-
-interface WithdrawalPaymentDetails {
-  mpesaFullName?: string;
-  mpesaPhone?: string;
-  mpesaNetwork?: string;
-  bankAccountName?: string;
-  bankName?: string;
-  bankAccountNumber?: string;
-  bankSwiftCode?: string;
-  bankCountry?: string;
-  paypalEmail?: string;
-  paypalAccountName?: string;
-}
-
-interface WithdrawalRequestRecord {
-  id: string;
-  referenceId: string;
-  creatorId: string;
-  creatorStageName: string;
-  creatorEmail: string;
-  amountUsd: number;
-  method: WithdrawalMethod;
-  paymentDetails: WithdrawalPaymentDetails;
-  creatorNote?: string;
-  status: WithdrawalStatus;
-  adminNote?: string;
-  transactionRef?: string;
-  payoutCycleLabel: string;
-  payoutRecorded?: boolean;
-  createdAt: string;
-  updatedAt?: string;
-}
-
-interface NewsletterSubscriberRecord {
-  id: string;
-  referenceId: string;
-  email: string;
-  name?: string;
-  source: string;
-  status: 'subscribed' | 'replied';
-  adminNote?: string;
-  createdAt: string;
-}
-
-interface PublicCreatorProfileRecord {
-  id: string;
-  slug: string;
-  name: string;
-  primaryRole: string;
-  categories: string[];
-  isIllustrativeSample: true;
-  imageUrl?: string;
-  portraitTone: 'gold' | 'cobalt' | 'ember' | 'stone';
-  countryLabel: string;
-  audienceStatsLabel: string;
-  languagesLabel: string;
-  previousCampaignsLabel: string;
-  portfolioSummary: string;
-  availableFormats: string[];
-  safeguardingNote?: string;
-  disclaimer: string;
-}
-
-interface DatabaseSchema {
-  adminCredential: { hash: string; salt: string; claimedAt: string } | null;
-  siteConfig: SiteContentConfig;
-  featured_creators: PublicCreatorProfileRecord[];
-  section_posts: AdminSectionPost[];
-  creator_accounts: CreatorAccountRecord[];
-  creator_posts: CreatorPostRecord[];
-  artist_accounts: ArtistAccountRecord[];
-  artist_submissions: ArtistSubmissionRecord[];
-  payouts: PayoutRecord[];
-  withdrawal_requests: WithdrawalRequestRecord[];
-  photos: Record<string, { mime: string; base64: string }>;
-  collaboration_requests: Array<{
-    id: string;
-    referenceId: string;
-    creatorId: string;
-    creatorName: string;
-    requesterName: string;
-    requesterEmail: string;
-    requesterOrganization: string;
-    country: string;
-    collaborationFormat: string;
-    campaignBrief: string;
-    proposedTimeline: string;
-    proposedBudget: string;
-    status: ReviewStatus;
-    adminNote?: string;
-    createdAt: string;
-  }>;
-  industry_partners: Array<{
-    id: string;
-    referenceId: string;
-    organizationName: string;
-    website: string;
-    contactPerson: string;
-    email: string;
-    country: string;
-    organizationType: string;
-    proposedCollaboration: string;
-    additionalInfo: string;
-    status: ReviewStatus;
-    adminNote?: string;
-    createdAt: string;
-  }>;
-  sponsorship_inquiries: Array<{
-    id: string;
-    referenceId: string;
-    companyName: string;
-    contactPerson: string;
-    email: string;
-    country: string;
-    programme: string;
-    proposedBudget: string;
-    message: string;
-    status: ReviewStatus;
-    adminNote?: string;
-    createdAt: string;
-  }>;
-  contact_messages: Array<{
-    id: string;
-    referenceId: string;
-    inquiryType: string;
-    fullName: string;
-    email: string;
-    organizationOrRole: string;
-    whatsapp?: string;
-    subject: string;
-    message: string;
-    status: 'received' | 'replied' | 'archived';
-    adminNote?: string;
-    repliedAt?: string;
-    createdAt: string;
-  }>;
-  newsletter_subscribers: NewsletterSubscriberRecord[];
-}
-
-const PUBLIC_SAMPLE_CREATOR_PROFILES = [
-  {
-    id: 'sample-baby-passion',
-    slug: 'baby-passion',
-    name: 'Baby Passion',
-    primaryRole: 'Dance / Entertainment',
-    categories: ['Dance', 'Entertainment'],
-    isIllustrativeSample: true as const,
-    imageUrl: '/src/assets/images/creator_sample_dance_1797023155642.jpg',
-    portraitTone: 'gold' as const,
-    countryLabel: 'Verified upon official onboarding',
-    audienceStatsLabel: 'Verified analytics pending profile confirmation',
-    languagesLabel: 'Provided upon profile verification',
-    previousCampaignsLabel: 'Illustrative profile — no prior VYBZ campaigns claimed',
-    portfolioSummary:
-      'Sample showcase profile illustrating choreography-led music rollout formats, dance challenge creation, and short-form visual storytelling.',
-    availableFormats: [
-      'Choreography Challenge Lead',
-      'Featured Music Video Appearance',
-      'Custom Sound Launch Collaboration',
-    ],
-    safeguardingNote:
-      'Subject to official profile verification, direct talent agreement, and guardian consent compliance where applicable.',
-    disclaimer:
-      'Illustrative sample profile only. Does not indicate confirmed membership, endorsement, availability, or pricing.',
-  },
-  {
-    id: 'sample-t-afrokid',
-    slug: 't-afrokid',
-    name: 'T_Afrokid',
-    primaryRole: 'Dance / Inspirational Content',
-    categories: ['Dance', 'Inspirational Content'],
-    isIllustrativeSample: true as const,
-    imageUrl: '/src/assets/images/creator_sample_music_style_1797023156515.jpg',
-    portraitTone: 'cobalt' as const,
-    countryLabel: 'Verified upon official onboarding',
-    audienceStatsLabel: 'Verified analytics pending profile confirmation',
-    languagesLabel: 'Provided upon profile verification',
-    previousCampaignsLabel: 'Illustrative profile — no prior VYBZ campaigns claimed',
-    portfolioSummary:
-      'Sample showcase profile illustrating movement storytelling, uplifting community narratives, and artist release integrations.',
-    availableFormats: [
-      'Inspirational Story Reel',
-      'Original Movement Piece',
-      'Cross-Border Artist Spotlight',
-    ],
-    safeguardingNote:
-      'All collaborations involving minors require verified parent/guardian written consent and safeguarding review.',
-    disclaimer:
-      'Illustrative sample profile only. Does not indicate confirmed membership, endorsement, availability, or pricing.',
-  },
-  {
-    id: 'sample-zayra-baby',
-    slug: 'zayra-baby',
-    name: 'Zayra Baby',
-    primaryRole: 'Dance / Entertainment',
-    categories: ['Dance', 'Entertainment'],
-    isIllustrativeSample: true as const,
-    portraitTone: 'stone' as const,
-    countryLabel: 'Verified upon official onboarding',
-    audienceStatsLabel: 'Verified analytics pending profile confirmation',
-    languagesLabel: 'Provided upon profile verification',
-    previousCampaignsLabel: 'Illustrative profile — no prior VYBZ campaigns claimed',
-    portfolioSummary:
-      'Sample showcase profile illustrating high-energy Afro-fusion dance interpretation, duet formats, and release-week entertainment clips.',
-    availableFormats: [
-      'Release-Week Dance Integration',
-      'Creator Duet & Remix Series',
-      'Brand & Artist Visual Feature',
-    ],
-    safeguardingNote:
-      'All youth talent profiles require documented guardian authorization and age-appropriate deliverables before any booking review.',
-    disclaimer:
-      'Illustrative sample profile only. Does not indicate confirmed membership, endorsement, availability, or pricing.',
-  },
-  {
-    id: 'sample-tenge-tenge',
-    slug: 'tenge-tenge',
-    name: 'Tenge Tenge',
-    primaryRole: 'Comedy / Entertainment',
-    categories: ['Comedy', 'Entertainment'],
-    isIllustrativeSample: true as const,
-    imageUrl: '/src/assets/images/creator_sample_comedy_1797023157312.jpg',
-    portraitTone: 'ember' as const,
-    countryLabel: 'Verified upon official onboarding',
-    audienceStatsLabel: 'Verified analytics pending profile confirmation',
-    languagesLabel: 'Provided upon profile verification',
-    previousCampaignsLabel: 'Illustrative profile — no prior VYBZ campaigns claimed',
-    portfolioSummary:
-      'Sample showcase profile illustrating character-driven comedy skits, cultural commentary, and organic soundtrack integration.',
-    availableFormats: [
-      'Original Comedy Skit with Track Audio',
-      'Character Reaction Integration',
-      'Negotiated Campaign Feature',
-    ],
-    safeguardingNote:
-      'Bookings are reviewed manually for creator availability, scope, safeguarding compliance, and individually negotiated rates.',
-    disclaimer:
-      'Illustrative sample profile only. Does not indicate confirmed membership, endorsement, availability, or pricing.',
-  },
-];
+type MediaKind = 'image' | 'video';
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-let ephemeralFallbackSecret: string | null = null;
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MB
+const MAX_VIDEO_BYTES = 50 * 1024 * 1024; // 50 MB
+const ADMIN_SESSION_TTL_MS = 1000 * 60 * 60 * 12; // 12h
+const USER_SESSION_TTL_MS = 1000 * 60 * 60 * 24; // 24h
 
-function getSessionSecret(env: Env): string {
-  const configured = (env.SESSION_SECRET || '').trim();
-  if (configured) return configured;
-  if (!ephemeralFallbackSecret) {
-    ephemeralFallbackSecret = crypto.randomUUID() + crypto.randomUUID();
-  }
-  return ephemeralFallbackSecret;
-}
+const VALID_SECTIONS = new Set<SectionTarget>([
+  'home',
+  'artists',
+  'creator-network',
+  'featured-creators',
+  'industry-partners',
+  'sponsorship',
+  'support-african-creators',
+  'about',
+  'contact',
+]);
 
-const DEFAULT_SITE_CONFIG: SiteContentConfig = {
-  heroEyebrow: 'African Creator Economy & Music Platform',
-  heroTitle: 'WE MAKE MUSIC TRAVEL.',
-  heroSubtitle:
-    'Connecting African music, creators, brands and opportunities. Create your account, submit content links, track live counts, and get paid every 26th of the month.',
-  heroImageUrl: '/src/assets/images/hero_african_music_culture_1797023155677.jpg',
-  heroPrimaryBtn: 'Creator Account & Dashboard',
-  heroSecondaryBtn: 'For Artists',
-  heroTertiaryBtn: 'Featured Creators',
-  heroBadgeLeft: 'Monthly Creator Payouts · Every 26th',
-  heroBadgeRight: '15m–24h Link Review · 24/7 Live',
-  cards: [
-    {
-      id: 'card-creators',
-      eyebrow: '01 · Creators',
-      title: 'Creator Profile & Live Earnings',
-      description:
-        'Create your creator account, post campaign links, view your live views and earnings counter, and receive monthly payouts on the 26th of every month.',
-      ctaLabel: 'Open Creator Portal',
-      path: '/creator-network',
-    },
-    {
-      id: 'card-artists',
-      eyebrow: '02 · For Artists',
-      title: '15m–24h Link Review & Live Counts',
-      description:
-        'Submit your music or content link for review. Status stays pending during the 15-minute to 24-hour check, then starts live counting once approved.',
-      ctaLabel: 'Open Artist Portal',
-      path: '/artists',
-    },
-    {
-      id: 'card-partners',
-      eyebrow: '03 · Brands & Sponsors',
-      title: 'Industry Partners & Sponsorship',
-      description:
-        'Collaborate with labels, distributors, brands, and sponsors to fund emerging African creators and coordinated music movement campaigns.',
-      ctaLabel: 'Explore Partnerships',
-      path: '/sponsorship',
-    },
-  ],
-  featuredSectionEyebrow: 'VYBZ Featured Creators',
-  featuredSectionTitle: 'Sample Creator Showcase',
-  officialShowcaseEyebrow: 'Official Brand Identity',
-  officialShowcaseTitle: 'VYBZ NETWORK — Built for African Music & Creators.',
-  officialShowcaseBody:
-    'From studio collaboration to global creator campaigns, VYBZ NETWORK connects emerging and established talent with verified opportunities, transparent 15-minute to 24-hour link checks, and scheduled monthly payouts every 26th.',
-  officialShowcaseImageUrl: '/assets/aistudio/WhatsApp_Image_2026-12-16_at_02.09.27_985cd71c.jpeg',
-  finalCtaTitle: 'Ready to start?',
-  finalCtaSubtitle:
-    'Create your Creator account to track live earnings, or sign in as an Artist to submit your track link for review.',
-  finalCtaPrimaryBtn: 'Create Creator Account',
-  finalCtaSecondaryBtn: 'Submit Artist Link',
-  footerTagline: 'WE MAKE MUSIC TRAVEL.',
-  footerSubtext:
-    'African Creator Economy & Music Opportunities Platform. Creator payouts processed monthly on the 26th of every month.',
-  sponsorshipHeroImageUrl: '/src/assets/images/sponsorship_next_gen_1797023157195.jpg',
-  pages: {
-    artists: {
-      eyebrow: 'For Artists · Accounts & Live Counts',
-      title: 'Submit your music or content link for direct Admin review.',
-      subtitle:
-        'Create your Artist account, submit your release link, wait 15 minutes to 24 hours for verification, and watch real-time live view counts start immediately after approval.',
-    },
-    creatorNetwork: {
-      eyebrow: 'VYBZ Creator Network',
-      title: 'Create your Creator account, post links, and get paid every 26th.',
-      subtitle:
-        'Join African digital creators turning music campaigns and culture into verified live views, transparent earnings, and scheduled monthly payouts on the 26th of every month.',
-    },
-    featuredCreators: {
-      eyebrow: 'Marketplace',
-      title: 'VYBZ FEATURED CREATORS',
-      subtitle:
-        'Explore creative profiles across dance, music entertainment, inspirational storytelling, and comedy — and submit collaboration requests directly to our team.',
-    },
-    industryPartners: {
-      eyebrow: 'Music Industry Partners',
-      title: 'Partner with an organized African creator network.',
-      subtitle:
-        'VYBZ NETWORK collaborates with music companies, rights holders, and live culture businesses across Africa and the diaspora to connect releases with vetted creators.',
-    },
-    sponsorship: {
-      eyebrow: 'Brand & Institutional Sponsorship',
-      title: 'SPONSOR THE NEXT GENERATION',
-      subtitle:
-        'Structured sponsorship programmes enabling companies, brands, and institutions to invest directly in African creators, emerging music talent, and regional creative ecosystems—backed by written agreements and transparent reporting.',
-      imageUrl: '/src/assets/images/sponsorship_next_gen_1797023157195.jpg',
-    },
-    supportCreators: {
-      eyebrow: 'VYBZ Creator Opportunity Fund',
-      title: 'SUPPORT AFRICAN CREATORS',
-      subtitle:
-        'A dedicated community-support initiative designed to expand access, tools, and fair paid opportunities for emerging digital creators across Africa—governed with strict financial transparency.',
-    },
-    about: {
-      eyebrow: 'About VYBZ NETWORK',
-      title: 'An African creator and music opportunities network built on trust and access.',
-      subtitle:
-        'VYBZ NETWORK is designed to bridge the gap between talented African musicians, independent digital creators, music industry companies, and forward-looking sponsors.',
-      visionTitle: 'Vision',
-      visionBody:
-        'A connected African creative economy where music travels across borders naturally and digital creators of every tier earn fairly from culture.',
-      missionTitle: 'Mission',
-      missionBody:
-        'To provide accessible music promotion infrastructure for artists, structured paid opportunities for creators, and accountable collaboration rails for labels, partners, and sponsors.',
-    },
-    contact: {
-      eyebrow: 'Contact VYBZ NETWORK',
-      title: 'Direct inquiries for artists, creators, partners, and sponsors.',
-      subtitle:
-        'Route your message to the appropriate desk below and our team will respond directly via email.',
-      contactEmail: 'hello@vybznetwork.com',
-    },
-  },
+const ALLOWED_MIME_SPECS: Record<string, { mediaType: MediaKind; ext: string }> = {
+  'image/jpeg': { mediaType: 'image', ext: 'jpg' },
+  'image/png': { mediaType: 'image', ext: 'png' },
+  'image/webp': { mediaType: 'image', ext: 'webp' },
+  'image/gif': { mediaType: 'image', ext: 'gif' },
+  'video/mp4': { mediaType: 'video', ext: 'mp4' },
+  'video/webm': { mediaType: 'video', ext: 'webm' },
+  'video/quicktime': { mediaType: 'video', ext: 'mov' },
 };
 
-function mergeSiteConfig(
-  base: SiteContentConfig,
-  incoming?: Partial<SiteContentConfig>,
-): SiteContentConfig {
-  const incPages = (incoming?.pages || {}) as Partial<SitePagesConfig>;
-  return {
-    ...base,
-    ...(incoming || {}),
-    cards:
-      Array.isArray(incoming?.cards) && incoming.cards.length > 0 ? incoming.cards : base.cards,
-    pages: {
-      artists: { ...base.pages.artists, ...(incPages.artists || {}) },
-      creatorNetwork: { ...base.pages.creatorNetwork, ...(incPages.creatorNetwork || {}) },
-      featuredCreators: { ...base.pages.featuredCreators, ...(incPages.featuredCreators || {}) },
-      industryPartners: { ...base.pages.industryPartners, ...(incPages.industryPartners || {}) },
-      sponsorship: { ...base.pages.sponsorship, ...(incPages.sponsorship || {}) },
-      supportCreators: { ...base.pages.supportCreators, ...(incPages.supportCreators || {}) },
-      about: { ...base.pages.about, ...(incPages.about || {}) },
-      contact: { ...base.pages.contact, ...(incPages.contact || {}) },
-    },
-  };
-}
-
-function createEmptyDb(): DatabaseSchema {
-  return {
-    adminCredential: null,
-    siteConfig: DEFAULT_SITE_CONFIG,
-    featured_creators: PUBLIC_SAMPLE_CREATOR_PROFILES.map((p) => ({ ...p })),
-    section_posts: [],
-    creator_accounts: [],
-    creator_posts: [],
-    artist_accounts: [],
-    artist_submissions: [],
-    payouts: [],
-    withdrawal_requests: [],
-    photos: {},
-    collaboration_requests: [],
-    industry_partners: [],
-    sponsorship_inquiries: [],
-    contact_messages: [],
-    newsletter_subscribers: [],
-  };
-}
-
-function hydrateDb(parsed: Partial<DatabaseSchema>): DatabaseSchema {
-  const base = createEmptyDb();
-  return {
-    ...base,
-    ...parsed,
-    siteConfig: mergeSiteConfig(DEFAULT_SITE_CONFIG, parsed.siteConfig),
-    featured_creators:
-      Array.isArray(parsed.featured_creators) && parsed.featured_creators.length > 0
-        ? parsed.featured_creators
-        : base.featured_creators,
-    section_posts: Array.isArray(parsed.section_posts) ? parsed.section_posts : [],
-    withdrawal_requests: Array.isArray(parsed.withdrawal_requests) ? parsed.withdrawal_requests : [],
-    newsletter_subscribers: Array.isArray(parsed.newsletter_subscribers)
-      ? parsed.newsletter_subscribers
-      : [],
-  };
-}
-
-let inMemoryFallbackDb: DatabaseSchema = createEmptyDb();
-let d1Initialized = false;
-
-async function readStore(env: Env): Promise<DatabaseSchema> {
-  if (env.DB) {
-    if (!d1Initialized) {
-      await env.DB.prepare(
-        'CREATE TABLE IF NOT EXISTS vybz_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)',
-      ).run();
-      d1Initialized = true;
-    }
-    const row = await env.DB.prepare('SELECT value FROM vybz_state WHERE key = ?')
-      .bind('main')
-      .first<{ value: string }>();
-    if (!row?.value) return createEmptyDb();
-    try {
-      return hydrateDb(JSON.parse(row.value) as Partial<DatabaseSchema>);
-    } catch {
-      return createEmptyDb();
-    }
-  }
-
-  if (env.KV) {
-    const raw = await env.KV.get('vybz_state_main');
-    if (!raw) return createEmptyDb();
-    try {
-      return hydrateDb(JSON.parse(raw) as Partial<DatabaseSchema>);
-    } catch {
-      return createEmptyDb();
-    }
-  }
-
-  return inMemoryFallbackDb;
-}
-
-async function writeStore(env: Env, db: DatabaseSchema): Promise<void> {
-  const serialized = JSON.stringify(db);
-  if (env.DB) {
-    if (!d1Initialized) {
-      await env.DB.prepare(
-        'CREATE TABLE IF NOT EXISTS vybz_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)',
-      ).run();
-      d1Initialized = true;
-    }
-    await env.DB.prepare(
-      'INSERT INTO vybz_state (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
-    )
-      .bind('main', serialized)
-      .run();
-    return;
-  }
-
-  if (env.KV) {
-    await env.KV.put('vybz_state_main', serialized);
-    return;
-  }
-
-  inMemoryFallbackDb = db;
-}
+// -------------------- CRYPTO & AUTH --------------------
 
 function toHex(bytes: Uint8Array): string {
   return Array.from(bytes)
@@ -756,21 +137,19 @@ function constantTimeEqual(a: string, b: string): boolean {
   return diff === 0;
 }
 
-async function hashPassword(password: string): Promise<{ hash: string; salt: string }> {
-  const saltBytes = crypto.getRandomValues(new Uint8Array(16));
-  const keyMaterial = await crypto.subtle.importKey(
-    'raw',
-    new TextEncoder().encode(password),
-    'PBKDF2',
-    false,
-    ['deriveBits'],
-  );
-  const bits = await crypto.subtle.deriveBits(
-    { name: 'PBKDF2', salt: saltBytes, iterations: 100000, hash: 'SHA-256' },
-    keyMaterial,
-    256,
-  );
-  return { hash: toHex(new Uint8Array(bits)), salt: toHex(saltBytes) };
+async function timingSafeCompareStrings(a: string, b: string): Promise<boolean> {
+  const enc = new TextEncoder();
+  const [digA, digB] = await Promise.all([
+    crypto.subtle.digest('SHA-256', enc.encode(a)),
+    crypto.subtle.digest('SHA-256', enc.encode(b)),
+  ]);
+  return constantTimeEqual(toHex(new Uint8Array(digA)), toHex(new Uint8Array(digB)));
+}
+
+function hashPasswordScrypt(password: string): { hash: string; salt: string } {
+  const salt = randomBytes(16).toString('hex');
+  const derived = scryptSync(password, salt, 64).toString('hex');
+  return { hash: derived, salt };
 }
 
 async function verifyPassword(
@@ -779,28 +158,52 @@ async function verifyPassword(
   storedSalt: string,
 ): Promise<boolean> {
   if (!password || !storedHash || !storedSalt) return false;
-  const saltBytes = fromHex(storedSalt);
-  const keyMaterial = await crypto.subtle.importKey(
-    'raw',
-    new TextEncoder().encode(password),
-    'PBKDF2',
-    false,
-    ['deriveBits'],
-  );
-  const bits = await crypto.subtle.deriveBits(
-    { name: 'PBKDF2', salt: saltBytes, iterations: 100000, hash: 'SHA-256' },
-    keyMaterial,
-    256,
-  );
-  return constantTimeEqual(toHex(new Uint8Array(bits)), storedHash);
+  try {
+    // 64-byte scrypt hash (128 hex chars) shared with Node Express backend
+    if (storedHash.length === 128) {
+      const derived = scryptSync(password, storedSalt, 64).toString('hex');
+      return constantTimeEqual(derived, storedHash);
+    }
+    // Legacy 256-bit PBKDF2-SHA256 fallback (64 hex chars)
+    const saltBytes = fromHex(storedSalt);
+    const keyMaterial = await crypto.subtle.importKey(
+      'raw',
+      new TextEncoder().encode(password),
+      'PBKDF2',
+      false,
+      ['deriveBits'],
+    );
+    const bits = await crypto.subtle.deriveBits(
+      { name: 'PBKDF2', salt: saltBytes, iterations: 100000, hash: 'SHA-256' },
+      keyMaterial,
+      256,
+    );
+    return constantTimeEqual(toHex(new Uint8Array(bits)), storedHash);
+  } catch {
+    return false;
+  }
+}
+
+function getConfiguredSessionSecret(env: Env): string | null {
+  const secret = (env.SESSION_SECRET || '').trim();
+  return secret.length >= 16 ? secret : null;
 }
 
 async function signSessionToken(
-  payload: Omit<SessionPayload, 'exp'>,
+  payload: Omit<SessionPayload, 'exp' | 'iat'>,
   env: Env,
 ): Promise<string> {
-  const secret = getSessionSecret(env);
-  const fullPayload: SessionPayload = { ...payload, exp: Date.now() + 1000 * 60 * 60 * 24 };
+  const secret = getConfiguredSessionSecret(env);
+  if (!secret) {
+    throw new Error('SESSION_SECRET is not configured on the Worker.');
+  }
+  const now = Date.now();
+  const ttlMs = payload.role === 'admin' ? ADMIN_SESSION_TTL_MS : USER_SESSION_TTL_MS;
+  const fullPayload: SessionPayload = {
+    ...payload,
+    iat: now,
+    exp: now + ttlMs,
+  };
   const encoded = toBase64Url(new TextEncoder().encode(JSON.stringify(fullPayload)));
   const key = await crypto.subtle.importKey(
     'raw',
@@ -814,11 +217,14 @@ async function signSessionToken(
 }
 
 async function verifySessionToken(token: string, env: Env): Promise<SessionPayload | null> {
+  const secret = getConfiguredSessionSecret(env);
+  if (!secret) return null;
+
   const parts = token.split('.');
   if (parts.length !== 2) return null;
   const [encoded, sig] = parts;
   if (!encoded || !sig) return null;
-  const secret = getSessionSecret(env);
+
   const key = await crypto.subtle.importKey(
     'raw',
     new TextEncoder().encode(secret),
@@ -829,72 +235,397 @@ async function verifySessionToken(token: string, env: Env): Promise<SessionPaylo
   const expectedSig = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(encoded));
   const expectedStr = toBase64Url(new Uint8Array(expectedSig));
   if (!constantTimeEqual(sig, expectedStr)) return null;
+
   try {
     const parsed = JSON.parse(new TextDecoder().decode(fromBase64Url(encoded))) as SessionPayload;
-    if (!parsed || typeof parsed.exp !== 'number' || parsed.exp < Date.now()) return null;
+    if (
+      !parsed ||
+      typeof parsed.sub !== 'string' ||
+      !parsed.sub ||
+      (parsed.role !== 'admin' && parsed.role !== 'creator' && parsed.role !== 'artist') ||
+      typeof parsed.exp !== 'number' ||
+      !Number.isFinite(parsed.exp) ||
+      parsed.exp <= Date.now()
+    ) {
+      return null;
+    }
     return parsed;
   } catch {
     return null;
   }
 }
 
-async function authenticateRequest(
-  request: Request,
-  env: Env,
-  allowedRoles: SessionRole[],
-): Promise<SessionPayload | Response> {
-  const auth = request.headers.get('Authorization') || '';
-  if (!auth.startsWith('Bearer ')) {
-    return json({ error: 'Authentication required.' }, 401);
-  }
-  const payload = await verifySessionToken(auth.slice(7).trim(), env);
-  if (!payload) {
-    return json({ error: 'Invalid or expired session token.' }, 401);
-  }
-  if (!allowedRoles.includes(payload.role)) {
-    return json({ error: 'Insufficient permissions for this action.' }, 403);
-  }
-  return payload;
-}
+// -------------------- SUPABASE CLIENT & DIAGNOSTICS --------------------
 
-function json(data: unknown, status = 200): Response {
-  return new Response(JSON.stringify(data), {
-    status,
-    headers: { 'Content-Type': 'application/json; charset=utf-8' },
-  });
-}
-
-function cleanStr(val: unknown, maxLen = 500): string {
-  if (typeof val !== 'string') return '';
-  return val.trim().slice(0, maxLen);
-}
-
-function cleanStrArray(val: unknown, maxItems = 15, maxLen = 80): string[] {
-  if (!Array.isArray(val)) return [];
-  return val.map((item) => cleanStr(item, maxLen)).filter(Boolean).slice(0, maxItems);
-}
-
-function isValidHttpUrl(val: string): boolean {
-  if (!val) return false;
+function isValidSupabaseUrl(rawUrl: string): boolean {
   try {
-    const parsed = new URL(val);
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+    const parsed = new URL(rawUrl);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
   } catch {
     return false;
   }
 }
 
-function isValidImageUrl(val: string): boolean {
-  if (!val) return true;
-  if (val.startsWith('/api/uploads/') || val.startsWith('/assets/') || val.startsWith('/src/assets/')) {
-    return true;
-  }
-  return isValidHttpUrl(val);
+function getMediaBucketName(env: Env): string {
+  return (env.SUPABASE_MEDIA_BUCKET || 'vybz-media').trim() || 'vybz-media';
 }
+
+function createWorkerSupabaseClient(env: Env): SupabaseClient | null {
+  const url = (env.SUPABASE_URL || '').trim();
+  const serviceRoleKey = (env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  if (!url || !serviceRoleKey || !isValidSupabaseUrl(url)) {
+    return null;
+  }
+  return createClient(url, serviceRoleKey, {
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
+      detectSessionInUrl: false,
+    },
+  });
+}
+
+async function probeSupabaseHealth(env: Env): Promise<{
+  ok: boolean;
+  database: 'connected' | 'unconfigured' | 'error';
+  schemaReady: boolean;
+  storageReady: boolean;
+  storageBucket: string;
+  diagnosticReason: string;
+}> {
+  const url = (env.SUPABASE_URL || '').trim();
+  const key = (env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  const bucket = getMediaBucketName(env);
+  const sessionSecret = getConfiguredSessionSecret(env);
+
+  if (!url || !key) {
+    return {
+      ok: false,
+      database: 'unconfigured',
+      schemaReady: false,
+      storageReady: false,
+      storageBucket: bucket,
+      diagnosticReason: 'missing_supabase_credentials',
+    };
+  }
+  if (!isValidSupabaseUrl(url)) {
+    return {
+      ok: false,
+      database: 'unconfigured',
+      schemaReady: false,
+      storageReady: false,
+      storageBucket: bucket,
+      diagnosticReason: 'invalid_supabase_url',
+    };
+  }
+
+  const client = createWorkerSupabaseClient(env);
+  if (!client) {
+    return {
+      ok: false,
+      database: 'unconfigured',
+      schemaReady: false,
+      storageReady: false,
+      storageBucket: bucket,
+      diagnosticReason: 'client_init_failed',
+    };
+  }
+
+  try {
+    const [settingsProbe, postsProbe, mediaProbe, bucketProbe] = await Promise.all([
+      client.from('site_settings').select('key').limit(1),
+      client.from('section_posts').select('id').limit(1),
+      client.from('media_assets').select('id').limit(1),
+      client.storage.from(bucket).list('', { limit: 1 }),
+    ]);
+
+    const dbErr = settingsProbe.error || postsProbe.error || mediaProbe.error;
+    if (dbErr) {
+      const msg = `${dbErr.code || ''} ${dbErr.message || ''}`.toLowerCase();
+      const reason =
+        msg.includes('pgrst205') ||
+        msg.includes('42p01') ||
+        msg.includes('does not exist') ||
+        msg.includes('schema cache')
+          ? 'schema_missing'
+          : msg.includes('jwt') || msg.includes('invalid api key') || msg.includes('unauthorized')
+            ? 'auth_error'
+            : 'database_error';
+      return {
+        ok: false,
+        database: 'error',
+        schemaReady: false,
+        storageReady: !bucketProbe.error,
+        storageBucket: bucket,
+        diagnosticReason: reason,
+      };
+    }
+
+    if (bucketProbe.error) {
+      return {
+        ok: false,
+        database: 'connected',
+        schemaReady: true,
+        storageReady: false,
+        storageBucket: bucket,
+        diagnosticReason: 'storage_bucket_unavailable',
+      };
+    }
+
+    if (!sessionSecret) {
+      return {
+        ok: false,
+        database: 'connected',
+        schemaReady: true,
+        storageReady: true,
+        storageBucket: bucket,
+        diagnosticReason: 'missing_session_secret',
+      };
+    }
+
+    return {
+      ok: true,
+      database: 'connected',
+      schemaReady: true,
+      storageReady: true,
+      storageBucket: bucket,
+      diagnosticReason: 'ready',
+    };
+  } catch {
+    return {
+      ok: false,
+      database: 'error',
+      schemaReady: false,
+      storageReady: false,
+      storageBucket: bucket,
+      diagnosticReason: 'network_error',
+    };
+  }
+}
+
+// -------------------- MEDIA VALIDATION & STORAGE --------------------
+
+interface DetectedMediaSpec {
+  mediaType: MediaKind;
+  mimeType: string;
+  ext: string;
+}
+
+function asciiAt(bytes: Uint8Array, start: number, len: number): string {
+  let out = '';
+  for (let i = start; i < start + len && i < bytes.length; i++) {
+    out += String.fromCharCode(bytes[i]);
+  }
+  return out;
+}
+
+function detectMediaSignature(bytes: Uint8Array, declaredMime?: string): DetectedMediaSpec | null {
+  if (!bytes || bytes.byteLength < 12) return null;
+
+  // JPEG: FF D8 FF
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return { mediaType: 'image', mimeType: 'image/jpeg', ext: 'jpg' };
+  }
+
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47 &&
+    bytes[4] === 0x0d &&
+    bytes[5] === 0x0a &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0x0a
+  ) {
+    return { mediaType: 'image', mimeType: 'image/png', ext: 'png' };
+  }
+
+  // WEBP: RIFF....WEBP
+  if (asciiAt(bytes, 0, 4) === 'RIFF' && asciiAt(bytes, 8, 4) === 'WEBP') {
+    return { mediaType: 'image', mimeType: 'image/webp', ext: 'webp' };
+  }
+
+  // GIF: GIF87a / GIF89a
+  const gifSig = asciiAt(bytes, 0, 6);
+  if (gifSig === 'GIF87a' || gifSig === 'GIF89a') {
+    return { mediaType: 'image', mimeType: 'image/gif', ext: 'gif' };
+  }
+
+  // WebM / Matroska: 1A 45 DF A3
+  if (bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) {
+    return { mediaType: 'video', mimeType: 'video/webm', ext: 'webm' };
+  }
+
+  // ISO Base Media (MP4 / QuickTime MOV): 'ftyp' at offset 4
+  if (asciiAt(bytes, 4, 4) === 'ftyp') {
+    const brand = asciiAt(bytes, 8, 4);
+    if (brand === 'qt  ' || declaredMime === 'video/quicktime') {
+      return { mediaType: 'video', mimeType: 'video/quicktime', ext: 'mov' };
+    }
+    return { mediaType: 'video', mimeType: 'video/mp4', ext: 'mp4' };
+  }
+
+  return null;
+}
+
+function validateMediaBytes(
+  bytes: Uint8Array,
+  declaredMime?: string,
+  allowedKind?: MediaKind,
+): DetectedMediaSpec {
+  const normalizedDeclared = (declaredMime || '').toLowerCase().trim();
+  if (normalizedDeclared && !ALLOWED_MIME_SPECS[normalizedDeclared]) {
+    throw new Error(
+      'Unsupported file type. Allowed formats: JPEG, PNG, WebP, GIF, MP4, WebM, MOV.',
+    );
+  }
+
+  const detected = detectMediaSignature(bytes, normalizedDeclared);
+  if (!detected) {
+    throw new Error(
+      'File signature could not be verified as a valid image or video. Upload a genuine JPEG, PNG, WebP, GIF, MP4, WebM, or MOV file.',
+    );
+  }
+
+  if (normalizedDeclared && ALLOWED_MIME_SPECS[normalizedDeclared].mediaType !== detected.mediaType) {
+    throw new Error('File content does not match the declared file type.');
+  }
+
+  if (allowedKind && detected.mediaType !== allowedKind) {
+    throw new Error(
+      allowedKind === 'image'
+        ? 'Please upload an image file (JPEG, PNG, WebP, or GIF).'
+        : 'Please upload a video file (MP4, WebM, or MOV).',
+    );
+  }
+
+  const limit = detected.mediaType === 'video' ? MAX_VIDEO_BYTES : MAX_IMAGE_BYTES;
+  if (bytes.byteLength > limit) {
+    throw new Error(
+      detected.mediaType === 'video'
+        ? 'Video file exceeds the 50 MB upload limit.'
+        : 'Image file exceeds the 10 MB upload limit.',
+    );
+  }
+
+  return detected;
+}
+
+function parseDataUrlToBytes(
+  dataUrl: string,
+  allowedKind?: MediaKind,
+): { bytes: Uint8Array; spec: DetectedMediaSpec } {
+  const match = dataUrl.match(/^data:([a-z0-9/+.-]+);base64,([A-Za-z0-9+/=]+)$/i);
+  if (!match) {
+    throw new Error('Invalid encoded upload payload.');
+  }
+  const declaredMime = match[1].toLowerCase();
+  const binary = atob(match[2]);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  const spec = validateMediaBytes(bytes, declaredMime, allowedKind);
+  return { bytes, spec };
+}
+
+function buildSafeUniqueFilename(hint: string, ext: string): string {
+  const safeHint =
+    hint
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]/g, '-')
+      .replace(/-+/g, '-')
+      .replace(/^-|-$/g, '')
+      .slice(0, 28) || 'media';
+  const uuid = crypto.randomUUID().replace(/-/g, '').slice(0, 12);
+  return `${safeHint}-${Date.now()}-${uuid}.${ext}`;
+}
+
+async function uploadMediaToSupabase(
+  client: SupabaseClient,
+  repo: SupabaseRepo,
+  bucket: string,
+  params: {
+    bytes: Uint8Array;
+    declaredMime?: string;
+    hint: string;
+    originalFilename?: string;
+    altText?: string;
+    uploadedBy?: string;
+    allowedKind?: MediaKind;
+  },
+): Promise<MediaAssetRecord> {
+  const spec = validateMediaBytes(params.bytes, params.declaredMime, params.allowedKind);
+  const filename = buildSafeUniqueFilename(params.hint, spec.ext);
+  const now = new Date();
+  const yyyy = String(now.getUTCFullYear());
+  const mm = String(now.getUTCMonth() + 1).padStart(2, '0');
+  const storagePath = `${spec.mediaType}s/${yyyy}/${mm}/${filename}`;
+
+  const { error: uploadError } = await client.storage
+    .from(bucket)
+    .upload(storagePath, params.bytes, {
+      contentType: spec.mimeType,
+      cacheControl: '31536000',
+      upsert: false,
+    });
+
+  if (uploadError) {
+    throw new Error(`Supabase Storage upload failed: ${uploadError.message}`);
+  }
+
+  const { data: pubData } = client.storage.from(bucket).getPublicUrl(storagePath);
+  if (!pubData?.publicUrl) {
+    await client.storage.from(bucket).remove([storagePath]).catch(() => undefined);
+    throw new Error('Could not resolve permanent public URL from Supabase Storage.');
+  }
+
+  try {
+    return await repo.insertMediaAsset({
+      bucket,
+      storagePath,
+      publicUrl: pubData.publicUrl,
+      mediaType: spec.mediaType,
+      mimeType: spec.mimeType,
+      sizeBytes: params.bytes.byteLength,
+      originalFilename: params.originalFilename,
+      altText: params.altText,
+      uploadedBy: params.uploadedBy || 'admin',
+    });
+  } catch (err) {
+    await client.storage.from(bucket).remove([storagePath]).catch(() => undefined);
+    throw err;
+  }
+}
+
+// -------------------- HELPERS & DOMAIN COMPUTATIONS --------------------
 
 function makeRef(prefix: string): string {
   const bytes = crypto.getRandomValues(new Uint8Array(3));
   return `VYBZ-${prefix}-${toHex(bytes).toUpperCase()}`;
+}
+
+function getClientIp(request: Request): string {
+  const cfIp = request.headers.get('CF-Connecting-IP');
+  if (cfIp) return cfIp.trim().slice(0, 64);
+  const forwarded = request.headers.get('X-Forwarded-For');
+  if (forwarded) return forwarded.split(',')[0].trim().slice(0, 64);
+  return 'unknown';
+}
+
+function parseTagsInput(raw: unknown): string[] {
+  if (Array.isArray(raw)) {
+    return cleanTextArray(raw, 12, 40);
+  }
+  if (typeof raw === 'string') {
+    return raw
+      .split(',')
+      .map((s) => cleanText(s, 40))
+      .filter(Boolean)
+      .slice(0, 12);
+  }
+  return [];
 }
 
 function computeLiveViews(item: {
@@ -953,12 +684,29 @@ function sanitizeCreatorProfile(c: CreatorAccountRecord) {
     payoutDetails: c.payoutDetails,
     ageConfirmed: c.ageConfirmed,
     isMinorWithGuardianConsent: c.isMinorWithGuardianConsent,
-    photoUrl: c.photoId ? `/api/uploads/${c.photoId}` : undefined,
+    photoAssetId: c.photoAssetId,
+    photoUrl: c.photoUrl,
     paidOutUsd: c.paidOutUsd,
     manualAdjustmentUsd: Number((c.manualAdjustmentUsd || 0).toFixed(2)),
     accountStatus: c.accountStatus || 'active',
     adminDashboardNote: c.adminDashboardNote,
     createdAt: c.createdAt,
+  };
+}
+
+function sanitizeArtistProfile(a: ArtistAccountRecord) {
+  return {
+    id: a.id,
+    referenceId: a.referenceId,
+    email: a.email,
+    artistName: a.artistName,
+    stageName: a.stageName,
+    country: a.country,
+    phoneOrWhatsapp: a.phoneOrWhatsapp,
+    socialLinks: a.socialLinks,
+    accountStatus: a.accountStatus || 'active',
+    adminDashboardNote: a.adminDashboardNote,
+    createdAt: a.createdAt,
   };
 }
 
@@ -1000,20 +748,109 @@ function formatWithdrawalMethodSummary(w: WithdrawalRequestRecord): string {
   return `PayPal: ${d.paypalEmail || ''} (${d.paypalAccountName || ''})`;
 }
 
-function sanitizeArtistProfile(a: ArtistAccountRecord) {
-  return {
-    id: a.id,
-    referenceId: a.referenceId,
-    email: a.email,
-    artistName: a.artistName,
-    stageName: a.stageName,
-    country: a.country,
-    phoneOrWhatsapp: a.phoneOrWhatsapp,
-    socialLinks: a.socialLinks,
-    accountStatus: a.accountStatus || 'active',
-    adminDashboardNote: a.adminDashboardNote,
-    createdAt: a.createdAt,
+function findMediaReferences(db: DatabaseSchema, asset: MediaAssetRecord): string[] {
+  const refs: string[] = [];
+  for (const post of db.section_posts) {
+    if (
+      post.featuredImageId === asset.id ||
+      post.videoAssetId === asset.id ||
+      post.imageUrl === asset.publicUrl ||
+      post.videoUrl === asset.publicUrl
+    ) {
+      refs.push(`post:${post.title}`);
+    }
+  }
+  for (const banner of db.homepage_banners) {
+    if (
+      banner.mediaAssetId === asset.id ||
+      banner.videoAssetId === asset.id ||
+      banner.imageUrl === asset.publicUrl ||
+      banner.videoUrl === asset.publicUrl
+    ) {
+      refs.push(`banner:${banner.title}`);
+    }
+  }
+  for (const creator of db.featured_creators) {
+    if (creator.mediaAssetId === asset.id || creator.imageUrl === asset.publicUrl) {
+      refs.push(`featured:${creator.name}`);
+    }
+  }
+  for (const cAcc of db.creator_accounts) {
+    if (cAcc.photoAssetId === asset.id || cAcc.photoUrl === asset.publicUrl) {
+      refs.push(`creator:${cAcc.stageName}`);
+    }
+  }
+  return refs;
+}
+
+function buildSecurityHeaders(request: Request, env: Env): Record<string, string> {
+  const url = new URL(request.url);
+  const headers: Record<string, string> = {
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'strict-origin-when-cross-origin',
+    'X-DNS-Prefetch-Control': 'off',
+    'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
   };
+
+  const isLocalHost =
+    url.hostname === 'localhost' || url.hostname === '127.0.0.1' || url.hostname === '::1';
+  const proto =
+    request.headers.get('X-Forwarded-Proto')?.split(',')[0].trim().toLowerCase() ||
+    url.protocol.replace(':', '');
+  if (proto === 'https' && !isLocalHost) {
+    headers['Strict-Transport-Security'] = 'max-age=31536000; includeSubDomains';
+  }
+
+  if (request.headers.get('Authorization')) {
+    headers['Cache-Control'] = 'no-store';
+  }
+
+  const origin = request.headers.get('Origin');
+  if (origin) {
+    const allowedOrigins = new Set<string>();
+    allowedOrigins.add(`https://${url.host}`);
+    if (isLocalHost) {
+      allowedOrigins.add(`http://${url.host}`);
+    }
+    const appUrl = (env.APP_URL || '').trim();
+    if (appUrl) {
+      try {
+        allowedOrigins.add(new URL(appUrl).origin);
+      } catch {
+        // Ignore malformed APP_URL
+      }
+    }
+    const extra = (env.ALLOWED_ORIGINS || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    for (const item of extra) {
+      allowedOrigins.add(item);
+    }
+
+    if (allowedOrigins.has(origin)) {
+      headers['Access-Control-Allow-Origin'] = origin;
+      headers['Vary'] = 'Origin';
+      headers['Access-Control-Allow-Methods'] = 'GET, POST, PATCH, DELETE, OPTIONS';
+      headers['Access-Control-Allow-Headers'] = 'Content-Type, Authorization';
+    }
+  }
+
+  return headers;
+}
+
+function json(
+  data: unknown,
+  status = 200,
+  extraHeaders: Record<string, string> = {},
+): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      ...extraHeaders,
+    },
+  });
 }
 
 async function readJsonBody(request: Request): Promise<Record<string, unknown> | null> {
@@ -1028,1775 +865,2472 @@ async function readJsonBody(request: Request): Promise<Record<string, unknown> |
   }
 }
 
+async function authenticateRequest(
+  request: Request,
+  env: Env,
+  repo: SupabaseRepo,
+  allowedRoles: SessionRole[],
+  secHeaders: Record<string, string>,
+): Promise<SessionPayload | Response> {
+  const auth = request.headers.get('Authorization') || '';
+  if (!auth.startsWith('Bearer ')) {
+    return json({ error: 'Authentication required.' }, 401, secHeaders);
+  }
+  const payload = await verifySessionToken(auth.slice(7).trim(), env);
+  if (!payload) {
+    return json({ error: 'Invalid or expired session token.' }, 401, secHeaders);
+  }
+  if (!allowedRoles.includes(payload.role)) {
+    return json({ error: 'Insufficient permissions for this action.' }, 403, secHeaders);
+  }
+
+  if (payload.role === 'admin') {
+    const cred = await repo.getAdminCredential();
+    const currentVer = cred?.tokenVersion || 1;
+    if (typeof payload.ver === 'number' && payload.ver !== currentVer) {
+      return json({ error: 'Session is no longer valid. Please sign in again.' }, 401, secHeaders);
+    }
+    return payload;
+  }
+
+  const db = await repo.readFullDatabase();
+  if (payload.role === 'creator') {
+    const acc = db.creator_accounts.find((c) => c.id === payload.sub);
+    if (!acc || (acc.accountStatus || 'active') === 'suspended') {
+      return json({ error: 'Session is no longer valid. Please sign in again.' }, 401, secHeaders);
+    }
+    return payload;
+  }
+
+  if (payload.role === 'artist') {
+    const acc = db.artist_accounts.find((a) => a.id === payload.sub);
+    if (!acc || (acc.accountStatus || 'active') === 'suspended') {
+      return json({ error: 'Session is no longer valid. Please sign in again.' }, 401, secHeaders);
+    }
+    return payload;
+  }
+
+  return json({ error: 'Session is no longer valid.' }, 401, secHeaders);
+}
+
+// -------------------- WORKER ENTRYPOINT --------------------
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     const pathname = url.pathname;
     const method = request.method.toUpperCase();
+    const secHeaders = buildSecurityHeaders(request, env);
+
+    const isLocalHost =
+      url.hostname === 'localhost' || url.hostname === '127.0.0.1' || url.hostname === '::1';
+    const forwardedProto = request.headers
+      .get('X-Forwarded-Proto')
+      ?.split(',')[0]
+      .trim()
+      .toLowerCase();
+
+    if (!isLocalHost && forwardedProto === 'http' && pathname !== '/api/health') {
+      if (method === 'GET' || method === 'HEAD') {
+        return Response.redirect(`https://${url.host}${url.pathname}${url.search}`, 301);
+      }
+      return json({ error: 'HTTPS is required in production.' }, 426, secHeaders);
+    }
 
     if (!pathname.startsWith('/api/')) {
-      return env.ASSETS.fetch(request);
+      const assetRes = await env.ASSETS.fetch(request);
+      const resHeaders = new Headers(assetRes.headers);
+      for (const [k, v] of Object.entries(secHeaders)) {
+        resHeaders.set(k, v);
+      }
+      return new Response(assetRes.body, {
+        status: assetRes.status,
+        statusText: assetRes.statusText,
+        headers: resHeaders,
+      });
     }
 
+    if (method === 'OPTIONS') {
+      if (request.headers.get('Origin') && !secHeaders['Access-Control-Allow-Origin']) {
+        return json({ error: 'CORS origin not allowed.' }, 403, secHeaders);
+      }
+      return new Response(null, { status: 204, headers: secHeaders });
+    }
+
+    // Live health check verifying real Supabase DB, schema & vybz-media Storage
     if (method === 'GET' && pathname === '/api/health') {
-      return json({
-        ok: true,
-        service: 'vybz-network-worker',
-        storage: env.DB ? 'd1' : env.KV ? 'kv' : 'memory_ephemeral',
-      });
-    }
-
-    if (method === 'GET' && pathname.startsWith('/api/uploads/')) {
-      const photoId = pathname.slice('/api/uploads/'.length);
-      if (!/^[a-zA-Z0-9_-]+\.(jpg|png|webp)$/.test(photoId)) {
-        return json({ error: 'Invalid photo identifier.' }, 400);
-      }
-      const db = await readStore(env);
-      const item = db.photos[photoId];
-      if (!item) return json({ error: 'Photo not found.' }, 404);
-      const binary = atob(item.base64);
-      const bytes = new Uint8Array(binary.length);
-      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-      return new Response(bytes, {
-        headers: {
-          'Content-Type': item.mime,
-          'X-Content-Type-Options': 'nosniff',
-          'Cache-Control': 'public, max-age=31536000, immutable',
-        },
-      });
-    }
-
-    if (method === 'GET' && pathname === '/api/creators/public') {
-      const q = cleanStr(url.searchParams.get('q'), 100).toLowerCase();
-      const category = cleanStr(url.searchParams.get('category'), 60).toLowerCase();
-      const db = await readStore(env);
-      const profiles = db.featured_creators.filter((profile) => {
-        const matchesCat =
-          !category ||
-          category === 'all' ||
-          profile.categories.some((c) => c.toLowerCase() === category);
-        const matchesQ =
-          !q ||
-          profile.name.toLowerCase().includes(q) ||
-          profile.primaryRole.toLowerCase().includes(q) ||
-          profile.portfolioSummary.toLowerCase().includes(q) ||
-          profile.categories.some((c) => c.toLowerCase().includes(q));
-        return matchesCat && matchesQ;
-      });
-      return json({
-        profiles,
-        notice:
-          'Illustrative sample profiles only. No confirmed membership, follower statistics, availability, or pricing are claimed.',
-      });
-    }
-
-    if (method === 'GET' && pathname === '/api/transparency-ledger') {
-      return json({
-        status: 'pre_launch_governance',
-        currency: 'USD',
-        fundsReceived: null,
-        intendedUse: 'Creator campaign stipends, micro-grants, connectivity, and free workshops',
-        fundsSpent: null,
-        creatorsBenefiting: null,
-        opportunitiesDelivered: null,
-        complianceNotice:
-          'Donation processing is intentionally inactive pending formal legal structure, financial controls, and fundraising compliance.',
-      });
-    }
-
-    if (method === 'GET' && pathname === '/api/site-content') {
-      const db = await readStore(env);
-      return json({
-        siteConfig: db.siteConfig,
-        sectionPosts: db.section_posts
-          .filter((p) => p.isActive)
-          .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)),
-      });
-    }
-
-    if (method === 'POST' && pathname === '/api/dobe-chat') {
-      const body = await readJsonBody(request);
-      if (!body) return json({ error: 'Invalid JSON request.' }, 400);
-      const rawMessages = Array.isArray(body.messages) ? body.messages : [];
-      const messages = rawMessages
-        .map((m: unknown) => {
-          const item = (m || {}) as { role?: unknown; text?: unknown };
-          return {
-            role: (item.role === 'assistant' ? 'assistant' : 'user') as 'user' | 'assistant',
-            text: cleanStr(item.text, 2000),
-          };
-        })
-        .filter((m: { text: string }) => m.text.length > 0);
-      if (messages.length === 0) {
-        return json({ error: 'Please write a message to Chat with Team.' }, 400);
-      }
-      try {
-        const result = await askDobeAssistant(env.GEMINI_API_KEY, messages);
-        return json({ ok: true, reply: result.reply, showSupport: result.showSupport });
-      } catch (err) {
-        return json(
-          {
-            error:
-              err instanceof Error
-                ? err.message
-                : 'VYBZ Team Concierge could not respond right now. Please try again shortly.',
-          },
-          502,
-        );
-      }
-    }
-
-    // ==================== CREATOR ACCOUNTS ====================
-
-    if (method === 'POST' && pathname === '/api/creators/register') {
-      const body = await readJsonBody(request);
-      if (!body) return json({ error: 'Invalid JSON request.' }, 400);
-
-      const email = cleanStr(body.email, 160).toLowerCase();
-      const password = typeof body.password === 'string' ? body.password : '';
-      const fullName = cleanStr(body.fullName, 120);
-      const stageName = cleanStr(body.stageName, 120);
-      const country = cleanStr(body.country, 100);
-      const city = cleanStr(body.city, 100);
-      const whatsapp = cleanStr(body.whatsapp, 60);
-      const bio = cleanStr(body.bio, 600);
-      const platforms = cleanStrArray(body.platforms, 10, 50);
-      const profileLinks = cleanStr(body.profileLinks, 800);
-      const categories = cleanStrArray(body.categories, 10, 60);
-      const languages = cleanStr(body.languages, 200);
-      const payoutMethod = cleanStr(body.payoutMethod, 80) || 'Mobile Money';
-      const payoutDetails = cleanStr(body.payoutDetails, 160);
-      const ageConfirmed = Boolean(body.ageConfirmed);
-      const isMinorWithGuardianConsent = Boolean(body.isMinorWithGuardianConsent);
-      const guardianName = cleanStr(body.guardianName, 120);
-      const guardianContact = cleanStr(body.guardianContact, 120);
-      const photoDataUrl = typeof body.photoDataUrl === 'string' ? body.photoDataUrl : '';
-
-      if (!EMAIL_REGEX.test(email) || password.length < 6) {
-        return json({ error: 'Valid email and password (minimum 6 characters) are required.' }, 400);
-      }
-      if (!fullName || !stageName || !country || !city || !whatsapp) {
-        return json({ error: 'Please complete your full name, stage name, country, city, and WhatsApp.' }, 400);
-      }
-      if (!ageConfirmed) {
-        return json({ error: 'Age confirmation or parent/guardian authorization is required.' }, 400);
-      }
-      if (isMinorWithGuardianConsent && (!guardianName || !guardianContact)) {
-        return json({ error: 'Guardian name and contact details are required for minor creators.' }, 400);
-      }
-      if (platforms.length === 0 || categories.length === 0) {
-        return json({ error: 'Select at least one platform and one content category.' }, 400);
-      }
-
-      const db = await readStore(env);
-      if (db.creator_accounts.some((c) => c.email.toLowerCase() === email)) {
-        return json({ error: 'An account with this email already exists. Please sign in.' }, 400);
-      }
-
-      let photoId: string | undefined;
-      if (photoDataUrl) {
-        const match = photoDataUrl.match(/^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/);
-        if (!match) {
-          return json({ error: 'Invalid profile image format. Upload JPEG, PNG, or WebP.' }, 400);
-        }
-        if (match[2].length > 2 * 1024 * 1024) {
-          return json({ error: 'Profile photo is too large (max ~1.5 MB).' }, 400);
-        }
-        const ext = match[1] === 'image/png' ? 'png' : match[1] === 'image/webp' ? 'webp' : 'jpg';
-        photoId = `${crypto.randomUUID().replace(/-/g, '')}.${ext}`;
-        db.photos[photoId] = { mime: match[1], base64: match[2] };
-      }
-
-      const { hash, salt } = await hashPassword(password);
-      const record: CreatorAccountRecord = {
-        id: crypto.randomUUID(),
-        referenceId: makeRef('CRT'),
-        email,
-        passwordHash: hash,
-        passwordSalt: salt,
-        fullName,
-        stageName,
-        country,
-        city,
-        whatsapp,
-        bio,
-        platforms,
-        profileLinks,
-        categories,
-        languages,
-        payoutMethod,
-        payoutDetails,
-        ageConfirmed,
-        isMinorWithGuardianConsent,
-        guardianName: guardianName || undefined,
-        guardianContact: guardianContact || undefined,
-        photoId,
-        paidOutUsd: 0,
-        createdAt: new Date().toISOString(),
-      };
-      db.creator_accounts.push(record);
-      await writeStore(env, db);
-
-      const profile = sanitizeCreatorProfile(record);
-      const token = await signSessionToken(
-        { sub: profile.id, role: 'creator', email: profile.email, name: profile.stageName },
-        env,
-      );
-      return json({ ok: true, token, profile }, 201);
-    }
-
-    if (method === 'POST' && pathname === '/api/creators/login') {
-      const body = await readJsonBody(request);
-      if (!body) return json({ error: 'Invalid JSON request.' }, 400);
-      const email = cleanStr(body.email, 160).toLowerCase();
-      const password = typeof body.password === 'string' ? body.password : '';
-      const db = await readStore(env);
-      const account = db.creator_accounts.find((c) => c.email.toLowerCase() === email);
-      if (!account || !(await verifyPassword(password, account.passwordHash, account.passwordSalt))) {
-        return json({ error: 'Invalid creator email or password.' }, 401);
-      }
-      const profile = sanitizeCreatorProfile(account);
-      const token = await signSessionToken(
-        { sub: profile.id, role: 'creator', email: profile.email, name: profile.stageName },
-        env,
-      );
-      return json({ ok: true, token, profile });
-    }
-
-    if (method === 'GET' && pathname === '/api/creators/me/dashboard') {
-      const auth = await authenticateRequest(request, env, ['creator']);
-      if (auth instanceof Response) return auth;
-      const db = await readStore(env);
-      const account = db.creator_accounts.find((c) => c.id === auth.sub);
-      if (!account) return json({ error: 'Creator account not found.' }, 404);
-
-      const rawPosts = db.creator_posts
-        .filter((p) => p.creatorId === account.id)
-        .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
-
-      const posts = rawPosts.map((p) => ({
-        ...p,
-        liveViews: computeLiveViews(p),
-        earningsUsd: computePostEarningsUsd(p),
-      }));
-
-      const totalLiveViews = posts.reduce((acc, p) => acc + p.liveViews, 0);
-      const balances = computeCreatorBalances(account, rawPosts, db.withdrawal_requests);
-      const payouts = db.payouts
-        .filter((pay) => pay.creatorId === account.id)
-        .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
-      const withdrawals = db.withdrawal_requests
-        .filter((w) => w.creatorId === account.id)
-        .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
-
-      return json({
-        profile: sanitizeCreatorProfile(account),
-        posts,
-        stats: {
-          totalPosts: posts.length,
-          approvedPosts: posts.filter((p) => p.status === 'approved').length,
-          pendingPosts: posts.filter((p) => p.status === 'pending_review').length,
-          totalLiveViews,
-          grossEarningsUsd: balances.grossEarningsUsd,
-          manualAdjustmentUsd: balances.manualAdjustmentUsd,
-          paidOutUsd: account.paidOutUsd,
-          pendingBalanceUsd: balances.pendingBalanceUsd,
-          pendingWithdrawalsUsd: balances.pendingWithdrawalsUsd,
-          availableToWithdrawUsd: balances.availableToWithdrawUsd,
-        },
-        payoutSchedule: getNext26thPayoutInfo(),
-        payouts,
-        withdrawals,
-      });
-    }
-
-    if (method === 'PATCH' && pathname === '/api/creators/me') {
-      const auth = await authenticateRequest(request, env, ['creator']);
-      if (auth instanceof Response) return auth;
-      const body = await readJsonBody(request);
-      if (!body) return json({ error: 'Invalid JSON request.' }, 400);
-
-      const db = await readStore(env);
-      const account = db.creator_accounts.find((c) => c.id === auth.sub);
-      if (!account) return json({ error: 'Creator account not found.' }, 404);
-
-      if (cleanStr(body.stageName, 120)) account.stageName = cleanStr(body.stageName, 120);
-      if (cleanStr(body.city, 100)) account.city = cleanStr(body.city, 100);
-      if (cleanStr(body.whatsapp, 60)) account.whatsapp = cleanStr(body.whatsapp, 60);
-      if (typeof body.bio === 'string') account.bio = cleanStr(body.bio, 600);
-      if (typeof body.languages === 'string') account.languages = cleanStr(body.languages, 200);
-      if (typeof body.profileLinks === 'string') account.profileLinks = cleanStr(body.profileLinks, 800);
-      if (typeof body.payoutMethod === 'string') account.payoutMethod = cleanStr(body.payoutMethod, 80);
-      if (typeof body.payoutDetails === 'string') account.payoutDetails = cleanStr(body.payoutDetails, 160);
-
-      await writeStore(env, db);
-      return json({ ok: true, profile: sanitizeCreatorProfile(account) });
-    }
-
-    if (method === 'POST' && pathname === '/api/creators/me/posts') {
-      const auth = await authenticateRequest(request, env, ['creator']);
-      if (auth instanceof Response) return auth;
-      const body = await readJsonBody(request);
-      if (!body) return json({ error: 'Invalid JSON request.' }, 400);
-
-      const title = cleanStr(body.title, 160);
-      const platform = cleanStr(body.platform, 60);
-      const contentUrl = cleanStr(body.contentUrl, 400);
-      const songOrCampaign = cleanStr(body.songOrCampaign, 160);
-      const notes = cleanStr(body.notes, 600);
-
-      if (!title || !platform || !isValidHttpUrl(contentUrl)) {
-        return json({ error: 'Please provide a post title, platform, and valid http(s) link.' }, 400);
-      }
-
-      const db = await readStore(env);
-      const account = db.creator_accounts.find((c) => c.id === auth.sub);
-      if (!account) return json({ error: 'Creator account not found.' }, 404);
-
-      const post: CreatorPostRecord = {
-        id: crypto.randomUUID(),
-        referenceId: makeRef('PST'),
-        creatorId: account.id,
-        creatorStageName: account.stageName,
-        title,
-        platform,
-        contentUrl,
-        songOrCampaign,
-        notes,
-        status: 'pending_review',
-        baseViews: 0,
-        liveRatePerSec: 0,
-        earningPer1kViewsUsd: 1.5,
-        bonusEarningsUsd: 0,
-        createdAt: new Date().toISOString(),
-      };
-      db.creator_posts.push(post);
-      await writeStore(env, db);
-
+      const probe = await probeSupabaseHealth(env);
+      const sessionSecret = getConfiguredSessionSecret(env);
+      const status = probe.ok ? 200 : 503;
       return json(
         {
-          ok: true,
-          post: { ...post, liveViews: 0, earningsUsd: 0 },
-          message:
-            'Post submitted to Admin for review (15 minutes to 24 hours). Live counts & earnings start once approved.',
+          ok: probe.ok,
+          service: 'vybz-network-worker',
+          storage: probe.ok ? 'supabase' : 'supabase_unavailable',
+          persistence: {
+            mode: probe.ok ? 'supabase' : 'unconfigured_or_unavailable',
+            database: probe.database,
+            schemaReady: probe.schemaReady,
+            storageBucket: probe.storageBucket,
+            storageReady: probe.storageReady,
+            diagnosticReason: probe.diagnosticReason,
+          },
+          security: {
+            sessionSecretConfigured: Boolean(sessionSecret),
+            sessionSecretStrongLength: Boolean(sessionSecret && sessionSecret.length >= 32),
+          },
         },
-        201,
+        status,
+        secHeaders,
       );
     }
 
-    if (method === 'POST' && pathname === '/api/creators/me/withdrawals') {
-      const auth = await authenticateRequest(request, env, ['creator']);
-      if (auth instanceof Response) return auth;
-      const body = await readJsonBody(request);
-      if (!body) return json({ error: 'Invalid JSON request.' }, 400);
+    // Fail closed if Supabase or SESSION_SECRET is missing — NEVER fall back to memory_ephemeral
+    const supabase = createWorkerSupabaseClient(env);
+    const sessionSecret = getConfiguredSessionSecret(env);
+    if (!supabase || !sessionSecret) {
+      return json(
+        {
+          error:
+            'Persistent Supabase backend is not configured on this Worker. Set SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, and SESSION_SECRET.',
+        },
+        503,
+        secHeaders,
+      );
+    }
 
-      const amountUsd = Number(body.amountUsd);
-      const withdrawalMethod = cleanStr(body.method, 30) as WithdrawalMethod;
-      const creatorNote = cleanStr(body.creatorNote, 500);
-      const rawDetails = (body.paymentDetails || {}) as Record<string, unknown>;
+    const repo = new SupabaseRepo(supabase);
+    const mediaBucket = getMediaBucketName(env);
+    const clientIp = getClientIp(request);
 
-      if (!['mpesa', 'wire_transfer', 'paypal'].includes(withdrawalMethod)) {
-        return json({ error: 'Select M-Pesa, Wire Transfer, or PayPal.' }, 400);
+    try {
+      // ==================== PUBLIC CONTENT & CATALOG ====================
+
+      if (method === 'GET' && pathname === '/api/creators/public') {
+        const q = cleanText(url.searchParams.get('q'), 100).toLowerCase();
+        const category = cleanText(url.searchParams.get('category'), 60).toLowerCase();
+        const db = await repo.readFullDatabase();
+        const profiles = db.featured_creators.filter((profile) => {
+          const matchesCat =
+            !category ||
+            category === 'all' ||
+            profile.categories.some((c) => c.toLowerCase() === category);
+          const matchesQ =
+            !q ||
+            profile.name.toLowerCase().includes(q) ||
+            profile.primaryRole.toLowerCase().includes(q) ||
+            profile.portfolioSummary.toLowerCase().includes(q) ||
+            profile.categories.some((c) => c.toLowerCase().includes(q));
+          return matchesCat && matchesQ;
+        });
+        return json(
+          {
+            profiles,
+            notice:
+              'Illustrative sample profiles only. No confirmed membership, follower statistics, availability, or pricing are claimed.',
+          },
+          200,
+          secHeaders,
+        );
       }
 
-      const paymentDetails: WithdrawalPaymentDetails = {};
-      if (withdrawalMethod === 'mpesa') {
-        paymentDetails.mpesaFullName = cleanStr(rawDetails.mpesaFullName, 120);
-        paymentDetails.mpesaPhone = cleanStr(rawDetails.mpesaPhone, 60);
-        paymentDetails.mpesaNetwork = cleanStr(rawDetails.mpesaNetwork, 80);
-        if (!paymentDetails.mpesaFullName || !paymentDetails.mpesaPhone || !paymentDetails.mpesaNetwork) {
-          return json({ error: 'Please complete M-Pesa registered name, phone number, and network/country.' }, 400);
+      if (method === 'GET' && pathname === '/api/transparency-ledger') {
+        return json(
+          {
+            status: 'pre_launch_governance',
+            currency: 'USD',
+            fundsReceived: null,
+            intendedUse: 'Creator campaign stipends, micro-grants, connectivity, and free workshops',
+            fundsSpent: null,
+            creatorsBenefiting: null,
+            opportunitiesDelivered: null,
+            complianceNotice:
+              'Donation processing is intentionally inactive pending formal legal structure, financial controls, and fundraising compliance.',
+          },
+          200,
+          secHeaders,
+        );
+      }
+
+      if (method === 'GET' && pathname === '/api/site-content') {
+        const db = await repo.readFullDatabase();
+        return json(
+          {
+            siteConfig: db.siteConfig,
+            categories: db.categories.slice().sort((a, b) => a.sortOrder - b.sortOrder),
+            homepageBanners: db.homepage_banners
+              .filter((b) => b.isActive)
+              .sort((a, b) => a.sortOrder - b.sortOrder),
+            sectionPosts: db.section_posts
+              .filter((p) => p.status === 'published' && p.isActive)
+              .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)),
+          },
+          200,
+          secHeaders,
+        );
+      }
+
+      if (method === 'GET' && pathname.startsWith('/api/posts/')) {
+        const slugOrId = cleanText(decodeURIComponent(pathname.slice('/api/posts/'.length)), 160);
+        const db = await repo.readFullDatabase();
+        const post =
+          db.section_posts.find(
+            (p) => (p.slug === slugOrId || p.id === slugOrId) && p.status === 'published' && p.isActive,
+          ) || null;
+        if (!post) {
+          return json({ error: 'Article not found.' }, 404, secHeaders);
         }
-      } else if (withdrawalMethod === 'wire_transfer') {
-        paymentDetails.bankAccountName = cleanStr(rawDetails.bankAccountName, 140);
-        paymentDetails.bankName = cleanStr(rawDetails.bankName, 140);
-        paymentDetails.bankAccountNumber = cleanStr(rawDetails.bankAccountNumber, 100);
-        paymentDetails.bankSwiftCode = cleanStr(rawDetails.bankSwiftCode, 60);
-        paymentDetails.bankCountry = cleanStr(rawDetails.bankCountry, 100);
-        if (
-          !paymentDetails.bankAccountName ||
-          !paymentDetails.bankName ||
-          !paymentDetails.bankAccountNumber ||
-          !paymentDetails.bankSwiftCode ||
-          !paymentDetails.bankCountry
-        ) {
+        return json({ post }, 200, secHeaders);
+      }
+
+      if (method === 'GET' && pathname.startsWith('/api/uploads/')) {
+        return json(
+          { error: 'Legacy local upload not available; media is served from Supabase Storage.' },
+          404,
+          secHeaders,
+        );
+      }
+
+      if (method === 'POST' && pathname === '/api/dobe-chat') {
+        const body = await readJsonBody(request);
+        if (!body) return json({ error: 'Invalid JSON request.' }, 400, secHeaders);
+        const rawMessages = Array.isArray(body.messages) ? body.messages : [];
+        const messages = rawMessages
+          .map((m: unknown) => {
+            const item = (m || {}) as { role?: unknown; text?: unknown };
+            return {
+              role: (item.role === 'assistant' ? 'assistant' : 'user') as 'user' | 'assistant',
+              text: cleanText(item.text, 2000),
+            };
+          })
+          .filter((m: { text: string }) => m.text.length > 0);
+        if (messages.length === 0) {
+          return json({ error: 'Please write a message to Chat with Team.' }, 400, secHeaders);
+        }
+        try {
+          const result = await askDobeAssistant(env.GEMINI_API_KEY, messages);
+          return json({ ok: true, reply: result.reply, showSupport: result.showSupport }, 200, secHeaders);
+        } catch (err) {
           return json(
-            { error: 'Please complete account holder name, bank name, account number/IBAN, SWIFT/BIC code, and bank country.' },
-            400,
+            {
+              error:
+                err instanceof Error
+                  ? err.message
+                  : 'VYBZ Team Concierge could not respond right now. Please try again shortly.',
+            },
+            502,
+            secHeaders,
           );
         }
-      } else {
-        paymentDetails.paypalEmail = cleanStr(rawDetails.paypalEmail, 160);
-        paymentDetails.paypalAccountName = cleanStr(rawDetails.paypalAccountName, 120);
-        if (!EMAIL_REGEX.test(paymentDetails.paypalEmail) || !paymentDetails.paypalAccountName) {
-          return json({ error: 'Please enter a valid PayPal email address and account holder name.' }, 400);
+      }
+
+      // ==================== CREATOR ACCOUNTS ====================
+
+      if (method === 'POST' && pathname === '/api/creators/register') {
+        const body = await readJsonBody(request);
+        if (!body) return json({ error: 'Invalid JSON request.' }, 400, secHeaders);
+
+        const email = cleanText(body.email, 160).toLowerCase();
+        const password = typeof body.password === 'string' ? body.password : '';
+        const fullName = cleanText(body.fullName, 120);
+        const stageName = cleanText(body.stageName, 120);
+        const country = cleanText(body.country, 100);
+        const city = cleanText(body.city, 100);
+        const whatsapp = cleanText(body.whatsapp, 60);
+        const bio = cleanText(body.bio, 600);
+        const platforms = cleanTextArray(body.platforms, 10, 50);
+        const profileLinks = cleanText(body.profileLinks, 800);
+        const categories = cleanTextArray(body.categories, 10, 60);
+        const languages = cleanText(body.languages, 200);
+        const payoutMethod = cleanText(body.payoutMethod, 80) || 'Mobile Money';
+        const payoutDetails = cleanText(body.payoutDetails, 160);
+        const ageConfirmed = Boolean(body.ageConfirmed);
+        const isMinorWithGuardianConsent = Boolean(body.isMinorWithGuardianConsent);
+        const guardianName = cleanText(body.guardianName, 120);
+        const guardianContact = cleanText(body.guardianContact, 120);
+        const photoDataUrl = typeof body.photoDataUrl === 'string' ? body.photoDataUrl : '';
+
+        if (!EMAIL_REGEX.test(email) || password.length < 6) {
+          return json({ error: 'Valid email and password (minimum 6 characters) are required.' }, 400, secHeaders);
         }
-      }
+        if (!fullName || !stageName || !country || !city || !whatsapp) {
+          return json({ error: 'Please complete your full name, stage name, country, city, and WhatsApp.' }, 400, secHeaders);
+        }
+        if (!ageConfirmed) {
+          return json({ error: 'Age confirmation or parent/guardian authorization is required.' }, 400, secHeaders);
+        }
+        if (isMinorWithGuardianConsent && (!guardianName || !guardianContact)) {
+          return json({ error: 'Guardian name and contact details are required for minor creators.' }, 400, secHeaders);
+        }
+        if (platforms.length === 0 || categories.length === 0) {
+          return json({ error: 'Select at least one platform and one content category.' }, 400, secHeaders);
+        }
 
-      const db = await readStore(env);
-      const account = db.creator_accounts.find((c) => c.id === auth.sub);
-      if (!account) return json({ error: 'Creator account not found.' }, 404);
-      if (account.accountStatus === 'suspended') {
-        return json({ error: 'This creator account is currently paused. Contact VYBZ Admin for assistance.' }, 403);
-      }
+        const db = await repo.readFullDatabase();
+        if (db.creator_accounts.some((c) => c.email.toLowerCase() === email)) {
+          return json({ error: 'An account with this email already exists. Please sign in.' }, 400, secHeaders);
+        }
 
-      const creatorPosts = db.creator_posts.filter((p) => p.creatorId === account.id);
-      const balances = computeCreatorBalances(account, creatorPosts, db.withdrawal_requests);
-      const roundedAmount = Number(amountUsd.toFixed(2));
-      if (!Number.isFinite(roundedAmount) || roundedAmount <= 0) {
-        return json({ error: 'Enter a withdrawal amount greater than $0.00.' }, 400);
-      }
-      if (roundedAmount > balances.availableToWithdrawUsd) {
-        return json(
-          {
-            error: `Requested amount ($${roundedAmount.toFixed(2)}) exceeds your available balance ($${balances.availableToWithdrawUsd.toFixed(2)}).`,
-          },
-          400,
+        let photoAssetId: string | undefined;
+        let photoUrl: string | undefined;
+        if (photoDataUrl) {
+          const parsed = parseDataUrlToBytes(photoDataUrl, 'image');
+          const asset = await uploadMediaToSupabase(supabase, repo, mediaBucket, {
+            bytes: parsed.bytes,
+            declaredMime: parsed.spec.mimeType,
+            hint: `creator-${stageName}`,
+            altText: `${stageName} profile photo`,
+            uploadedBy: email,
+            allowedKind: 'image',
+          });
+          photoAssetId = asset.id;
+          photoUrl = asset.publicUrl;
+        }
+
+        const { hash, salt } = hashPasswordScrypt(password);
+        const inserted = await repo.insertCreatorAccount({
+          referenceId: makeRef('CRT'),
+          email,
+          passwordHash: hash,
+          passwordSalt: salt,
+          fullName,
+          stageName,
+          country,
+          city,
+          whatsapp,
+          bio,
+          platforms,
+          profileLinks,
+          categories,
+          languages,
+          payoutMethod,
+          payoutDetails,
+          ageConfirmed,
+          isMinorWithGuardianConsent,
+          guardianName: guardianName || undefined,
+          guardianContact: guardianContact || undefined,
+          photoAssetId,
+          photoUrl,
+          paidOutUsd: 0,
+          manualAdjustmentUsd: 0,
+          accountStatus: 'active',
+        });
+
+        const profile = sanitizeCreatorProfile(inserted);
+        const token = await signSessionToken(
+          { sub: profile.id, role: 'creator', email: profile.email, name: profile.stageName },
+          env,
         );
+        return json({ ok: true, token, profile }, 201, secHeaders);
       }
 
-      const schedule = getNext26thPayoutInfo();
-      const withdrawal: WithdrawalRequestRecord = {
-        id: crypto.randomUUID(),
-        referenceId: makeRef('WDR'),
-        creatorId: account.id,
-        creatorStageName: account.stageName,
-        creatorEmail: account.email,
-        amountUsd: roundedAmount,
-        method: withdrawalMethod,
-        paymentDetails,
-        creatorNote: creatorNote || undefined,
-        status: 'pending',
-        payoutCycleLabel: schedule.nextPayoutLabel,
-        payoutRecorded: false,
-        createdAt: new Date().toISOString(),
-      };
-      db.withdrawal_requests.push(withdrawal);
-      await writeStore(env, db);
-
-      return json(
-        {
-          ok: true,
-          withdrawal,
-          message: `Withdrawal request (${withdrawal.referenceId}) sent to Pending Withdrawals for Admin approval ahead of the ${withdrawal.payoutCycleLabel} payout cycle.`,
-        },
-        201,
-      );
-    }
-
-    // ==================== ARTIST ACCOUNTS ====================
-
-    if (method === 'POST' && pathname === '/api/artists/register') {
-      const body = await readJsonBody(request);
-      if (!body) return json({ error: 'Invalid JSON request.' }, 400);
-
-      const email = cleanStr(body.email, 160).toLowerCase();
-      const password = typeof body.password === 'string' ? body.password : '';
-      const artistName = cleanStr(body.artistName, 120);
-      const stageName = cleanStr(body.stageName, 120);
-      const country = cleanStr(body.country, 100);
-      const phoneOrWhatsapp = cleanStr(body.phoneOrWhatsapp, 60);
-      const socialLinks = cleanStr(body.socialLinks, 600);
-
-      if (!EMAIL_REGEX.test(email) || password.length < 6) {
-        return json({ error: 'Valid email and password (minimum 6 characters) are required.' }, 400);
-      }
-      if (!artistName || !stageName || !country || !phoneOrWhatsapp) {
-        return json({ error: 'Please complete all required artist name, stage name, country, and phone/WhatsApp fields.' }, 400);
-      }
-
-      const db = await readStore(env);
-      if (db.artist_accounts.some((a) => a.email.toLowerCase() === email)) {
-        return json({ error: 'An artist account with this email already exists. Please sign in.' }, 400);
-      }
-
-      const { hash, salt } = await hashPassword(password);
-      const record: ArtistAccountRecord = {
-        id: crypto.randomUUID(),
-        referenceId: makeRef('ART'),
-        email,
-        passwordHash: hash,
-        passwordSalt: salt,
-        artistName,
-        stageName,
-        country,
-        phoneOrWhatsapp,
-        socialLinks,
-        createdAt: new Date().toISOString(),
-      };
-      db.artist_accounts.push(record);
-      await writeStore(env, db);
-
-      const profile = sanitizeArtistProfile(record);
-      const token = await signSessionToken(
-        { sub: profile.id, role: 'artist', email: profile.email, name: profile.stageName },
-        env,
-      );
-      return json({ ok: true, token, profile }, 201);
-    }
-
-    if (method === 'POST' && pathname === '/api/artists/login') {
-      const body = await readJsonBody(request);
-      if (!body) return json({ error: 'Invalid JSON request.' }, 400);
-      const email = cleanStr(body.email, 160).toLowerCase();
-      const password = typeof body.password === 'string' ? body.password : '';
-      const db = await readStore(env);
-      const account = db.artist_accounts.find((a) => a.email.toLowerCase() === email);
-      if (!account || !(await verifyPassword(password, account.passwordHash, account.passwordSalt))) {
-        return json({ error: 'Invalid artist email or password.' }, 401);
-      }
-      const profile = sanitizeArtistProfile(account);
-      const token = await signSessionToken(
-        { sub: profile.id, role: 'artist', email: profile.email, name: profile.stageName },
-        env,
-      );
-      return json({ ok: true, token, profile });
-    }
-
-    if (method === 'GET' && pathname === '/api/artists/me/dashboard') {
-      const auth = await authenticateRequest(request, env, ['artist']);
-      if (auth instanceof Response) return auth;
-      const db = await readStore(env);
-      const artist = db.artist_accounts.find((a) => a.id === auth.sub);
-      if (!artist) return json({ error: 'Artist account not found.' }, 404);
-
-      const submissions = db.artist_submissions
-        .filter((s) => s.artistId === artist.id)
-        .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
-        .map((s) => ({ ...s, liveViews: computeLiveViews(s) }));
-
-      return json({
-        profile: sanitizeArtistProfile(artist),
-        submissions,
-        stats: {
-          totalSubmissions: submissions.length,
-          approvedSubmissions: submissions.filter((s) => s.status === 'approved').length,
-          pendingSubmissions: submissions.filter((s) => s.status === 'pending_review').length,
-          totalLiveViews: submissions.reduce((acc, s) => acc + s.liveViews, 0),
-        },
-      });
-    }
-
-    if (method === 'POST' && pathname === '/api/artists/me/submissions') {
-      const auth = await authenticateRequest(request, env, ['artist']);
-      if (auth instanceof Response) return auth;
-      const body = await readJsonBody(request);
-      if (!body) return json({ error: 'Invalid JSON request.' }, 400);
-
-      const songTitle = cleanStr(body.songTitle, 160);
-      const contentLink = cleanStr(body.contentLink, 400);
-      const platform = cleanStr(body.platform, 80);
-      const objective = cleanStr(body.objective, 160);
-      const notes = cleanStr(body.notes, 1000);
-
-      if (!songTitle || !isValidHttpUrl(contentLink) || !platform || !objective) {
-        return json(
-          { error: 'Please enter a song/content title, valid http(s) content link, platform, and objective.' },
-          400,
+      if (method === 'POST' && pathname === '/api/creators/login') {
+        const body = await readJsonBody(request);
+        if (!body) return json({ error: 'Invalid JSON request.' }, 400, secHeaders);
+        const email = cleanText(body.email, 160).toLowerCase();
+        const password = typeof body.password === 'string' ? body.password : '';
+        const db = await repo.readFullDatabase();
+        const account = db.creator_accounts.find((c) => c.email.toLowerCase() === email);
+        if (!account || !(await verifyPassword(password, account.passwordHash, account.passwordSalt))) {
+          return json({ error: 'Invalid creator email or password.' }, 401, secHeaders);
+        }
+        if (account.accountStatus === 'suspended') {
+          return json({ error: 'This creator account is currently suspended. Contact VYBZ Admin.' }, 403, secHeaders);
+        }
+        const profile = sanitizeCreatorProfile(account);
+        const token = await signSessionToken(
+          { sub: profile.id, role: 'creator', email: profile.email, name: profile.stageName },
+          env,
         );
+        return json({ ok: true, token, profile }, 200, secHeaders);
       }
 
-      const db = await readStore(env);
-      const artist = db.artist_accounts.find((a) => a.id === auth.sub);
-      if (!artist) return json({ error: 'Artist account not found.' }, 404);
+      if (method === 'GET' && pathname === '/api/creators/me/dashboard') {
+        const auth = await authenticateRequest(request, env, repo, ['creator'], secHeaders);
+        if (auth instanceof Response) return auth;
+        const db = await repo.readFullDatabase();
+        const account = db.creator_accounts.find((c) => c.id === auth.sub);
+        if (!account) return json({ error: 'Creator account not found.' }, 404, secHeaders);
 
-      const submission: ArtistSubmissionRecord = {
-        id: crypto.randomUUID(),
-        referenceId: makeRef('LNK'),
-        artistId: artist.id,
-        artistStageName: artist.stageName,
-        artistEmail: artist.email,
-        songTitle,
-        contentLink,
-        platform,
-        objective,
-        notes,
-        status: 'pending_review',
-        baseViews: 0,
-        liveRatePerSec: 0,
-        createdAt: new Date().toISOString(),
-      };
-      db.artist_submissions.push(submission);
-      await writeStore(env, db);
+        const rawPosts = db.creator_posts
+          .filter((p) => p.creatorId === account.id)
+          .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
 
-      return json(
-        {
-          ok: true,
-          submission: { ...submission, liveViews: 0 },
-          message:
-            'Link sent directly to Admin. Review takes 15 minutes up to 24 hours. Live counts start immediately after Admin approval.',
-        },
-        201,
-      );
-    }
-
-    // ==================== ADMIN AUTH & OVERSIGHT ====================
-
-    if (method === 'GET' && pathname === '/api/admin/setup-status') {
-      const db = await readStore(env);
-      if (db.adminCredential) {
-        return json({ configured: true, usesEnvSecret: false });
-      }
-      const envPass = (env.ADMIN_PASSCODE || '').trim();
-      if (envPass) {
-        return json({ configured: true, usesEnvSecret: true });
-      }
-      return json({ configured: false, usesEnvSecret: false });
-    }
-
-    if (method === 'POST' && pathname === '/api/admin/claim') {
-      const body = await readJsonBody(request);
-      if (!body) return json({ error: 'Invalid JSON request.' }, 400);
-      const passcode = typeof body.passcode === 'string' ? body.passcode.trim() : '';
-      if (passcode.length < 6) {
-        return json({ error: 'Admin password must be at least 6 characters.' }, 400);
-      }
-      const db = await readStore(env);
-      if (db.adminCredential || (env.ADMIN_PASSCODE || '').trim()) {
-        return json({ error: 'Admin password is already configured. Please sign in.' }, 400);
-      }
-      const { hash, salt } = await hashPassword(passcode);
-      db.adminCredential = { hash, salt, claimedAt: new Date().toISOString() };
-      await writeStore(env, db);
-
-      const token = await signSessionToken(
-        { sub: 'admin', role: 'admin', email: 'admin@vybz.local', name: 'VYBZ Admin' },
-        env,
-      );
-      return json({ ok: true, token }, 201);
-    }
-
-    if (method === 'POST' && pathname === '/api/admin/login') {
-      const body = await readJsonBody(request);
-      if (!body) return json({ error: 'Invalid JSON request.' }, 400);
-      const passcode = typeof body.passcode === 'string' ? body.passcode.trim() : '';
-      const envPass = (env.ADMIN_PASSCODE || '').trim();
-      const db = await readStore(env);
-
-      let valid = false;
-      if (db.adminCredential) {
-        valid = await verifyPassword(passcode, db.adminCredential.hash, db.adminCredential.salt);
-      } else if (envPass) {
-        valid = constantTimeEqual(passcode, envPass);
-      } else {
-        return json({ error: 'Admin password is not configured yet. Set it up first.' }, 400);
-      }
-
-      if (!valid) return json({ error: 'Invalid admin password.' }, 401);
-      const token = await signSessionToken(
-        { sub: 'admin', role: 'admin', email: 'admin@vybz.local', name: 'VYBZ Admin' },
-        env,
-      );
-      return json({ ok: true, token });
-    }
-
-    if (method === 'POST' && pathname === '/api/admin/change-password') {
-      const auth = await authenticateRequest(request, env, ['admin']);
-      if (auth instanceof Response) return auth;
-      const body = await readJsonBody(request);
-      if (!body) return json({ error: 'Invalid JSON request.' }, 400);
-
-      const currentPassword = typeof body.currentPassword === 'string' ? body.currentPassword : '';
-      const newPassword = typeof body.newPassword === 'string' ? body.newPassword.trim() : '';
-      if (newPassword.length < 6) {
-        return json({ error: 'New admin password must be at least 6 characters.' }, 400);
-      }
-
-      const db = await readStore(env);
-      const envPass = (env.ADMIN_PASSCODE || '').trim();
-      let currentValid = false;
-      if (db.adminCredential) {
-        currentValid = await verifyPassword(
-          currentPassword,
-          db.adminCredential.hash,
-          db.adminCredential.salt,
-        );
-      } else if (envPass) {
-        currentValid = constantTimeEqual(currentPassword, envPass);
-      }
-
-      if (!currentValid) {
-        return json({ error: 'Current admin password is incorrect.' }, 400);
-      }
-
-      const { hash, salt } = await hashPassword(newPassword);
-      db.adminCredential = { hash, salt, claimedAt: new Date().toISOString() };
-      await writeStore(env, db);
-
-      const token = await signSessionToken(
-        { sub: 'admin', role: 'admin', email: 'admin@vybz.local', name: 'VYBZ Admin' },
-        env,
-      );
-      return json({ ok: true, token, message: 'Admin password changed successfully.' });
-    }
-
-    if (method === 'POST' && pathname === '/api/admin/upload-image') {
-      const auth = await authenticateRequest(request, env, ['admin']);
-      if (auth instanceof Response) return auth;
-      const body = await readJsonBody(request);
-      if (!body) return json({ error: 'Invalid JSON request.' }, 400);
-
-      const dataUrl = typeof body.dataUrl === 'string' ? body.dataUrl : '';
-      const match = dataUrl.match(/^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/);
-      if (!match) {
-        return json({ error: 'Invalid image format. Upload JPEG, PNG, or WebP.' }, 400);
-      }
-      if (match[2].length > 2.7 * 1024 * 1024) {
-        return json({ error: 'Uploaded image exceeds the 2 MB maximum size.' }, 400);
-      }
-      const ext = match[1] === 'image/png' ? 'png' : match[1] === 'image/webp' ? 'webp' : 'jpg';
-      const photoId = `${crypto.randomUUID().replace(/-/g, '')}.${ext}`;
-      const db = await readStore(env);
-      db.photos[photoId] = { mime: match[1], base64: match[2] };
-      await writeStore(env, db);
-      return json({ ok: true, imageUrl: `/api/uploads/${photoId}` }, 201);
-    }
-
-    if (method === 'GET' && pathname === '/api/admin/overview') {
-      const auth = await authenticateRequest(request, env, ['admin']);
-      if (auth instanceof Response) return auth;
-      const db = await readStore(env);
-
-      const artistSubmissions = db.artist_submissions
-        .slice()
-        .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
-        .map((s) => ({ ...s, liveViews: computeLiveViews(s) }));
-
-      const creatorPosts = db.creator_posts
-        .slice()
-        .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
-        .map((p) => ({
+        const posts = rawPosts.map((p) => ({
           ...p,
           liveViews: computeLiveViews(p),
           earningsUsd: computePostEarningsUsd(p),
         }));
 
-      const creators = db.creator_accounts
-        .slice()
-        .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
-        .map((c) => {
-          const rawPosts = db.creator_posts.filter((p) => p.creatorId === c.id);
-          const posts = creatorPosts.filter((p) => p.creatorId === c.id);
-          const liveViews = posts.reduce((acc, p) => acc + p.liveViews, 0);
-          const balances = computeCreatorBalances(c, rawPosts, db.withdrawal_requests);
-          return {
-            ...sanitizeCreatorProfile(c),
-            postCount: posts.length,
-            liveViews,
-            grossEarningsUsd: balances.grossEarningsUsd,
-            pendingBalanceUsd: balances.pendingBalanceUsd,
-            pendingWithdrawalsUsd: balances.pendingWithdrawalsUsd,
-            availableToWithdrawUsd: balances.availableToWithdrawUsd,
-          };
-        });
+        const totalLiveViews = posts.reduce((acc, p) => acc + p.liveViews, 0);
+        const balances = computeCreatorBalances(account, rawPosts, db.withdrawal_requests);
+        const payouts = db.payouts
+          .filter((pay) => pay.creatorId === account.id)
+          .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+        const withdrawals = db.withdrawal_requests
+          .filter((w) => w.creatorId === account.id)
+          .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
 
-      const artists = db.artist_accounts
-        .slice()
-        .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
-        .map((a) => {
-          const subs = artistSubmissions.filter((s) => s.artistId === a.id);
-          return {
-            ...sanitizeArtistProfile(a),
-            submissionCount: subs.length,
-            liveViews: subs.reduce((acc, s) => acc + s.liveViews, 0),
-          };
-        });
+        return json(
+          {
+            profile: sanitizeCreatorProfile(account),
+            posts,
+            stats: {
+              totalPosts: posts.length,
+              approvedPosts: posts.filter((p) => p.status === 'approved').length,
+              pendingPosts: posts.filter((p) => p.status === 'pending_review').length,
+              totalLiveViews,
+              grossEarningsUsd: balances.grossEarningsUsd,
+              manualAdjustmentUsd: balances.manualAdjustmentUsd,
+              paidOutUsd: account.paidOutUsd,
+              pendingBalanceUsd: balances.pendingBalanceUsd,
+              pendingWithdrawalsUsd: balances.pendingWithdrawalsUsd,
+              availableToWithdrawUsd: balances.availableToWithdrawUsd,
+            },
+            payoutSchedule: getNext26thPayoutInfo(),
+            payouts,
+            withdrawals,
+          },
+          200,
+          secHeaders,
+        );
+      }
 
-      const withdrawalRequests = db.withdrawal_requests
-        .slice()
-        .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
-      const pendingWithdrawalsCount = withdrawalRequests.filter(
-        (w) => w.status === 'pending' || w.status === 'approved',
-      ).length;
-      const pendingWithdrawalsTotalUsd = Number(
-        withdrawalRequests
-          .filter((w) => w.status === 'pending' || w.status === 'approved')
-          .reduce((acc, w) => acc + w.amountUsd, 0)
-          .toFixed(2),
-      );
+      if (method === 'PATCH' && pathname === '/api/creators/me') {
+        const auth = await authenticateRequest(request, env, repo, ['creator'], secHeaders);
+        if (auth instanceof Response) return auth;
+        const body = await readJsonBody(request);
+        if (!body) return json({ error: 'Invalid JSON request.' }, 400, secHeaders);
 
-      return json({
-        siteConfig: db.siteConfig,
-        featuredCreators: db.featured_creators,
-        sectionPosts: db.section_posts.slice().sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)),
-        payoutSchedule: getNext26thPayoutInfo(),
-        summary: {
-          totalCreators: creators.length,
-          totalArtists: artists.length,
-          pendingArtistLinks: artistSubmissions.filter((s) => s.status === 'pending_review').length,
-          approvedArtistLinks: artistSubmissions.filter((s) => s.status === 'approved').length,
-          pendingCreatorPosts: creatorPosts.filter((p) => p.status === 'pending_review').length,
-          approvedCreatorPosts: creatorPosts.filter((p) => p.status === 'approved').length,
-          pendingWithdrawals: pendingWithdrawalsCount,
-          pendingWithdrawalsTotalUsd,
-          collaborationRequests: db.collaboration_requests.length,
-          partnerInquiries: db.industry_partners.length,
-          sponsorInquiries: db.sponsorship_inquiries.length,
-          contactMessages: db.contact_messages.length,
-          unreadContactMessages: db.contact_messages.filter((m) => m.status === 'received').length,
-          newsletterSubscribers: db.newsletter_subscribers.length,
-        },
-        artistSubmissions,
-        creatorPosts,
-        creators,
-        artists,
-        payouts: db.payouts.slice().sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)),
-        withdrawalRequests,
-        collaborationRequests: db.collaboration_requests.slice().reverse(),
-        industryPartners: db.industry_partners.slice().reverse(),
-        sponsorshipInquiries: db.sponsorship_inquiries.slice().reverse(),
-        contactMessages: db.contact_messages.slice().reverse(),
-        newsletterSubscribers: db.newsletter_subscribers.slice().reverse(),
-      });
-    }
+        const patch: Record<string, unknown> = {};
+        if (cleanText(body.stageName, 120)) patch.stage_name = cleanText(body.stageName, 120);
+        if (cleanText(body.city, 100)) patch.city = cleanText(body.city, 100);
+        if (cleanText(body.whatsapp, 60)) patch.whatsapp = cleanText(body.whatsapp, 60);
+        if (typeof body.bio === 'string') patch.bio = cleanText(body.bio, 600);
+        if (typeof body.languages === 'string') patch.languages = cleanText(body.languages, 200);
+        if (typeof body.profileLinks === 'string') patch.profile_links = cleanText(body.profileLinks, 800);
+        if (typeof body.payoutMethod === 'string') patch.payout_method = cleanText(body.payoutMethod, 80);
+        if (typeof body.payoutDetails === 'string') patch.payout_details = cleanText(body.payoutDetails, 160);
 
-    if (method === 'PATCH' && pathname === '/api/admin/site-config') {
-      const auth = await authenticateRequest(request, env, ['admin']);
-      if (auth instanceof Response) return auth;
-      const body = await readJsonBody(request);
-      if (!body) return json({ error: 'Invalid JSON request.' }, 400);
+        const updated = await repo.updateCreatorAccount(auth.sub, patch);
+        if (!updated) return json({ error: 'Creator account not found.' }, 404, secHeaders);
+        return json({ ok: true, profile: sanitizeCreatorProfile(updated) }, 200, secHeaders);
+      }
 
-      const allowedPaths = new Set([
-        '/',
-        '/artists',
-        '/creator-network',
-        '/featured-creators',
-        '/industry-partners',
-        '/sponsorship',
-        '/support-african-creators',
-        '/about',
-        '/contact',
-      ]);
-      const db = await readStore(env);
-      const stringFields: Array<keyof SiteContentConfig> = [
-        'heroEyebrow',
-        'heroTitle',
-        'heroSubtitle',
-        'heroImageUrl',
-        'heroPrimaryBtn',
-        'heroSecondaryBtn',
-        'heroTertiaryBtn',
-        'heroBadgeLeft',
-        'heroBadgeRight',
-        'featuredSectionEyebrow',
-        'featuredSectionTitle',
-        'officialShowcaseEyebrow',
-        'officialShowcaseTitle',
-        'officialShowcaseBody',
-        'officialShowcaseImageUrl',
-        'finalCtaTitle',
-        'finalCtaSubtitle',
-        'finalCtaPrimaryBtn',
-        'finalCtaSecondaryBtn',
-        'footerTagline',
-        'footerSubtext',
-        'sponsorshipHeroImageUrl',
-      ];
-      for (const key of stringFields) {
-        if (typeof body[key] === 'string') {
-          const val = cleanStr(body[key], 500);
-          if (
-            (key === 'heroImageUrl' ||
-              key === 'sponsorshipHeroImageUrl' ||
-              key === 'officialShowcaseImageUrl') &&
-            !isValidImageUrl(val)
-          ) {
-            return json({ error: 'Image URL must be an uploaded path, asset path, or http(s) URL.' }, 400);
-          }
-          (db.siteConfig as unknown as Record<string, unknown>)[key] = val;
+      if (method === 'POST' && pathname === '/api/creators/me/posts') {
+        const auth = await authenticateRequest(request, env, repo, ['creator'], secHeaders);
+        if (auth instanceof Response) return auth;
+        const body = await readJsonBody(request);
+        if (!body) return json({ error: 'Invalid JSON request.' }, 400, secHeaders);
+
+        const title = cleanText(body.title, 160);
+        const platform = cleanText(body.platform, 60);
+        const contentUrl = cleanText(body.contentUrl, 400);
+        const songOrCampaign = cleanText(body.songOrCampaign, 160);
+        const notes = cleanText(body.notes, 600);
+
+        if (!title || !platform || !isValidHttpUrl(contentUrl)) {
+          return json({ error: 'Please provide a post title, platform, and valid http(s) link.' }, 400, secHeaders);
         }
-      }
-      if (Array.isArray(body.cards)) {
-        db.siteConfig.cards = body.cards.slice(0, 6).map((c: unknown, idx: number) => {
-          const item = (c || {}) as Record<string, unknown>;
-          const rawPath = cleanStr(item.path, 80);
-          return {
-            id: cleanStr(item.id, 60) || `card-${idx + 1}`,
-            eyebrow: cleanStr(item.eyebrow, 80),
-            title: cleanStr(item.title, 120),
-            description: cleanStr(item.description, 400),
-            ctaLabel: cleanStr(item.ctaLabel, 80),
-            path: allowedPaths.has(rawPath) ? rawPath : '/creator-network',
-          };
-        });
-      }
-      if (body.pages && typeof body.pages === 'object') {
-        const p = body.pages as Record<string, Record<string, unknown>>;
-        const pageKeys = [
-          'artists',
-          'creatorNetwork',
-          'featuredCreators',
-          'industryPartners',
-          'sponsorship',
-          'supportCreators',
-          'about',
-          'contact',
-        ] as const;
-        for (const pk of pageKeys) {
-          const incomingPage = p[pk];
-          if (incomingPage && typeof incomingPage === 'object') {
-            const target = db.siteConfig.pages[pk] as unknown as Record<string, unknown>;
-            if (typeof incomingPage.eyebrow === 'string') target.eyebrow = cleanStr(incomingPage.eyebrow, 160);
-            if (typeof incomingPage.title === 'string') target.title = cleanStr(incomingPage.title, 260);
-            if (typeof incomingPage.subtitle === 'string') target.subtitle = cleanStr(incomingPage.subtitle, 800);
-            if (typeof incomingPage.imageUrl === 'string') {
-              const img = cleanStr(incomingPage.imageUrl, 500);
-              if (img && !isValidImageUrl(img)) {
-                return json({ error: `Invalid image URL for ${pk}.` }, 400);
-              }
-              target.imageUrl = img;
-            }
-            if (pk === 'about') {
-              if (typeof incomingPage.visionTitle === 'string') target.visionTitle = cleanStr(incomingPage.visionTitle, 120);
-              if (typeof incomingPage.visionBody === 'string') target.visionBody = cleanStr(incomingPage.visionBody, 600);
-              if (typeof incomingPage.missionTitle === 'string') target.missionTitle = cleanStr(incomingPage.missionTitle, 120);
-              if (typeof incomingPage.missionBody === 'string') target.missionBody = cleanStr(incomingPage.missionBody, 600);
-            }
-            if (pk === 'contact' && typeof incomingPage.contactEmail === 'string') {
-              target.contactEmail = cleanStr(incomingPage.contactEmail, 160);
-            }
-          }
-        }
-      }
-      await writeStore(env, db);
-      return json({ ok: true, siteConfig: db.siteConfig });
-    }
 
-    if (method === 'POST' && pathname === '/api/admin/featured-creators') {
-      const auth = await authenticateRequest(request, env, ['admin']);
-      if (auth instanceof Response) return auth;
-      const body = await readJsonBody(request);
-      if (!body) return json({ error: 'Invalid JSON request.' }, 400);
+        const db = await repo.readFullDatabase();
+        const account = db.creator_accounts.find((c) => c.id === auth.sub);
+        if (!account) return json({ error: 'Creator account not found.' }, 404, secHeaders);
 
-      const name = cleanStr(body.name, 120);
-      const primaryRole = cleanStr(body.primaryRole, 120);
-      const categories = cleanStrArray(body.categories, 8, 60);
-      const imageUrl = cleanStr(body.imageUrl, 500);
-      const portraitTone = (cleanStr(body.portraitTone, 20) || 'gold') as 'gold' | 'cobalt' | 'ember' | 'stone';
-      const portfolioSummary = cleanStr(body.portfolioSummary, 800);
-      const availableFormats = cleanStrArray(body.availableFormats, 8, 120);
-
-      if (!name || !primaryRole || !portfolioSummary) {
-        return json({ error: 'Name, primary role, and profile description are required.' }, 400);
-      }
-      if (imageUrl && !isValidImageUrl(imageUrl)) {
-        return json({ error: 'Image URL must be valid.' }, 400);
-      }
-
-      const db = await readStore(env);
-      const slugBase =
-        name
-          .toLowerCase()
-          .replace(/[^a-z0-9]+/g, '-')
-          .replace(/^-|-$/g, '') || 'creator';
-      const profile: PublicCreatorProfileRecord = {
-        id: `featured-${crypto.randomUUID().slice(0, 8)}`,
-        slug: `${slugBase}-${toHex(crypto.getRandomValues(new Uint8Array(2)))}`,
-        name,
-        primaryRole,
-        categories: categories.length > 0 ? categories : [primaryRole.split('/')[0].trim() || 'Entertainment'],
-        isIllustrativeSample: true,
-        imageUrl: imageUrl || undefined,
-        portraitTone: ['gold', 'cobalt', 'ember', 'stone'].includes(portraitTone) ? portraitTone : 'gold',
-        countryLabel: 'Verified upon official onboarding',
-        audienceStatsLabel: 'Verified analytics pending profile confirmation',
-        languagesLabel: 'Provided upon profile verification',
-        previousCampaignsLabel: 'Curated VYBZ showcase profile',
-        portfolioSummary,
-        availableFormats:
-          availableFormats.length > 0
-            ? availableFormats
-            : ['Custom Campaign Integration', 'Music Release Spotlight'],
-        safeguardingNote: 'Managed directly through VYBZ NETWORK verification & collaboration team.',
-        disclaimer:
-          'Showcase profile managed by VYBZ NETWORK Admin. Collaboration inquiries reviewed individually.',
-      };
-      db.featured_creators.push(profile);
-      await writeStore(env, db);
-      return json({ ok: true, profile }, 201);
-    }
-
-    if ((method === 'PATCH' || method === 'DELETE') && pathname.startsWith('/api/admin/featured-creators/')) {
-      const auth = await authenticateRequest(request, env, ['admin']);
-      if (auth instanceof Response) return auth;
-      const id = pathname.slice('/api/admin/featured-creators/'.length);
-      const db = await readStore(env);
-
-      if (method === 'DELETE') {
-        const before = db.featured_creators.length;
-        db.featured_creators = db.featured_creators.filter((c) => c.id !== id);
-        if (db.featured_creators.length === before) return json({ error: 'Featured creator not found.' }, 404);
-        await writeStore(env, db);
-        return json({ ok: true });
-      }
-
-      const body = await readJsonBody(request);
-      if (!body) return json({ error: 'Invalid JSON request.' }, 400);
-      const target = db.featured_creators.find((c) => c.id === id);
-      if (!target) return json({ error: 'Featured creator not found.' }, 404);
-
-      if (typeof body.name === 'string' && cleanStr(body.name, 120)) target.name = cleanStr(body.name, 120);
-      if (typeof body.primaryRole === 'string' && cleanStr(body.primaryRole, 120)) {
-        target.primaryRole = cleanStr(body.primaryRole, 120);
-      }
-      if (Array.isArray(body.categories)) {
-        const cats = cleanStrArray(body.categories, 8, 60);
-        if (cats.length > 0) target.categories = cats;
-      }
-      if (typeof body.imageUrl === 'string') {
-        const img = cleanStr(body.imageUrl, 500);
-        if (img && !isValidImageUrl(img)) return json({ error: 'Invalid image URL.' }, 400);
-        target.imageUrl = img || undefined;
-      }
-      if (typeof body.portfolioSummary === 'string') {
-        target.portfolioSummary = cleanStr(body.portfolioSummary, 800);
-      }
-      if (Array.isArray(body.availableFormats)) {
-        const fmts = cleanStrArray(body.availableFormats, 8, 120);
-        if (fmts.length > 0) target.availableFormats = fmts;
-      }
-      await writeStore(env, db);
-      return json({ ok: true, profile: target });
-    }
-
-    if (method === 'POST' && pathname === '/api/admin/section-posts') {
-      const auth = await authenticateRequest(request, env, ['admin']);
-      if (auth instanceof Response) return auth;
-      const body = await readJsonBody(request);
-      if (!body) return json({ error: 'Invalid JSON request.' }, 400);
-
-      const validSections = new Set<SectionTarget>([
-        'home',
-        'artists',
-        'creator-network',
-        'featured-creators',
-        'industry-partners',
-        'sponsorship',
-        'support-african-creators',
-        'about',
-        'contact',
-      ]);
-      const section = cleanStr(body.section, 50) as SectionTarget;
-      const badge = cleanStr(body.badge, 80) || 'Official Update';
-      const title = cleanStr(body.title, 160);
-      const description = cleanStr(body.description, 1200);
-      const imageUrl = cleanStr(body.imageUrl, 500);
-      const linkLabel = cleanStr(body.linkLabel, 80);
-      const linkUrl = cleanStr(body.linkUrl, 400);
-      const isActive = body.isActive !== false;
-
-      if (!validSections.has(section) || !title || !description) {
-        return json({ error: 'Valid section, title, and description are required.' }, 400);
-      }
-      if (imageUrl && !isValidImageUrl(imageUrl)) {
-        return json({ error: 'Optional image URL must be valid.' }, 400);
-      }
-      if (linkUrl && !linkUrl.startsWith('/') && !isValidHttpUrl(linkUrl)) {
-        return json({ error: 'Optional link must be a site path (/...) or http(s) URL.' }, 400);
-      }
-
-      const db = await readStore(env);
-      const post: AdminSectionPost = {
-        id: crypto.randomUUID(),
-        section,
-        badge,
-        title,
-        description,
-        imageUrl: imageUrl || undefined,
-        linkLabel: linkLabel || undefined,
-        linkUrl: linkUrl || undefined,
-        isActive,
-        createdAt: new Date().toISOString(),
-      };
-      db.section_posts.push(post);
-      await writeStore(env, db);
-      return json({ ok: true, post }, 201);
-    }
-
-    if ((method === 'PATCH' || method === 'DELETE') && pathname.startsWith('/api/admin/section-posts/')) {
-      const auth = await authenticateRequest(request, env, ['admin']);
-      if (auth instanceof Response) return auth;
-      const id = pathname.slice('/api/admin/section-posts/'.length);
-      const db = await readStore(env);
-
-      if (method === 'DELETE') {
-        const before = db.section_posts.length;
-        db.section_posts = db.section_posts.filter((p) => p.id !== id);
-        if (db.section_posts.length === before) return json({ error: 'Section post not found.' }, 404);
-        await writeStore(env, db);
-        return json({ ok: true });
-      }
-
-      const body = await readJsonBody(request);
-      if (!body) return json({ error: 'Invalid JSON request.' }, 400);
-      const target = db.section_posts.find((p) => p.id === id);
-      if (!target) return json({ error: 'Section post not found.' }, 404);
-
-      const validSections = new Set<SectionTarget>([
-        'home',
-        'artists',
-        'creator-network',
-        'featured-creators',
-        'industry-partners',
-        'sponsorship',
-        'support-african-creators',
-        'about',
-        'contact',
-      ]);
-      const section = cleanStr(body.section, 50) as SectionTarget;
-      if (section && validSections.has(section)) target.section = section;
-      if (typeof body.badge === 'string') target.badge = cleanStr(body.badge, 80);
-      if (typeof body.title === 'string') target.title = cleanStr(body.title, 160);
-      if (typeof body.description === 'string') target.description = cleanStr(body.description, 1200);
-      if (typeof body.imageUrl === 'string') {
-        const imageUrl = cleanStr(body.imageUrl, 500);
-        if (imageUrl && !isValidImageUrl(imageUrl)) return json({ error: 'Optional image URL must be valid.' }, 400);
-        target.imageUrl = imageUrl || undefined;
-      }
-      if (typeof body.linkLabel === 'string') target.linkLabel = cleanStr(body.linkLabel, 80) || undefined;
-      if (typeof body.linkUrl === 'string') {
-        const linkUrl = cleanStr(body.linkUrl, 400);
-        if (linkUrl && !linkUrl.startsWith('/') && !isValidHttpUrl(linkUrl)) {
-          return json({ error: 'Optional link must be a site path (/...) or http(s) URL.' }, 400);
-        }
-        target.linkUrl = linkUrl || undefined;
-      }
-      if (typeof body.isActive === 'boolean') target.isActive = body.isActive;
-      await writeStore(env, db);
-      return json({ ok: true, post: target });
-    }
-
-    if ((method === 'PATCH' || method === 'DELETE') && pathname.startsWith('/api/admin/artist-submissions/')) {
-      const auth = await authenticateRequest(request, env, ['admin']);
-      if (auth instanceof Response) return auth;
-      const id = pathname.slice('/api/admin/artist-submissions/'.length);
-      const db = await readStore(env);
-
-      if (method === 'DELETE') {
-        const before = db.artist_submissions.length;
-        db.artist_submissions = db.artist_submissions.filter((s) => s.id !== id);
-        if (db.artist_submissions.length === before) {
-          return json({ error: 'Artist submission not found.' }, 404);
-        }
-        await writeStore(env, db);
-        return json({ ok: true });
-      }
-
-      const body = await readJsonBody(request);
-      if (!body) return json({ error: 'Invalid JSON request.' }, 400);
-
-      const status = cleanStr(body.status, 30) as ReviewStatus;
-      if (!['pending_review', 'approved', 'rejected'].includes(status)) {
-        return json({ error: 'Invalid review status.' }, 400);
-      }
-
-      const target = db.artist_submissions.find((s) => s.id === id);
-      if (!target) return json({ error: 'Artist submission not found.' }, 404);
-
-      target.status = status;
-      if (typeof body.adminNote === 'string') target.adminNote = cleanStr(body.adminNote, 400);
-      if (typeof body.songTitle === 'string' && cleanStr(body.songTitle, 160)) {
-        target.songTitle = cleanStr(body.songTitle, 160);
-      }
-      if (typeof body.platform === 'string' && cleanStr(body.platform, 80)) {
-        target.platform = cleanStr(body.platform, 80);
-      }
-      if (typeof body.contentLink === 'string' && cleanStr(body.contentLink, 400)) {
-        const link = cleanStr(body.contentLink, 400);
-        if (!isValidHttpUrl(link)) return json({ error: 'Content link must begin with http:// or https://.' }, 400);
-        target.contentLink = link;
-      }
-
-      if (status === 'approved') {
-        if (!target.approvedAt) target.approvedAt = new Date().toISOString();
-        target.baseViews =
-          typeof body.baseViews === 'number' && body.baseViews >= 0
-            ? body.baseViews
-            : target.baseViews > 0
-              ? target.baseViews
-              : 1;
-        target.liveRatePerSec =
-          typeof body.liveRatePerSec === 'number' && body.liveRatePerSec >= 0
-            ? body.liveRatePerSec
-            : target.liveRatePerSec > 0
-              ? target.liveRatePerSec
-              : 0.4;
-      } else {
-        target.approvedAt = undefined;
-        target.baseViews = 0;
-        target.liveRatePerSec = 0;
-      }
-
-      await writeStore(env, db);
-      return json({ ok: true, submission: { ...target, liveViews: computeLiveViews(target) } });
-    }
-
-    if ((method === 'PATCH' || method === 'DELETE') && pathname.startsWith('/api/admin/creator-posts/')) {
-      const auth = await authenticateRequest(request, env, ['admin']);
-      if (auth instanceof Response) return auth;
-      const id = pathname.slice('/api/admin/creator-posts/'.length);
-      const db = await readStore(env);
-
-      if (method === 'DELETE') {
-        const before = db.creator_posts.length;
-        db.creator_posts = db.creator_posts.filter((p) => p.id !== id);
-        if (db.creator_posts.length === before) {
-          return json({ error: 'Creator post not found.' }, 404);
-        }
-        await writeStore(env, db);
-        return json({ ok: true });
-      }
-
-      const body = await readJsonBody(request);
-      if (!body) return json({ error: 'Invalid JSON request.' }, 400);
-
-      const status = cleanStr(body.status, 30) as ReviewStatus;
-      if (!['pending_review', 'approved', 'rejected'].includes(status)) {
-        return json({ error: 'Invalid review status.' }, 400);
-      }
-
-      const target = db.creator_posts.find((p) => p.id === id);
-      if (!target) return json({ error: 'Creator post not found.' }, 404);
-
-      target.status = status;
-      if (typeof body.adminNote === 'string') target.adminNote = cleanStr(body.adminNote, 400);
-      if (typeof body.title === 'string' && cleanStr(body.title, 160)) {
-        target.title = cleanStr(body.title, 160);
-      }
-      if (typeof body.platform === 'string' && cleanStr(body.platform, 60)) {
-        target.platform = cleanStr(body.platform, 60);
-      }
-      if (typeof body.contentUrl === 'string' && cleanStr(body.contentUrl, 400)) {
-        const link = cleanStr(body.contentUrl, 400);
-        if (!isValidHttpUrl(link)) return json({ error: 'Content URL must begin with http:// or https://.' }, 400);
-        target.contentUrl = link;
-      }
-
-      if (status === 'approved') {
-        if (!target.approvedAt) target.approvedAt = new Date().toISOString();
-        target.baseViews =
-          typeof body.baseViews === 'number' && body.baseViews >= 0
-            ? body.baseViews
-            : target.baseViews > 0
-              ? target.baseViews
-              : 1;
-        target.liveRatePerSec =
-          typeof body.liveRatePerSec === 'number' && body.liveRatePerSec >= 0
-            ? body.liveRatePerSec
-            : target.liveRatePerSec > 0
-              ? target.liveRatePerSec
-              : 0.5;
-        if (typeof body.bonusEarningsUsd === 'number' && body.bonusEarningsUsd >= 0) {
-          target.bonusEarningsUsd = body.bonusEarningsUsd;
-        } else if (target.bonusEarningsUsd === 0) {
-          target.bonusEarningsUsd = 3.0;
-        }
-        if (typeof body.earningPer1kViewsUsd === 'number' && body.earningPer1kViewsUsd >= 0) {
-          target.earningPer1kViewsUsd = body.earningPer1kViewsUsd;
-        }
-      } else {
-        target.approvedAt = undefined;
-        target.baseViews = 0;
-        target.liveRatePerSec = 0;
-        target.bonusEarningsUsd = 0;
-      }
-
-      await writeStore(env, db);
-      return json({
-        ok: true,
-        post: {
-          ...target,
-          liveViews: computeLiveViews(target),
-          earningsUsd: computePostEarningsUsd(target),
-        },
-      });
-    }
-
-    if ((method === 'PATCH' || method === 'DELETE') && pathname.startsWith('/api/admin/creators/')) {
-      const auth = await authenticateRequest(request, env, ['admin']);
-      if (auth instanceof Response) return auth;
-      const id = pathname.slice('/api/admin/creators/'.length);
-      const db = await readStore(env);
-      if (method === 'DELETE') {
-        const before = db.creator_accounts.length;
-        db.creator_accounts = db.creator_accounts.filter((c) => c.id !== id);
-        if (db.creator_accounts.length === before) return json({ error: 'Creator account not found.' }, 404);
-        db.creator_posts = db.creator_posts.filter((p) => p.creatorId !== id);
-        await writeStore(env, db);
-        return json({ ok: true });
-      }
-      const body = await readJsonBody(request);
-      if (!body) return json({ error: 'Invalid JSON request.' }, 400);
-      const creator = db.creator_accounts.find((c) => c.id === id);
-      if (!creator) return json({ error: 'Creator account not found.' }, 404);
-      if (typeof body.manualAdjustmentUsd === 'number' && Number.isFinite(body.manualAdjustmentUsd)) {
-        creator.manualAdjustmentUsd = Number(body.manualAdjustmentUsd.toFixed(2));
-      }
-      if (body.accountStatus === 'active' || body.accountStatus === 'suspended') {
-        creator.accountStatus = body.accountStatus;
-      }
-      if (typeof body.adminDashboardNote === 'string') {
-        creator.adminDashboardNote = cleanStr(body.adminDashboardNote, 500) || undefined;
-      }
-      if (typeof body.stageName === 'string' && cleanStr(body.stageName, 120)) {
-        creator.stageName = cleanStr(body.stageName, 120);
-      }
-      if (typeof body.payoutMethod === 'string') creator.payoutMethod = cleanStr(body.payoutMethod, 80);
-      if (typeof body.payoutDetails === 'string') creator.payoutDetails = cleanStr(body.payoutDetails, 160);
-      await writeStore(env, db);
-      return json({ ok: true, creator: sanitizeCreatorProfile(creator) });
-    }
-
-    if ((method === 'PATCH' || method === 'DELETE') && pathname.startsWith('/api/admin/artists/')) {
-      const auth = await authenticateRequest(request, env, ['admin']);
-      if (auth instanceof Response) return auth;
-      const id = pathname.slice('/api/admin/artists/'.length);
-      const db = await readStore(env);
-      if (method === 'DELETE') {
-        const before = db.artist_accounts.length;
-        db.artist_accounts = db.artist_accounts.filter((a) => a.id !== id);
-        if (db.artist_accounts.length === before) return json({ error: 'Artist account not found.' }, 404);
-        db.artist_submissions = db.artist_submissions.filter((s) => s.artistId !== id);
-        await writeStore(env, db);
-        return json({ ok: true });
-      }
-      const body = await readJsonBody(request);
-      if (!body) return json({ error: 'Invalid JSON request.' }, 400);
-      const artist = db.artist_accounts.find((a) => a.id === id);
-      if (!artist) return json({ error: 'Artist account not found.' }, 404);
-      if (body.accountStatus === 'active' || body.accountStatus === 'suspended') {
-        artist.accountStatus = body.accountStatus;
-      }
-      if (typeof body.adminDashboardNote === 'string') {
-        artist.adminDashboardNote = cleanStr(body.adminDashboardNote, 500) || undefined;
-      }
-      if (typeof body.stageName === 'string' && cleanStr(body.stageName, 120)) {
-        artist.stageName = cleanStr(body.stageName, 120);
-      }
-      await writeStore(env, db);
-      return json({ ok: true, artist: sanitizeArtistProfile(artist) });
-    }
-
-    if (method === 'PATCH' && pathname.startsWith('/api/admin/withdrawals/')) {
-      const auth = await authenticateRequest(request, env, ['admin']);
-      if (auth instanceof Response) return auth;
-      const id = pathname.slice('/api/admin/withdrawals/'.length);
-      const body = await readJsonBody(request);
-      if (!body) return json({ error: 'Invalid JSON request.' }, 400);
-      const status = cleanStr(body.status, 30) as WithdrawalStatus;
-      if (!['pending', 'approved', 'completed', 'declined'].includes(status)) {
-        return json({ error: 'Invalid withdrawal status.' }, 400);
-      }
-      const db = await readStore(env);
-      const target = db.withdrawal_requests.find((w) => w.id === id);
-      if (!target) return json({ error: 'Withdrawal request not found.' }, 404);
-      const creator = db.creator_accounts.find((c) => c.id === target.creatorId);
-
-      target.status = status;
-      if (typeof body.adminNote === 'string') target.adminNote = cleanStr(body.adminNote, 400) || undefined;
-      if (typeof body.transactionRef === 'string') target.transactionRef = cleanStr(body.transactionRef, 120) || undefined;
-      target.updatedAt = new Date().toISOString();
-
-      if (status === 'completed' && !target.payoutRecorded && creator) {
-        creator.paidOutUsd = Number((creator.paidOutUsd + target.amountUsd).toFixed(2));
-        db.payouts.push({
-          id: crypto.randomUUID(),
-          referenceId: target.referenceId,
-          creatorId: creator.id,
-          creatorStageName: creator.stageName,
-          amountUsd: target.amountUsd,
-          payoutDateLabel: target.payoutCycleLabel || getNext26thPayoutInfo().nextPayoutLabel,
-          method: formatWithdrawalMethodSummary(target),
-          status: 'paid',
-          createdAt: new Date().toISOString(),
-        });
-        target.payoutRecorded = true;
-      } else if (status !== 'completed' && target.payoutRecorded && creator) {
-        creator.paidOutUsd = Number(Math.max(0, creator.paidOutUsd - target.amountUsd).toFixed(2));
-        db.payouts = db.payouts.filter((p) => p.referenceId !== target.referenceId);
-        target.payoutRecorded = false;
-      }
-
-      await writeStore(env, db);
-      return json({ ok: true, withdrawal: target });
-    }
-
-    if ((method === 'PATCH' || method === 'DELETE') && pathname.startsWith('/api/admin/contact-messages/')) {
-      const auth = await authenticateRequest(request, env, ['admin']);
-      if (auth instanceof Response) return auth;
-      const id = pathname.slice('/api/admin/contact-messages/'.length);
-      const db = await readStore(env);
-      if (method === 'DELETE') {
-        const before = db.contact_messages.length;
-        db.contact_messages = db.contact_messages.filter((m) => m.id !== id);
-        if (db.contact_messages.length === before) return json({ error: 'Contact message not found.' }, 404);
-        await writeStore(env, db);
-        return json({ ok: true });
-      }
-      const body = await readJsonBody(request);
-      if (!body) return json({ error: 'Invalid JSON request.' }, 400);
-      const target = db.contact_messages.find((m) => m.id === id);
-      if (!target) return json({ error: 'Contact message not found.' }, 404);
-      const status = typeof body.status === 'string' ? cleanStr(body.status, 30) : undefined;
-      if (status && !['received', 'replied', 'archived'].includes(status)) {
-        return json({ error: 'Invalid contact message status.' }, 400);
-      }
-      if (status) {
-        target.status = status as 'received' | 'replied' | 'archived';
-        if (status === 'replied') target.repliedAt = new Date().toISOString();
-      }
-      if (typeof body.adminNote === 'string') target.adminNote = cleanStr(body.adminNote, 500) || undefined;
-      await writeStore(env, db);
-      return json({ ok: true, message: target });
-    }
-
-    if ((method === 'PATCH' || method === 'DELETE') && pathname.startsWith('/api/admin/newsletter/')) {
-      const auth = await authenticateRequest(request, env, ['admin']);
-      if (auth instanceof Response) return auth;
-      const id = pathname.slice('/api/admin/newsletter/'.length);
-      const db = await readStore(env);
-      if (method === 'DELETE') {
-        const before = db.newsletter_subscribers.length;
-        db.newsletter_subscribers = db.newsletter_subscribers.filter((s) => s.id !== id);
-        if (db.newsletter_subscribers.length === before) return json({ error: 'Subscriber not found.' }, 404);
-        await writeStore(env, db);
-        return json({ ok: true });
-      }
-      const body = await readJsonBody(request);
-      if (!body) return json({ error: 'Invalid JSON request.' }, 400);
-      const target = db.newsletter_subscribers.find((s) => s.id === id);
-      if (!target) return json({ error: 'Subscriber not found.' }, 404);
-      const status = typeof body.status === 'string' ? cleanStr(body.status, 30) : undefined;
-      if (status && !['subscribed', 'replied'].includes(status)) {
-        return json({ error: 'Invalid subscriber status.' }, 400);
-      }
-      if (status) target.status = status as 'subscribed' | 'replied';
-      if (typeof body.adminNote === 'string') target.adminNote = cleanStr(body.adminNote, 500) || undefined;
-      await writeStore(env, db);
-      return json({ ok: true, subscriber: target });
-    }
-
-    if ((method === 'PATCH' || method === 'DELETE') && pathname.startsWith('/api/admin/inquiries/')) {
-      const auth = await authenticateRequest(request, env, ['admin']);
-      if (auth instanceof Response) return auth;
-      const rest = pathname.slice('/api/admin/inquiries/'.length).split('/');
-      const kind = rest[0] as 'collaboration' | 'partner' | 'sponsor';
-      const id = rest[1] || '';
-      if (!['collaboration', 'partner', 'sponsor'].includes(kind) || !id) {
-        return json({ error: 'Invalid inquiry path.' }, 400);
-      }
-      const db = await readStore(env);
-      if (method === 'DELETE') {
-        let deleted = false;
-        if (kind === 'collaboration') {
-          const b = db.collaboration_requests.length;
-          db.collaboration_requests = db.collaboration_requests.filter((i) => i.id !== id);
-          deleted = db.collaboration_requests.length < b;
-        } else if (kind === 'partner') {
-          const b = db.industry_partners.length;
-          db.industry_partners = db.industry_partners.filter((i) => i.id !== id);
-          deleted = db.industry_partners.length < b;
-        } else {
-          const b = db.sponsorship_inquiries.length;
-          db.sponsorship_inquiries = db.sponsorship_inquiries.filter((i) => i.id !== id);
-          deleted = db.sponsorship_inquiries.length < b;
-        }
-        if (!deleted) return json({ error: 'Inquiry not found.' }, 404);
-        await writeStore(env, db);
-        return json({ ok: true });
-      }
-      const body = await readJsonBody(request);
-      if (!body) return json({ error: 'Invalid JSON request.' }, 400);
-      const status = cleanStr(body.status, 30) as ReviewStatus;
-      if (!['pending_review', 'approved', 'rejected'].includes(status)) {
-        return json({ error: 'Invalid status.' }, 400);
-      }
-      const list =
-        kind === 'collaboration'
-          ? db.collaboration_requests
-          : kind === 'partner'
-            ? db.industry_partners
-            : db.sponsorship_inquiries;
-      const target = list.find((item) => item.id === id);
-      if (!target) return json({ error: 'Inquiry not found.' }, 404);
-      target.status = status;
-      if (typeof body.adminNote === 'string') target.adminNote = cleanStr(body.adminNote, 400);
-      await writeStore(env, db);
-      return json({ ok: true, inquiry: target });
-    }
-
-    if (method === 'POST' && pathname.startsWith('/api/admin/payouts/')) {
-      const auth = await authenticateRequest(request, env, ['admin']);
-      if (auth instanceof Response) return auth;
-      const creatorId = pathname.slice('/api/admin/payouts/'.length);
-
-      const db = await readStore(env);
-      const creator = db.creator_accounts.find((c) => c.id === creatorId);
-      if (!creator) return json({ error: 'Creator account not found.' }, 404);
-
-      const creatorPosts = db.creator_posts.filter((p) => p.creatorId === creatorId);
-      const balances = computeCreatorBalances(creator, creatorPosts, db.withdrawal_requests);
-      const amountDue = balances.availableToWithdrawUsd;
-      if (amountDue <= 0) {
-        return json({ error: 'No available unpaid balance due for this creator.' }, 400);
-      }
-
-      const now = new Date();
-      const monthYear = now.toLocaleDateString('en-US', {
-        month: 'long',
-        year: 'numeric',
-        timeZone: 'UTC',
-      });
-      const payout: PayoutRecord = {
-        id: crypto.randomUUID(),
-        referenceId: makeRef('PAY'),
-        creatorId: creator.id,
-        creatorStageName: creator.stageName,
-        amountUsd: amountDue,
-        payoutDateLabel: `26 ${monthYear}`,
-        method: `${creator.payoutMethod || 'Mobile Money'}: ${creator.payoutDetails || creator.whatsapp}`,
-        status: 'paid',
-        createdAt: now.toISOString(),
-      };
-      creator.paidOutUsd = Number((creator.paidOutUsd + amountDue).toFixed(2));
-      db.payouts.push(payout);
-      await writeStore(env, db);
-
-      return json({ ok: true, payout }, 201);
-    }
-
-    // ==================== PUBLIC INQUIRIES ====================
-
-    if (method === 'POST' && pathname === '/api/collaborations') {
-      const body = await readJsonBody(request);
-      if (!body) return json({ error: 'Invalid JSON request.' }, 400);
-
-      const creatorId = cleanStr(body.creatorId, 100);
-      const creatorName = cleanStr(body.creatorName, 120);
-      const requesterName = cleanStr(body.requesterName, 120);
-      const requesterEmail = cleanStr(body.requesterEmail, 160);
-      const requesterOrganization = cleanStr(body.requesterOrganization, 160);
-      const country = cleanStr(body.country, 100);
-      const collaborationFormat = cleanStr(body.collaborationFormat, 160);
-      const campaignBrief = cleanStr(body.campaignBrief, 2000);
-      const proposedTimeline = cleanStr(body.proposedTimeline, 160);
-      const proposedBudget = cleanStr(body.proposedBudget, 120);
-
-      if (!creatorId || !creatorName || !requesterName || !EMAIL_REGEX.test(requesterEmail) || !campaignBrief) {
-        return json({ error: 'Please complete your name, valid email, selected profile, and campaign brief.' }, 400);
-      }
-
-      const db = await readStore(env);
-      const referenceId = makeRef('COL');
-      const createdAt = new Date().toISOString();
-      db.collaboration_requests.push({
-        id: crypto.randomUUID(),
-        referenceId,
-        creatorId,
-        creatorName,
-        requesterName,
-        requesterEmail,
-        requesterOrganization,
-        country,
-        collaborationFormat,
-        campaignBrief,
-        proposedTimeline,
-        proposedBudget,
-        status: 'pending_review',
-        createdAt,
-      });
-      await writeStore(env, db);
-      return json(
-        {
-          ok: true,
-          referenceId,
-          createdAt,
+        const post = await repo.insertCreatorPost({
+          referenceId: makeRef('PST'),
+          creatorId: account.id,
+          creatorStageName: account.stageName,
+          title,
+          platform,
+          contentUrl,
+          songOrCampaign,
+          notes,
           status: 'pending_review',
-          message:
-            'Collaboration inquiry submitted for manual review. VYBZ will verify availability, deliverables, agreement, and negotiated rate before any confirmation.',
-        },
-        201,
-      );
-    }
+          baseViews: 0,
+          liveRatePerSec: 0,
+          earningPer1kViewsUsd: 1.5,
+          bonusEarningsUsd: 0,
+        });
 
-    if (method === 'POST' && pathname === '/api/partners') {
-      const body = await readJsonBody(request);
-      if (!body) return json({ error: 'Invalid JSON request.' }, 400);
-
-      const organizationName = cleanStr(body.organizationName, 160);
-      const website = cleanStr(body.website, 300);
-      const contactPerson = cleanStr(body.contactPerson, 120);
-      const email = cleanStr(body.email, 160);
-      const country = cleanStr(body.country, 100);
-      const organizationType = cleanStr(body.organizationType, 120);
-      const proposedCollaboration = cleanStr(body.proposedCollaboration, 2000);
-      const additionalInfo = cleanStr(body.additionalInfo, 2000);
-
-      if (!organizationName || !contactPerson || !EMAIL_REGEX.test(email) || !country || !organizationType || !proposedCollaboration) {
-        return json({ error: 'Please complete all required organization, contact, and collaboration proposal fields.' }, 400);
-      }
-      if (website && !isValidHttpUrl(website)) {
-        return json({ error: 'If provided, website URL must begin with http:// or https://.' }, 400);
-      }
-
-      const db = await readStore(env);
-      const referenceId = makeRef('PRT');
-      const createdAt = new Date().toISOString();
-      db.industry_partners.push({
-        id: crypto.randomUUID(),
-        referenceId,
-        organizationName,
-        website,
-        contactPerson,
-        email,
-        country,
-        organizationType,
-        proposedCollaboration,
-        additionalInfo,
-        status: 'pending_review',
-        createdAt,
-      });
-      await writeStore(env, db);
-      return json(
-        { ok: true, referenceId, createdAt, status: 'pending_review', message: 'Industry partnership inquiry recorded for review.' },
-        201,
-      );
-    }
-
-    if (method === 'POST' && pathname === '/api/sponsors') {
-      const body = await readJsonBody(request);
-      if (!body) return json({ error: 'Invalid JSON request.' }, 400);
-
-      const companyName = cleanStr(body.companyName, 160);
-      const contactPerson = cleanStr(body.contactPerson, 120);
-      const email = cleanStr(body.email, 160);
-      const country = cleanStr(body.country, 100);
-      const programme = cleanStr(body.programme, 160);
-      const proposedBudget = cleanStr(body.proposedBudget, 120);
-      const message = cleanStr(body.message, 2000);
-
-      if (!companyName || !contactPerson || !EMAIL_REGEX.test(email) || !country || !programme || !message) {
-        return json({ error: 'Please complete all required brand, contact, programme, and message fields.' }, 400);
-      }
-
-      const db = await readStore(env);
-      const referenceId = makeRef('SPN');
-      const createdAt = new Date().toISOString();
-      db.sponsorship_inquiries.push({
-        id: crypto.randomUUID(),
-        referenceId,
-        companyName,
-        contactPerson,
-        email,
-        country,
-        programme,
-        proposedBudget,
-        message,
-        status: 'pending_review',
-        createdAt,
-      });
-      await writeStore(env, db);
-      return json(
-        { ok: true, referenceId, createdAt, status: 'pending_review', message: 'Sponsorship inquiry recorded for partnership team review.' },
-        201,
-      );
-    }
-
-    if (method === 'POST' && pathname === '/api/contact') {
-      const body = await readJsonBody(request);
-      if (!body) return json({ error: 'Invalid JSON request.' }, 400);
-
-      const inquiryType = cleanStr(body.inquiryType, 100);
-      const fullName = cleanStr(body.fullName, 120);
-      const email = cleanStr(body.email, 160);
-      const organizationOrRole = cleanStr(body.organizationOrRole, 160);
-      const whatsapp = cleanStr(body.whatsapp, 60);
-      const subject = cleanStr(body.subject, 200);
-      const message = cleanStr(body.message, 2500);
-
-      if (!inquiryType || !fullName || !EMAIL_REGEX.test(email) || !subject || !message) {
-        return json({ error: 'Please select an inquiry category and complete your name, valid email, subject, and message.' }, 400);
-      }
-
-      const db = await readStore(env);
-      const referenceId = makeRef('MSG');
-      const createdAt = new Date().toISOString();
-      db.contact_messages.push({
-        id: crypto.randomUUID(),
-        referenceId,
-        inquiryType,
-        fullName,
-        email,
-        organizationOrRole,
-        whatsapp: whatsapp || undefined,
-        subject,
-        message,
-        status: 'received',
-        createdAt,
-      });
-      await writeStore(env, db);
-      return json(
-        {
-          ok: true,
-          referenceId,
-          createdAt,
-          status: 'received',
-          message: 'Your inquiry has been recorded. Our team will respond via your provided email.',
-        },
-        201,
-      );
-    }
-
-    if (method === 'POST' && pathname === '/api/newsletter') {
-      const body = await readJsonBody(request);
-      if (!body) return json({ error: 'Invalid JSON request.' }, 400);
-      const email = cleanStr(body.email, 160).toLowerCase();
-      const name = cleanStr(body.name, 120);
-      const source = cleanStr(body.source, 60) || 'footer';
-      if (!EMAIL_REGEX.test(email)) {
-        return json({ error: 'Please enter a valid email address.' }, 400);
-      }
-
-      const db = await readStore(env);
-      const existing = db.newsletter_subscribers.find((s) => s.email.toLowerCase() === email);
-      if (existing) {
-        if (name && !existing.name) {
-          existing.name = name;
-          await writeStore(env, db);
-        }
         return json(
           {
             ok: true,
-            referenceId: existing.referenceId,
-            createdAt: existing.createdAt,
-            message: 'You are already subscribed to VYBZ NETWORK updates.',
+            post: { ...post, liveViews: 0, earningsUsd: 0 },
+            message:
+              'Post submitted to Admin for review (15 minutes to 24 hours). Live counts & earnings start once approved.',
           },
           201,
+          secHeaders,
         );
       }
-      const createdAt = new Date().toISOString();
-      const referenceId = makeRef('NWS');
-      db.newsletter_subscribers.push({
-        id: crypto.randomUUID(),
-        referenceId,
-        email,
-        name: name || undefined,
-        source,
-        status: 'subscribed',
-        createdAt,
-      });
-      await writeStore(env, db);
-      return json(
-        {
-          ok: true,
-          referenceId,
-          createdAt,
-          message: 'Subscribed! Welcome to VYBZ NETWORK updates.',
-        },
-        201,
-      );
-    }
 
-    return json({ error: 'API route not found.' }, 404);
+      if (method === 'POST' && pathname === '/api/creators/me/withdrawals') {
+        const auth = await authenticateRequest(request, env, repo, ['creator'], secHeaders);
+        if (auth instanceof Response) return auth;
+        const body = await readJsonBody(request);
+        if (!body) return json({ error: 'Invalid JSON request.' }, 400, secHeaders);
+
+        const amountUsd = Number(body.amountUsd);
+        const withdrawalMethod = cleanText(body.method, 30) as WithdrawalMethod;
+        const creatorNote = cleanText(body.creatorNote, 500);
+        const rawDetails = (body.paymentDetails || {}) as Record<string, unknown>;
+
+        if (!['mpesa', 'wire_transfer', 'paypal'].includes(withdrawalMethod)) {
+          return json({ error: 'Select M-Pesa, Wire Transfer, or PayPal.' }, 400, secHeaders);
+        }
+
+        const paymentDetails: WithdrawalPaymentDetails = {};
+        if (withdrawalMethod === 'mpesa') {
+          paymentDetails.mpesaFullName = cleanText(rawDetails.mpesaFullName, 120);
+          paymentDetails.mpesaPhone = cleanText(rawDetails.mpesaPhone, 60);
+          paymentDetails.mpesaNetwork = cleanText(rawDetails.mpesaNetwork, 80);
+          if (!paymentDetails.mpesaFullName || !paymentDetails.mpesaPhone || !paymentDetails.mpesaNetwork) {
+            return json(
+              { error: 'Please complete M-Pesa registered name, phone number, and network/country.' },
+              400,
+              secHeaders,
+            );
+          }
+        } else if (withdrawalMethod === 'wire_transfer') {
+          paymentDetails.bankAccountName = cleanText(rawDetails.bankAccountName, 140);
+          paymentDetails.bankName = cleanText(rawDetails.bankName, 140);
+          paymentDetails.bankAccountNumber = cleanText(rawDetails.bankAccountNumber, 100);
+          paymentDetails.bankSwiftCode = cleanText(rawDetails.bankSwiftCode, 60);
+          paymentDetails.bankCountry = cleanText(rawDetails.bankCountry, 100);
+          if (
+            !paymentDetails.bankAccountName ||
+            !paymentDetails.bankName ||
+            !paymentDetails.bankAccountNumber ||
+            !paymentDetails.bankSwiftCode ||
+            !paymentDetails.bankCountry
+          ) {
+            return json(
+              {
+                error:
+                  'Please complete account holder name, bank name, account number/IBAN, SWIFT/BIC code, and bank country.',
+              },
+              400,
+              secHeaders,
+            );
+          }
+        } else {
+          paymentDetails.paypalEmail = cleanText(rawDetails.paypalEmail, 160);
+          paymentDetails.paypalAccountName = cleanText(rawDetails.paypalAccountName, 120);
+          if (!EMAIL_REGEX.test(paymentDetails.paypalEmail) || !paymentDetails.paypalAccountName) {
+            return json(
+              { error: 'Please enter a valid PayPal email address and account holder name.' },
+              400,
+              secHeaders,
+            );
+          }
+        }
+
+        const db = await repo.readFullDatabase();
+        const account = db.creator_accounts.find((c) => c.id === auth.sub);
+        if (!account) return json({ error: 'Creator account not found.' }, 404, secHeaders);
+        if (account.accountStatus === 'suspended') {
+          return json(
+            { error: 'This creator account is currently paused. Contact VYBZ Admin for assistance.' },
+            403,
+            secHeaders,
+          );
+        }
+
+        const creatorPosts = db.creator_posts.filter((p) => p.creatorId === account.id);
+        const balances = computeCreatorBalances(account, creatorPosts, db.withdrawal_requests);
+        const roundedAmount = Number(amountUsd.toFixed(2));
+        if (!Number.isFinite(roundedAmount) || roundedAmount <= 0) {
+          return json({ error: 'Enter a withdrawal amount greater than $0.00.' }, 400, secHeaders);
+        }
+        if (roundedAmount > balances.availableToWithdrawUsd) {
+          return json(
+            {
+              error: `Requested amount ($${roundedAmount.toFixed(2)}) exceeds your available balance ($${balances.availableToWithdrawUsd.toFixed(2)}).`,
+            },
+            400,
+            secHeaders,
+          );
+        }
+
+        const schedule = getNext26thPayoutInfo();
+        const withdrawal = await repo.insertWithdrawalRequest({
+          referenceId: makeRef('WDR'),
+          creatorId: account.id,
+          creatorStageName: account.stageName,
+          creatorEmail: account.email,
+          amountUsd: roundedAmount,
+          method: withdrawalMethod,
+          paymentDetails,
+          creatorNote: creatorNote || undefined,
+          status: 'pending',
+          payoutCycleLabel: schedule.nextPayoutLabel,
+          payoutRecorded: false,
+        });
+
+        return json(
+          {
+            ok: true,
+            withdrawal,
+            message: `Withdrawal request (${withdrawal.referenceId}) sent to Pending Withdrawals for Admin approval ahead of the ${withdrawal.payoutCycleLabel} payout cycle.`,
+          },
+          201,
+          secHeaders,
+        );
+      }
+
+      // ==================== ARTIST ACCOUNTS ====================
+
+      if (method === 'POST' && pathname === '/api/artists/register') {
+        const body = await readJsonBody(request);
+        if (!body) return json({ error: 'Invalid JSON request.' }, 400, secHeaders);
+
+        const email = cleanText(body.email, 160).toLowerCase();
+        const password = typeof body.password === 'string' ? body.password : '';
+        const artistName = cleanText(body.artistName, 120);
+        const stageName = cleanText(body.stageName, 120);
+        const country = cleanText(body.country, 100);
+        const phoneOrWhatsapp = cleanText(body.phoneOrWhatsapp, 60);
+        const socialLinks = cleanText(body.socialLinks, 600);
+
+        if (!EMAIL_REGEX.test(email) || password.length < 6) {
+          return json({ error: 'Valid email and password (minimum 6 characters) are required.' }, 400, secHeaders);
+        }
+        if (!artistName || !stageName || !country || !phoneOrWhatsapp) {
+          return json(
+            { error: 'Please complete all required artist name, stage name, country, and phone/WhatsApp fields.' },
+            400,
+            secHeaders,
+          );
+        }
+
+        const db = await repo.readFullDatabase();
+        if (db.artist_accounts.some((a) => a.email.toLowerCase() === email)) {
+          return json({ error: 'An artist account with this email already exists. Please sign in.' }, 400, secHeaders);
+        }
+
+        const { hash, salt } = hashPasswordScrypt(password);
+        const inserted = await repo.insertArtistAccount({
+          referenceId: makeRef('ART'),
+          email,
+          passwordHash: hash,
+          passwordSalt: salt,
+          artistName,
+          stageName,
+          country,
+          phoneOrWhatsapp,
+          socialLinks,
+          accountStatus: 'active',
+        });
+
+        const profile = sanitizeArtistProfile(inserted);
+        const token = await signSessionToken(
+          { sub: profile.id, role: 'artist', email: profile.email, name: profile.stageName },
+          env,
+        );
+        return json({ ok: true, token, profile }, 201, secHeaders);
+      }
+
+      if (method === 'POST' && pathname === '/api/artists/login') {
+        const body = await readJsonBody(request);
+        if (!body) return json({ error: 'Invalid JSON request.' }, 400, secHeaders);
+        const email = cleanText(body.email, 160).toLowerCase();
+        const password = typeof body.password === 'string' ? body.password : '';
+        const db = await repo.readFullDatabase();
+        const account = db.artist_accounts.find((a) => a.email.toLowerCase() === email);
+        if (!account || !(await verifyPassword(password, account.passwordHash, account.passwordSalt))) {
+          return json({ error: 'Invalid artist email or password.' }, 401, secHeaders);
+        }
+        if (account.accountStatus === 'suspended') {
+          return json({ error: 'This artist account is currently suspended. Contact VYBZ Admin.' }, 403, secHeaders);
+        }
+        const profile = sanitizeArtistProfile(account);
+        const token = await signSessionToken(
+          { sub: profile.id, role: 'artist', email: profile.email, name: profile.stageName },
+          env,
+        );
+        return json({ ok: true, token, profile }, 200, secHeaders);
+      }
+
+      if (method === 'GET' && pathname === '/api/artists/me/dashboard') {
+        const auth = await authenticateRequest(request, env, repo, ['artist'], secHeaders);
+        if (auth instanceof Response) return auth;
+        const db = await repo.readFullDatabase();
+        const artist = db.artist_accounts.find((a) => a.id === auth.sub);
+        if (!artist) return json({ error: 'Artist account not found.' }, 404, secHeaders);
+
+        const submissions = db.artist_submissions
+          .filter((s) => s.artistId === artist.id)
+          .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+          .map((s) => ({ ...s, liveViews: computeLiveViews(s) }));
+
+        return json(
+          {
+            profile: sanitizeArtistProfile(artist),
+            submissions,
+            stats: {
+              totalSubmissions: submissions.length,
+              approvedSubmissions: submissions.filter((s) => s.status === 'approved').length,
+              pendingSubmissions: submissions.filter((s) => s.status === 'pending_review').length,
+              totalLiveViews: submissions.reduce((acc, s) => acc + s.liveViews, 0),
+            },
+          },
+          200,
+          secHeaders,
+        );
+      }
+
+      if (method === 'POST' && pathname === '/api/artists/me/submissions') {
+        const auth = await authenticateRequest(request, env, repo, ['artist'], secHeaders);
+        if (auth instanceof Response) return auth;
+        const body = await readJsonBody(request);
+        if (!body) return json({ error: 'Invalid JSON request.' }, 400, secHeaders);
+
+        const songTitle = cleanText(body.songTitle, 160);
+        const contentLink = cleanText(body.contentLink, 400);
+        const platform = cleanText(body.platform, 80);
+        const objective = cleanText(body.objective, 160);
+        const notes = cleanText(body.notes, 1000);
+
+        if (!songTitle || !isValidHttpUrl(contentLink) || !platform || !objective) {
+          return json(
+            { error: 'Please enter a song/content title, valid http(s) content link, platform, and objective.' },
+            400,
+            secHeaders,
+          );
+        }
+
+        const db = await repo.readFullDatabase();
+        const artist = db.artist_accounts.find((a) => a.id === auth.sub);
+        if (!artist) return json({ error: 'Artist account not found.' }, 404, secHeaders);
+
+        const submission = await repo.insertArtistSubmission({
+          referenceId: makeRef('LNK'),
+          artistId: artist.id,
+          artistStageName: artist.stageName,
+          artistEmail: artist.email,
+          songTitle,
+          contentLink,
+          platform,
+          objective,
+          notes,
+          status: 'pending_review',
+          baseViews: 0,
+          liveRatePerSec: 0,
+        });
+
+        return json(
+          {
+            ok: true,
+            submission: { ...submission, liveViews: 0 },
+            message:
+              'Link sent directly to Admin. Review takes 15 minutes up to 24 hours. Live counts start immediately after Admin approval.',
+          },
+          201,
+          secHeaders,
+        );
+      }
+
+      // ==================== ADMIN AUTH & OVERSIGHT ====================
+
+      if (method === 'GET' && pathname === '/api/admin/setup-status') {
+        const cred = await repo.getAdminCredential();
+        if (cred) {
+          return json(
+            { configured: true, usesEnvSecret: false, tokenVersion: cred.tokenVersion || 1 },
+            200,
+            secHeaders,
+          );
+        }
+        const envPass = (env.ADMIN_PASSCODE || '').trim();
+        if (envPass) {
+          return json({ configured: true, usesEnvSecret: true, tokenVersion: 1 }, 200, secHeaders);
+        }
+        return json({ configured: false, usesEnvSecret: false, tokenVersion: 1 }, 200, secHeaders);
+      }
+
+      if (method === 'POST' && pathname === '/api/admin/claim') {
+        const body = await readJsonBody(request);
+        if (!body) return json({ error: 'Invalid JSON request.' }, 400, secHeaders);
+        const passcode = typeof body.passcode === 'string' ? body.passcode.trim() : '';
+        if (passcode.length < 8) {
+          return json({ error: 'Admin password must be at least 8 characters.' }, 400, secHeaders);
+        }
+        const existingCred = await repo.getAdminCredential();
+        if (existingCred || (env.ADMIN_PASSCODE || '').trim()) {
+          return json({ error: 'Admin password is already configured. Please sign in.' }, 400, secHeaders);
+        }
+        const { hash, salt } = hashPasswordScrypt(passcode);
+        const cred: AdminCredentialRecord = {
+          hash,
+          salt,
+          tokenVersion: 1,
+          claimedAt: new Date().toISOString(),
+        };
+        await repo.saveAdminCredential(cred);
+        await repo
+          .insertSecurityLog({
+            eventType: 'admin_password_claimed',
+            actorRole: 'admin',
+            ipAddress: clientIp,
+            path: pathname,
+          })
+          .catch(() => undefined);
+
+        const token = await signSessionToken(
+          { sub: 'admin', role: 'admin', email: 'admin@vybz.local', name: 'VYBZ Admin', ver: 1 },
+          env,
+        );
+        return json({ ok: true, token }, 201, secHeaders);
+      }
+
+      if (method === 'POST' && pathname === '/api/admin/login') {
+        const body = await readJsonBody(request);
+        if (!body) return json({ error: 'Invalid JSON request.' }, 400, secHeaders);
+        const passcode = typeof body.passcode === 'string' ? body.passcode.trim() : '';
+        const envPass = (env.ADMIN_PASSCODE || '').trim();
+        const cred = await repo.getAdminCredential();
+
+        let valid = false;
+        let tokenVersion = 1;
+        if (cred) {
+          valid = await verifyPassword(passcode, cred.hash, cred.salt);
+          tokenVersion = cred.tokenVersion || 1;
+        } else if (envPass) {
+          valid = await timingSafeCompareStrings(passcode, envPass);
+        } else {
+          return json({ error: 'Admin password is not configured yet. Set it up first.' }, 400, secHeaders);
+        }
+
+        if (!valid) {
+          await repo
+            .insertSecurityLog({
+              eventType: 'admin_login_failed',
+              actorRole: 'anonymous',
+              ipAddress: clientIp,
+              path: pathname,
+            })
+            .catch(() => undefined);
+          return json({ error: 'Invalid admin password.' }, 401, secHeaders);
+        }
+
+        await repo
+          .insertSecurityLog({
+            eventType: 'admin_login_succeeded',
+            actorRole: 'admin',
+            actorId: 'admin',
+            ipAddress: clientIp,
+            path: pathname,
+          })
+          .catch(() => undefined);
+
+        const token = await signSessionToken(
+          {
+            sub: 'admin',
+            role: 'admin',
+            email: 'admin@vybz.local',
+            name: 'VYBZ Admin',
+            ver: tokenVersion,
+          },
+          env,
+        );
+        return json({ ok: true, token }, 200, secHeaders);
+      }
+
+      if (method === 'POST' && pathname === '/api/admin/change-password') {
+        const auth = await authenticateRequest(request, env, repo, ['admin'], secHeaders);
+        if (auth instanceof Response) return auth;
+        const body = await readJsonBody(request);
+        if (!body) return json({ error: 'Invalid JSON request.' }, 400, secHeaders);
+
+        const currentPassword = typeof body.currentPassword === 'string' ? body.currentPassword : '';
+        const newPassword = typeof body.newPassword === 'string' ? body.newPassword.trim() : '';
+        if (newPassword.length < 8) {
+          return json({ error: 'New admin password must be at least 8 characters.' }, 400, secHeaders);
+        }
+
+        const cred = await repo.getAdminCredential();
+        const envPass = (env.ADMIN_PASSCODE || '').trim();
+        let currentValid = false;
+        let nextVer = 2;
+        if (cred) {
+          currentValid = await verifyPassword(currentPassword, cred.hash, cred.salt);
+          nextVer = (cred.tokenVersion || 1) + 1;
+        } else if (envPass) {
+          currentValid = await timingSafeCompareStrings(currentPassword, envPass);
+        }
+
+        if (!currentValid) {
+          return json({ error: 'Current admin password is incorrect.' }, 400, secHeaders);
+        }
+
+        const { hash, salt } = hashPasswordScrypt(newPassword);
+        await repo.saveAdminCredential({
+          hash,
+          salt,
+          tokenVersion: nextVer,
+          claimedAt: new Date().toISOString(),
+        });
+        await repo
+          .insertSecurityLog({
+            eventType: 'admin_password_changed',
+            actorRole: 'admin',
+            actorId: auth.sub,
+            ipAddress: clientIp,
+            path: pathname,
+            details: { tokenVersion: nextVer },
+          })
+          .catch(() => undefined);
+
+        const token = await signSessionToken(
+          { sub: 'admin', role: 'admin', email: 'admin@vybz.local', name: 'VYBZ Admin', ver: nextVer },
+          env,
+        );
+        return json(
+          { ok: true, token, message: 'Admin password changed successfully. Older sessions invalidated.' },
+          200,
+          secHeaders,
+        );
+      }
+
+      // ==================== PERSISTENT MEDIA UPLOAD & LIBRARY ====================
+
+      if (
+        method === 'POST' &&
+        (pathname === '/api/admin/upload-media' || pathname === '/api/admin/upload-image')
+      ) {
+        const auth = await authenticateRequest(request, env, repo, ['admin'], secHeaders);
+        if (auth instanceof Response) return auth;
+
+        try {
+          const contentType = request.headers.get('Content-Type') || '';
+          let bytes: Uint8Array;
+          let declaredMime: string | undefined;
+          let originalFilename: string | undefined;
+          let hint = 'site';
+          let altText: string | undefined;
+          let allowedKind: MediaKind | undefined =
+            pathname === '/api/admin/upload-image' ? 'image' : undefined;
+
+          if (contentType.includes('multipart/form-data')) {
+            const form = await request.formData();
+            const file = form.get('file');
+            if (!(file instanceof File)) {
+              return json({ error: 'Please select a valid image or video file.' }, 400, secHeaders);
+            }
+            if (file.size > MAX_VIDEO_BYTES) {
+              return json({ error: 'Uploaded file exceeds the 50 MB size limit.' }, 413, secHeaders);
+            }
+            bytes = new Uint8Array(await file.arrayBuffer());
+            declaredMime = file.type || undefined;
+            originalFilename = cleanText(file.name, 160) || undefined;
+            hint = cleanText(form.get('hint'), 40) || 'site';
+            altText = cleanText(form.get('altText'), 240) || undefined;
+            const kindParam = cleanText(form.get('mediaKind'), 20);
+            if (kindParam === 'image' || kindParam === 'video') allowedKind = kindParam;
+          } else {
+            const body = await readJsonBody(request);
+            if (!body || typeof body.dataUrl !== 'string' || !body.dataUrl) {
+              return json(
+                { error: 'Please select a valid image (JPEG, PNG, WebP, GIF) or video (MP4, WebM, MOV) file.' },
+                400,
+                secHeaders,
+              );
+            }
+            hint = cleanText(body.hint, 40) || 'site';
+            altText = cleanText(body.altText, 240) || undefined;
+            if (body.mediaKind === 'image' || body.mediaKind === 'video') {
+              allowedKind = body.mediaKind;
+            }
+            const parsed = parseDataUrlToBytes(body.dataUrl, allowedKind);
+            bytes = parsed.bytes;
+            declaredMime = parsed.spec.mimeType;
+          }
+
+          const asset = await uploadMediaToSupabase(supabase, repo, mediaBucket, {
+            bytes,
+            declaredMime,
+            hint,
+            originalFilename,
+            altText,
+            uploadedBy: auth.sub,
+            allowedKind,
+          });
+
+          await repo
+            .insertSecurityLog({
+              eventType: 'media_uploaded',
+              actorRole: 'admin',
+              actorId: auth.sub,
+              ipAddress: clientIp,
+              path: pathname,
+              details: {
+                assetId: asset.id,
+                mediaType: asset.mediaType,
+                mimeType: asset.mimeType,
+                sizeBytes: asset.sizeBytes,
+                storageProvider: 'supabase',
+              },
+            })
+            .catch(() => undefined);
+
+          return json(
+            {
+              ok: true,
+              mediaAsset: asset,
+              imageUrl: asset.publicUrl,
+              mediaUrl: asset.publicUrl,
+              mediaType: asset.mediaType,
+              storageProvider: 'supabase',
+            },
+            201,
+            secHeaders,
+          );
+        } catch (err) {
+          await repo
+            .insertSecurityLog({
+              eventType: 'upload_rejected',
+              actorRole: 'admin',
+              actorId: auth.sub,
+              ipAddress: clientIp,
+              path: pathname,
+              details: { reason: err instanceof Error ? err.message : 'Upload rejected' },
+            })
+            .catch(() => undefined);
+          return json(
+            { error: err instanceof Error ? err.message : 'Unable to upload media.' },
+            400,
+            secHeaders,
+          );
+        }
+      }
+
+      if (method === 'GET' && pathname === '/api/admin/media') {
+        const auth = await authenticateRequest(request, env, repo, ['admin'], secHeaders);
+        if (auth instanceof Response) return auth;
+        const db = await repo.readFullDatabase();
+        const assets = db.media_assets
+          .slice()
+          .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+          .map((m) => ({ ...m, usedIn: findMediaReferences(db, m) }));
+        return json({ assets }, 200, secHeaders);
+      }
+
+      if (method === 'DELETE' && pathname.startsWith('/api/admin/media/')) {
+        const auth = await authenticateRequest(request, env, repo, ['admin'], secHeaders);
+        if (auth instanceof Response) return auth;
+        const id = pathname.slice('/api/admin/media/'.length);
+        const force = url.searchParams.get('force') === 'true';
+
+        const db = await repo.readFullDatabase();
+        const asset = db.media_assets.find((m) => m.id === id);
+        if (!asset) {
+          return json({ error: 'Media asset not found.' }, 404, secHeaders);
+        }
+
+        const refs = findMediaReferences(db, asset);
+        if (refs.length > 0 && !force) {
+          return json(
+            { error: `Cannot delete media asset still referenced by: ${refs.join(', ')}. Remove or update references first.` },
+            409,
+            secHeaders,
+          );
+        }
+
+        await repo.deleteMediaAsset(asset.id);
+        await supabase.storage
+          .from(asset.bucket || mediaBucket)
+          .remove([asset.storagePath])
+          .catch(() => undefined);
+
+        await repo
+          .insertSecurityLog({
+            eventType: 'media_deleted',
+            actorRole: 'admin',
+            actorId: auth.sub,
+            ipAddress: clientIp,
+            path: pathname,
+            details: { assetId: id, force },
+          })
+          .catch(() => undefined);
+
+        return json({ ok: true }, 200, secHeaders);
+      }
+
+      // ==================== ADMIN OVERVIEW & CMS ====================
+
+      if (method === 'GET' && pathname === '/api/admin/overview') {
+        const auth = await authenticateRequest(request, env, repo, ['admin'], secHeaders);
+        if (auth instanceof Response) return auth;
+        const db = await repo.readFullDatabase();
+
+        const artistSubmissions = db.artist_submissions
+          .slice()
+          .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+          .map((s) => ({ ...s, liveViews: computeLiveViews(s) }));
+
+        const creatorPosts = db.creator_posts
+          .slice()
+          .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+          .map((p) => ({
+            ...p,
+            liveViews: computeLiveViews(p),
+            earningsUsd: computePostEarningsUsd(p),
+          }));
+
+        const creators = db.creator_accounts
+          .slice()
+          .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+          .map((c) => {
+            const rawPosts = db.creator_posts.filter((p) => p.creatorId === c.id);
+            const posts = creatorPosts.filter((p) => p.creatorId === c.id);
+            const liveViews = posts.reduce((acc, p) => acc + p.liveViews, 0);
+            const balances = computeCreatorBalances(c, rawPosts, db.withdrawal_requests);
+            return {
+              ...sanitizeCreatorProfile(c),
+              postCount: posts.length,
+              liveViews,
+              grossEarningsUsd: balances.grossEarningsUsd,
+              pendingBalanceUsd: balances.pendingBalanceUsd,
+              pendingWithdrawalsUsd: balances.pendingWithdrawalsUsd,
+              availableToWithdrawUsd: balances.availableToWithdrawUsd,
+            };
+          });
+
+        const artists = db.artist_accounts
+          .slice()
+          .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+          .map((a) => {
+            const subs = artistSubmissions.filter((s) => s.artistId === a.id);
+            return {
+              ...sanitizeArtistProfile(a),
+              submissionCount: subs.length,
+              liveViews: subs.reduce((acc, s) => acc + s.liveViews, 0),
+            };
+          });
+
+        const withdrawalRequests = db.withdrawal_requests
+          .slice()
+          .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+        const pendingWithdrawalsCount = withdrawalRequests.filter(
+          (w) => w.status === 'pending' || w.status === 'approved',
+        ).length;
+        const pendingWithdrawalsTotalUsd = Number(
+          withdrawalRequests
+            .filter((w) => w.status === 'pending' || w.status === 'approved')
+            .reduce((acc, w) => acc + w.amountUsd, 0)
+            .toFixed(2),
+        );
+
+        const mediaAssets = db.media_assets
+          .slice()
+          .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+          .map((m) => ({ ...m, usedIn: findMediaReferences(db, m) }));
+
+        return json(
+          {
+            persistence: {
+              mode: 'supabase',
+              supabaseConfigured: true,
+              supabaseSchemaReady: true,
+              diagnosticReason: 'ready',
+              hasSupabaseUrl: true,
+              hasSupabaseAnonKey: Boolean((env.SUPABASE_ANON_KEY || '').trim()),
+              hasSupabaseServiceRoleKey: true,
+              mediaBucket,
+            },
+            siteConfig: db.siteConfig,
+            categories: db.categories,
+            mediaAssets,
+            homepageBanners: db.homepage_banners.slice().sort((a, b) => a.sortOrder - b.sortOrder),
+            featuredCreators: db.featured_creators,
+            sectionPosts: db.section_posts
+              .slice()
+              .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)),
+            securityLogs: db.security_audit_logs.slice(0, 50),
+            payoutSchedule: getNext26thPayoutInfo(),
+            summary: {
+              totalCreators: creators.length,
+              totalArtists: artists.length,
+              pendingArtistLinks: artistSubmissions.filter((s) => s.status === 'pending_review').length,
+              approvedArtistLinks: artistSubmissions.filter((s) => s.status === 'approved').length,
+              pendingCreatorPosts: creatorPosts.filter((p) => p.status === 'pending_review').length,
+              approvedCreatorPosts: creatorPosts.filter((p) => p.status === 'approved').length,
+              pendingWithdrawals: pendingWithdrawalsCount,
+              pendingWithdrawalsTotalUsd,
+              collaborationRequests: db.collaboration_requests.length,
+              partnerInquiries: db.industry_partners.length,
+              sponsorInquiries: db.sponsorship_inquiries.length,
+              contactMessages: db.contact_messages.length,
+              unreadContactMessages: db.contact_messages.filter((m) => m.status === 'received').length,
+              newsletterSubscribers: db.newsletter_subscribers.length,
+            },
+            artistSubmissions,
+            creatorPosts,
+            creators,
+            artists,
+            payouts: db.payouts.slice().sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)),
+            withdrawalRequests,
+            collaborationRequests: db.collaboration_requests.slice().reverse(),
+            industryPartners: db.industry_partners.slice().reverse(),
+            sponsorshipInquiries: db.sponsorship_inquiries.slice().reverse(),
+            contactMessages: db.contact_messages.slice().reverse(),
+            newsletterSubscribers: db.newsletter_subscribers.slice().reverse(),
+          },
+          200,
+          secHeaders,
+        );
+      }
+
+      if (method === 'POST' && pathname === '/api/admin/categories') {
+        const auth = await authenticateRequest(request, env, repo, ['admin'], secHeaders);
+        if (auth instanceof Response) return auth;
+        const body = await readJsonBody(request);
+        if (!body) return json({ error: 'Invalid JSON request.' }, 400, secHeaders);
+        const name = cleanText(body.name, 80);
+        const description = cleanText(body.description, 240);
+        if (!name) return json({ error: 'Category name is required.' }, 400, secHeaders);
+        const db = await repo.readFullDatabase();
+        const slug = makeSlug(name, 'category');
+        if (db.categories.some((c) => c.slug === slug)) {
+          return json({ error: `Category "${name}" already exists.` }, 400, secHeaders);
+        }
+        const category: CategoryRecord = await repo.insertCategory({
+          name,
+          slug,
+          description: description || undefined,
+          sortOrder: db.categories.length + 1,
+        });
+        return json({ ok: true, category }, 201, secHeaders);
+      }
+
+      if (method === 'DELETE' && pathname.startsWith('/api/admin/categories/')) {
+        const auth = await authenticateRequest(request, env, repo, ['admin'], secHeaders);
+        if (auth instanceof Response) return auth;
+        const id = pathname.slice('/api/admin/categories/'.length);
+        const ok = await repo.deleteCategory(id);
+        if (!ok) return json({ error: 'Category not found.' }, 404, secHeaders);
+        return json({ ok: true }, 200, secHeaders);
+      }
+
+      if (method === 'POST' && pathname === '/api/admin/banners') {
+        const auth = await authenticateRequest(request, env, repo, ['admin'], secHeaders);
+        if (auth instanceof Response) return auth;
+        const body = await readJsonBody(request);
+        if (!body) return json({ error: 'Invalid JSON request.' }, 400, secHeaders);
+
+        const title = cleanText(body.title, 180);
+        const eyebrow = cleanText(body.eyebrow, 100);
+        const subtitle = cleanText(body.subtitle, 600);
+        const ctaLabel = cleanText(body.ctaLabel, 80);
+        const ctaUrl = cleanText(body.ctaUrl, 400);
+        const imageUrl = cleanText(body.imageUrl, 600);
+        const videoUrl = cleanText(body.videoUrl, 600);
+        const bannerKey = makeSlug(cleanText(body.bannerKey, 80) || title || 'banner', 'banner');
+        const isActive = body.isActive !== false;
+        const sortOrder = typeof body.sortOrder === 'number' ? body.sortOrder : 0;
+
+        if (!title) return json({ error: 'Banner title is required.' }, 400, secHeaders);
+        if (imageUrl && !isValidMediaUrl(imageUrl)) {
+          return json({ error: 'Banner image URL must be a permanent public URL.' }, 400, secHeaders);
+        }
+        if (videoUrl && !isValidMediaUrl(videoUrl)) {
+          return json({ error: 'Banner video URL must be a permanent public URL.' }, 400, secHeaders);
+        }
+        if (ctaUrl && !isValidLinkUrl(ctaUrl)) {
+          return json({ error: 'CTA link must be a site path or http(s) URL.' }, 400, secHeaders);
+        }
+
+        const db = await repo.readFullDatabase();
+        const mediaMatch = imageUrl ? db.media_assets.find((m) => m.publicUrl === imageUrl) : undefined;
+        const videoMatch = videoUrl ? db.media_assets.find((m) => m.publicUrl === videoUrl) : undefined;
+
+        const banner: HomepageBannerRecord = await repo.upsertBanner({
+          bannerKey,
+          eyebrow: eyebrow || undefined,
+          title,
+          subtitle: subtitle || undefined,
+          ctaLabel: ctaLabel || undefined,
+          ctaUrl: ctaUrl || undefined,
+          mediaAssetId: mediaMatch?.id,
+          imageUrl: imageUrl || undefined,
+          videoAssetId: videoMatch?.id,
+          videoUrl: videoUrl || undefined,
+          isActive,
+          sortOrder,
+        });
+        return json({ ok: true, banner }, 201, secHeaders);
+      }
+
+      if (
+        (method === 'PATCH' || method === 'DELETE') &&
+        pathname.startsWith('/api/admin/banners/')
+      ) {
+        const auth = await authenticateRequest(request, env, repo, ['admin'], secHeaders);
+        if (auth instanceof Response) return auth;
+        const id = pathname.slice('/api/admin/banners/'.length);
+
+        if (method === 'DELETE') {
+          const ok = await repo.deleteBanner(id);
+          if (!ok) return json({ error: 'Banner not found.' }, 404, secHeaders);
+          return json({ ok: true }, 200, secHeaders);
+        }
+
+        const body = await readJsonBody(request);
+        if (!body) return json({ error: 'Invalid JSON request.' }, 400, secHeaders);
+        const db = await repo.readFullDatabase();
+        const existing = db.homepage_banners.find((b) => b.id === id);
+        if (!existing) return json({ error: 'Banner not found.' }, 404, secHeaders);
+
+        const nextTitle = cleanText(body.title, 180) || existing.title;
+        const nextImage =
+          typeof body.imageUrl === 'string' ? cleanText(body.imageUrl, 600) : existing.imageUrl || '';
+        const nextVideo =
+          typeof body.videoUrl === 'string' ? cleanText(body.videoUrl, 600) : existing.videoUrl || '';
+        const nextCtaUrl =
+          typeof body.ctaUrl === 'string' ? cleanText(body.ctaUrl, 400) : existing.ctaUrl || '';
+
+        if (nextImage && !isValidMediaUrl(nextImage)) {
+          return json({ error: 'Invalid banner image URL.' }, 400, secHeaders);
+        }
+        if (nextVideo && !isValidMediaUrl(nextVideo)) {
+          return json({ error: 'Invalid banner video URL.' }, 400, secHeaders);
+        }
+        if (nextCtaUrl && !isValidLinkUrl(nextCtaUrl)) {
+          return json({ error: 'Invalid CTA URL.' }, 400, secHeaders);
+        }
+
+        const banner = await repo.upsertBanner({
+          id,
+          bannerKey: existing.bannerKey,
+          eyebrow: typeof body.eyebrow === 'string' ? cleanText(body.eyebrow, 100) || undefined : existing.eyebrow,
+          title: nextTitle,
+          subtitle: typeof body.subtitle === 'string' ? cleanText(body.subtitle, 600) || undefined : existing.subtitle,
+          ctaLabel: typeof body.ctaLabel === 'string' ? cleanText(body.ctaLabel, 80) || undefined : existing.ctaLabel,
+          ctaUrl: nextCtaUrl || undefined,
+          mediaAssetId: nextImage
+            ? db.media_assets.find((m) => m.publicUrl === nextImage)?.id || existing.mediaAssetId
+            : undefined,
+          imageUrl: nextImage || undefined,
+          videoAssetId: nextVideo
+            ? db.media_assets.find((m) => m.publicUrl === nextVideo)?.id || existing.videoAssetId
+            : undefined,
+          videoUrl: nextVideo || undefined,
+          isActive: typeof body.isActive === 'boolean' ? body.isActive : existing.isActive,
+          sortOrder: typeof body.sortOrder === 'number' ? body.sortOrder : existing.sortOrder,
+        });
+        return json({ ok: true, banner }, 200, secHeaders);
+      }
+
+      if (method === 'PATCH' && pathname === '/api/admin/site-config') {
+        const auth = await authenticateRequest(request, env, repo, ['admin'], secHeaders);
+        if (auth instanceof Response) return auth;
+        const body = await readJsonBody(request);
+        if (!body) return json({ error: 'Invalid JSON request.' }, 400, secHeaders);
+
+        const allowedPaths = new Set([
+          '/',
+          '/artists',
+          '/creator-network',
+          '/featured-creators',
+          '/industry-partners',
+          '/sponsorship',
+          '/support-african-creators',
+          '/about',
+          '/contact',
+        ]);
+        const db = await repo.readFullDatabase();
+        const nextConfig: SiteContentConfig = mergeSiteConfig(DEFAULT_SERVER_SITE_CONFIG, db.siteConfig);
+
+        const stringFields: Array<keyof SiteContentConfig> = [
+          'heroEyebrow',
+          'heroTitle',
+          'heroSubtitle',
+          'heroImageUrl',
+          'heroPrimaryBtn',
+          'heroSecondaryBtn',
+          'heroTertiaryBtn',
+          'heroBadgeLeft',
+          'heroBadgeRight',
+          'featuredSectionEyebrow',
+          'featuredSectionTitle',
+          'officialShowcaseEyebrow',
+          'officialShowcaseTitle',
+          'officialShowcaseBody',
+          'officialShowcaseImageUrl',
+          'finalCtaTitle',
+          'finalCtaSubtitle',
+          'finalCtaPrimaryBtn',
+          'finalCtaSecondaryBtn',
+          'footerTagline',
+          'footerSubtext',
+          'sponsorshipHeroImageUrl',
+        ];
+        for (const key of stringFields) {
+          if (typeof body[key] === 'string') {
+            const val = cleanText(body[key], 500);
+            if (
+              (key === 'heroImageUrl' ||
+                key === 'sponsorshipHeroImageUrl' ||
+                key === 'officialShowcaseImageUrl') &&
+              !isValidMediaUrl(val)
+            ) {
+              return json(
+                { error: 'Image URL must be a permanent uploaded path, asset path, or http(s) URL (expiring signed URLs are not allowed).' },
+                400,
+                secHeaders,
+              );
+            }
+            (nextConfig as unknown as Record<string, unknown>)[key] = val;
+          }
+        }
+
+        if (Array.isArray(body.cards)) {
+          nextConfig.cards = body.cards.slice(0, 6).map((c: unknown, idx: number) => {
+            const item = (c || {}) as Record<string, unknown>;
+            const rawPath = cleanText(item.path, 80);
+            return {
+              id: cleanText(item.id, 60) || `card-${idx + 1}`,
+              eyebrow: cleanText(item.eyebrow, 80),
+              title: cleanText(item.title, 120),
+              description: cleanText(item.description, 400),
+              ctaLabel: cleanText(item.ctaLabel, 80),
+              path: allowedPaths.has(rawPath) ? rawPath : '/creator-network',
+            };
+          });
+        }
+
+        if (body.pages && typeof body.pages === 'object') {
+          const p = body.pages as Record<string, Record<string, unknown>>;
+          const pageKeys = [
+            'artists',
+            'creatorNetwork',
+            'featuredCreators',
+            'industryPartners',
+            'sponsorship',
+            'supportCreators',
+            'about',
+            'contact',
+          ] as const;
+          for (const pk of pageKeys) {
+            const incomingPage = p[pk];
+            if (incomingPage && typeof incomingPage === 'object') {
+              const target = nextConfig.pages[pk] as unknown as Record<string, unknown>;
+              if (typeof incomingPage.eyebrow === 'string') target.eyebrow = cleanText(incomingPage.eyebrow, 160);
+              if (typeof incomingPage.title === 'string') target.title = cleanText(incomingPage.title, 260);
+              if (typeof incomingPage.subtitle === 'string') target.subtitle = cleanText(incomingPage.subtitle, 800);
+              if (typeof incomingPage.imageUrl === 'string') {
+                const img = cleanText(incomingPage.imageUrl, 500);
+                if (img && !isValidMediaUrl(img)) {
+                  return json({ error: `Invalid permanent image URL for ${pk}.` }, 400, secHeaders);
+                }
+                target.imageUrl = img;
+              }
+              if (pk === 'about') {
+                if (typeof incomingPage.visionTitle === 'string') target.visionTitle = cleanText(incomingPage.visionTitle, 120);
+                if (typeof incomingPage.visionBody === 'string') target.visionBody = cleanText(incomingPage.visionBody, 600);
+                if (typeof incomingPage.missionTitle === 'string') target.missionTitle = cleanText(incomingPage.missionTitle, 120);
+                if (typeof incomingPage.missionBody === 'string') target.missionBody = cleanText(incomingPage.missionBody, 600);
+              }
+              if (pk === 'contact' && typeof incomingPage.contactEmail === 'string') {
+                target.contactEmail = cleanText(incomingPage.contactEmail, 160);
+              }
+            }
+          }
+        }
+
+        const saved = await repo.saveSiteConfig(nextConfig);
+        return json({ ok: true, siteConfig: saved }, 200, secHeaders);
+      }
+
+      if (method === 'POST' && pathname === '/api/admin/featured-creators') {
+        const auth = await authenticateRequest(request, env, repo, ['admin'], secHeaders);
+        if (auth instanceof Response) return auth;
+        const body = await readJsonBody(request);
+        if (!body) return json({ error: 'Invalid JSON request.' }, 400, secHeaders);
+
+        const name = cleanText(body.name, 120);
+        const primaryRole = cleanText(body.primaryRole, 120);
+        const categories = cleanTextArray(body.categories, 8, 60);
+        const imageUrl = cleanText(body.imageUrl, 500);
+        const portraitTone = (cleanText(body.portraitTone, 20) || 'gold') as
+          | 'gold'
+          | 'cobalt'
+          | 'ember'
+          | 'stone';
+        const portfolioSummary = cleanText(body.portfolioSummary, 800);
+        const availableFormats = cleanTextArray(body.availableFormats, 8, 120);
+
+        if (!name || !primaryRole || !portfolioSummary) {
+          return json({ error: 'Name, primary role, and profile description are required.' }, 400, secHeaders);
+        }
+        if (imageUrl && !isValidMediaUrl(imageUrl)) {
+          return json({ error: 'Image URL must be a permanent uploaded/public URL.' }, 400, secHeaders);
+        }
+
+        const db = await repo.readFullDatabase();
+        const mediaMatch = imageUrl ? db.media_assets.find((m) => m.publicUrl === imageUrl) : undefined;
+        const slugBase = makeSlug(name, 'creator');
+
+        const profile: PublicCreatorProfile = await repo.insertFeaturedCreator({
+          slug: `${slugBase}-${toHex(crypto.getRandomValues(new Uint8Array(2)))}`,
+          name,
+          primaryRole,
+          categories:
+            categories.length > 0 ? categories : [primaryRole.split('/')[0].trim() || 'Entertainment'],
+          isIllustrativeSample: true,
+          mediaAssetId: mediaMatch?.id,
+          imageUrl: imageUrl || undefined,
+          portraitTone: ['gold', 'cobalt', 'ember', 'stone'].includes(portraitTone)
+            ? portraitTone
+            : 'gold',
+          countryLabel: 'Verified upon official onboarding',
+          audienceStatsLabel: 'Verified analytics pending profile confirmation',
+          languagesLabel: 'Provided upon profile verification',
+          previousCampaignsLabel: 'Curated VYBZ showcase profile',
+          portfolioSummary,
+          availableFormats:
+            availableFormats.length > 0
+              ? availableFormats
+              : ['Custom Campaign Integration', 'Music Release Spotlight'],
+          safeguardingNote: 'Managed directly through VYBZ NETWORK verification & collaboration team.',
+          disclaimer:
+            'Showcase profile managed by VYBZ NETWORK Admin. Collaboration inquiries reviewed individually.',
+        });
+        return json({ ok: true, profile }, 201, secHeaders);
+      }
+
+      if (
+        (method === 'PATCH' || method === 'DELETE') &&
+        pathname.startsWith('/api/admin/featured-creators/')
+      ) {
+        const auth = await authenticateRequest(request, env, repo, ['admin'], secHeaders);
+        if (auth instanceof Response) return auth;
+        const id = pathname.slice('/api/admin/featured-creators/'.length);
+
+        if (method === 'DELETE') {
+          const ok = await repo.deleteFeaturedCreator(id);
+          if (!ok) return json({ error: 'Featured creator not found.' }, 404, secHeaders);
+          return json({ ok: true }, 200, secHeaders);
+        }
+
+        const body = await readJsonBody(request);
+        if (!body) return json({ error: 'Invalid JSON request.' }, 400, secHeaders);
+        const updates: Partial<PublicCreatorProfile> = {};
+        if (typeof body.name === 'string' && cleanText(body.name, 120)) updates.name = cleanText(body.name, 120);
+        if (typeof body.primaryRole === 'string' && cleanText(body.primaryRole, 120)) {
+          updates.primaryRole = cleanText(body.primaryRole, 120);
+        }
+        if (Array.isArray(body.categories)) {
+          const cats = cleanTextArray(body.categories, 8, 60);
+          if (cats.length > 0) updates.categories = cats;
+        }
+        if (typeof body.imageUrl === 'string') {
+          const img = cleanText(body.imageUrl, 500);
+          if (img && !isValidMediaUrl(img)) return json({ error: 'Invalid permanent image URL.' }, 400, secHeaders);
+          updates.imageUrl = img || undefined;
+        }
+        if (typeof body.portfolioSummary === 'string') {
+          updates.portfolioSummary = cleanText(body.portfolioSummary, 800);
+        }
+        if (Array.isArray(body.availableFormats)) {
+          const fmts = cleanTextArray(body.availableFormats, 8, 120);
+          if (fmts.length > 0) updates.availableFormats = fmts;
+        }
+        const updated = await repo.updateFeaturedCreator(id, updates);
+        if (!updated) return json({ error: 'Featured creator not found.' }, 404, secHeaders);
+        return json({ ok: true, profile: updated }, 200, secHeaders);
+      }
+
+      if (method === 'POST' && pathname === '/api/admin/section-posts') {
+        const auth = await authenticateRequest(request, env, repo, ['admin'], secHeaders);
+        if (auth instanceof Response) return auth;
+        const body = await readJsonBody(request);
+        if (!body) return json({ error: 'Invalid JSON request.' }, 400, secHeaders);
+
+        const section = cleanText(body.section, 50) as SectionTarget;
+        const badge = cleanText(body.badge, 80) || 'Official Update';
+        const title = cleanText(body.title, 160);
+        const description = cleanText(body.description, 1200);
+        const fullBody = cleanText(body.body, 15000);
+        const categoryId = cleanText(body.categoryId, 80);
+        const categoryName = cleanText(body.categoryName, 80);
+        const tags = parseTagsInput(body.tags);
+        const imageUrl = cleanText(body.imageUrl, 600);
+        const videoUrl = cleanText(body.videoUrl, 600);
+        const linkLabel = cleanText(body.linkLabel, 80);
+        const linkUrl = cleanText(body.linkUrl, 400);
+        const rawStatus = cleanText(body.status, 30);
+        const status: PostPublishStatus =
+          rawStatus === 'draft' || rawStatus === 'archived' || rawStatus === 'published'
+            ? rawStatus
+            : body.isActive === false
+              ? 'draft'
+              : 'published';
+        const isFeatured = Boolean(body.isFeatured);
+
+        if (!VALID_SECTIONS.has(section) || !title || !description) {
+          return json({ error: 'Valid section, title, and description are required.' }, 400, secHeaders);
+        }
+        if (imageUrl && !isValidMediaUrl(imageUrl)) {
+          return json(
+            { error: 'Image URL must be a permanent uploaded path or public http(s) URL (expiring signed URLs are not allowed).' },
+            400,
+            secHeaders,
+          );
+        }
+        if (videoUrl && !isValidMediaUrl(videoUrl)) {
+          return json(
+            { error: 'Video URL must be a permanent uploaded path or public http(s) URL (expiring signed URLs are not allowed).' },
+            400,
+            secHeaders,
+          );
+        }
+        if (linkUrl && !isValidLinkUrl(linkUrl)) {
+          return json({ error: 'Optional link must be a site path (/...) or http(s) URL.' }, 400, secHeaders);
+        }
+
+        const db = await repo.readFullDatabase();
+        const duplicateTitle = db.section_posts.some(
+          (p) => p.section === section && p.title.trim().toLowerCase() === title.trim().toLowerCase(),
+        );
+        if (duplicateTitle) {
+          return json({ error: 'A post with this title already exists in the selected section.' }, 400, secHeaders);
+        }
+
+        const matchedCat = categoryId ? db.categories.find((c) => c.id === categoryId) : undefined;
+        const matchedImg = imageUrl ? db.media_assets.find((m) => m.publicUrl === imageUrl) : undefined;
+        const matchedVid = videoUrl ? db.media_assets.find((m) => m.publicUrl === videoUrl) : undefined;
+        const baseSlug = makeSlug(cleanText(body.slug, 100) || title, 'post');
+        let slug = baseSlug;
+        if (db.section_posts.some((p) => p.slug === slug)) {
+          slug = `${baseSlug}-${toHex(crypto.getRandomValues(new Uint8Array(2)))}`;
+        }
+
+        const post = await repo.insertSectionPost({
+          slug,
+          section,
+          badge,
+          title,
+          description,
+          body: fullBody || undefined,
+          categoryId: matchedCat?.id || categoryId || undefined,
+          categoryName: matchedCat?.name || categoryName || undefined,
+          tags,
+          featuredImageId: cleanText(body.featuredImageId, 80) || matchedImg?.id || undefined,
+          imageUrl: imageUrl || undefined,
+          videoAssetId: cleanText(body.videoAssetId, 80) || matchedVid?.id || undefined,
+          videoUrl: videoUrl || undefined,
+          linkLabel: linkLabel || undefined,
+          linkUrl: linkUrl || undefined,
+          status,
+          isActive: status === 'published' && body.isActive !== false,
+          isFeatured,
+          publishedAt: status === 'published' ? new Date().toISOString() : undefined,
+        });
+
+        await repo
+          .insertSecurityLog({
+            eventType: 'admin_post_created',
+            actorRole: 'admin',
+            actorId: auth.sub,
+            ipAddress: clientIp,
+            path: pathname,
+            details: { postId: post.id, section: post.section, status: post.status },
+          })
+          .catch(() => undefined);
+
+        return json({ ok: true, post }, 201, secHeaders);
+      }
+
+      if (
+        (method === 'PATCH' || method === 'DELETE') &&
+        pathname.startsWith('/api/admin/section-posts/')
+      ) {
+        const auth = await authenticateRequest(request, env, repo, ['admin'], secHeaders);
+        if (auth instanceof Response) return auth;
+        const id = pathname.slice('/api/admin/section-posts/'.length);
+
+        if (method === 'DELETE') {
+          const ok = await repo.deleteSectionPost(id);
+          if (!ok) return json({ error: 'Section post not found.' }, 404, secHeaders);
+          await repo
+            .insertSecurityLog({
+              eventType: 'admin_post_deleted',
+              actorRole: 'admin',
+              actorId: auth.sub,
+              ipAddress: clientIp,
+              path: pathname,
+              details: { postId: id },
+            })
+            .catch(() => undefined);
+          return json({ ok: true }, 200, secHeaders);
+        }
+
+        const body = await readJsonBody(request);
+        if (!body) return json({ error: 'Invalid JSON request.' }, 400, secHeaders);
+
+        const db = await repo.readFullDatabase();
+        const existing = db.section_posts.find((p) => p.id === id);
+        if (!existing) return json({ error: 'Section post not found.' }, 404, secHeaders);
+
+        const updates: Partial<AdminSectionPost> = {};
+        const section = cleanText(body.section, 50) as SectionTarget;
+        if (section && VALID_SECTIONS.has(section)) updates.section = section;
+        if (typeof body.badge === 'string') updates.badge = cleanText(body.badge, 80);
+        if (typeof body.title === 'string') updates.title = cleanText(body.title, 160);
+        if (typeof body.description === 'string') updates.description = cleanText(body.description, 1200);
+        if (typeof body.body === 'string') updates.body = cleanText(body.body, 15000);
+        if (body.tags !== undefined) updates.tags = parseTagsInput(body.tags);
+        if (typeof body.categoryId === 'string') {
+          const catId = cleanText(body.categoryId, 80);
+          const matchedCat = db.categories.find((c) => c.id === catId);
+          updates.categoryId = catId || undefined;
+          updates.categoryName = matchedCat?.name || undefined;
+        }
+        if (typeof body.imageUrl === 'string') {
+          const img = cleanText(body.imageUrl, 600);
+          if (img && !isValidMediaUrl(img)) {
+            return json({ error: 'Optional image URL must be a permanent public URL.' }, 400, secHeaders);
+          }
+          updates.imageUrl = img || undefined;
+          updates.featuredImageId = img
+            ? db.media_assets.find((m) => m.publicUrl === img)?.id || existing.featuredImageId
+            : undefined;
+        }
+        if (typeof body.videoUrl === 'string') {
+          const vid = cleanText(body.videoUrl, 600);
+          if (vid && !isValidMediaUrl(vid)) {
+            return json({ error: 'Optional video URL must be a permanent public URL.' }, 400, secHeaders);
+          }
+          updates.videoUrl = vid || undefined;
+          updates.videoAssetId = vid
+            ? db.media_assets.find((m) => m.publicUrl === vid)?.id || existing.videoAssetId
+            : undefined;
+        }
+        if (typeof body.linkLabel === 'string') updates.linkLabel = cleanText(body.linkLabel, 80) || undefined;
+        if (typeof body.linkUrl === 'string') {
+          const linkUrl = cleanText(body.linkUrl, 400);
+          if (linkUrl && !isValidLinkUrl(linkUrl)) {
+            return json({ error: 'Optional link must be a site path (/...) or http(s) URL.' }, 400, secHeaders);
+          }
+          updates.linkUrl = linkUrl || undefined;
+        }
+        if (typeof body.isFeatured === 'boolean') updates.isFeatured = body.isFeatured;
+
+        const nextStatusRaw = cleanText(body.status, 30);
+        if (nextStatusRaw === 'draft' || nextStatusRaw === 'published' || nextStatusRaw === 'archived') {
+          updates.status = nextStatusRaw;
+          updates.isActive = nextStatusRaw === 'published';
+          if (nextStatusRaw === 'published' && !existing.publishedAt) {
+            updates.publishedAt = new Date().toISOString();
+          }
+        } else if (typeof body.isActive === 'boolean') {
+          updates.isActive = body.isActive;
+          updates.status = body.isActive ? 'published' : 'draft';
+          if (body.isActive && !existing.publishedAt) {
+            updates.publishedAt = new Date().toISOString();
+          }
+        }
+
+        const updated = await repo.updateSectionPost(id, updates);
+        if (!updated) return json({ error: 'Section post not found.' }, 404, secHeaders);
+        await repo
+          .insertSecurityLog({
+            eventType: 'admin_post_updated',
+            actorRole: 'admin',
+            actorId: auth.sub,
+            ipAddress: clientIp,
+            path: pathname,
+            details: { postId: id, section: updated.section, status: updated.status },
+          })
+          .catch(() => undefined);
+        return json({ ok: true, post: updated }, 200, secHeaders);
+      }
+
+      if (
+        (method === 'PATCH' || method === 'DELETE') &&
+        pathname.startsWith('/api/admin/artist-submissions/')
+      ) {
+        const auth = await authenticateRequest(request, env, repo, ['admin'], secHeaders);
+        if (auth instanceof Response) return auth;
+        const id = pathname.slice('/api/admin/artist-submissions/'.length);
+
+        if (method === 'DELETE') {
+          const ok = await repo.deleteArtistSubmission(id);
+          if (!ok) return json({ error: 'Artist submission not found.' }, 404, secHeaders);
+          return json({ ok: true }, 200, secHeaders);
+        }
+
+        const body = await readJsonBody(request);
+        if (!body) return json({ error: 'Invalid JSON request.' }, 400, secHeaders);
+
+        const status = cleanText(body.status, 30) as ReviewStatus;
+        if (!['pending_review', 'approved', 'rejected'].includes(status)) {
+          return json({ error: 'Invalid review status.' }, 400, secHeaders);
+        }
+
+        const db = await repo.readFullDatabase();
+        const existing = db.artist_submissions.find((s) => s.id === id);
+        if (!existing) return json({ error: 'Artist submission not found.' }, 404, secHeaders);
+
+        const contentLink =
+          typeof body.contentLink === 'string' && cleanText(body.contentLink, 400)
+            ? cleanText(body.contentLink, 400)
+            : undefined;
+        if (contentLink && !isValidHttpUrl(contentLink)) {
+          return json({ error: 'Content link must begin with http:// or https://.' }, 400, secHeaders);
+        }
+
+        const approvedAt =
+          status === 'approved' ? existing.approvedAt || new Date().toISOString() : undefined;
+        const baseViews =
+          status === 'approved'
+            ? typeof body.baseViews === 'number' && body.baseViews >= 0
+              ? body.baseViews
+              : existing.baseViews > 0
+                ? existing.baseViews
+                : 1
+            : 0;
+        const liveRatePerSec =
+          status === 'approved'
+            ? typeof body.liveRatePerSec === 'number' && body.liveRatePerSec >= 0
+              ? body.liveRatePerSec
+              : existing.liveRatePerSec > 0
+                ? existing.liveRatePerSec
+                : 0.4
+            : 0;
+
+        const updated = await repo.updateArtistSubmission(id, {
+          status,
+          admin_note:
+            typeof body.adminNote === 'string'
+              ? cleanText(body.adminNote, 400) || null
+              : existing.adminNote || null,
+          song_title:
+            typeof body.songTitle === 'string' && cleanText(body.songTitle, 160)
+              ? cleanText(body.songTitle, 160)
+              : existing.songTitle,
+          platform:
+            typeof body.platform === 'string' && cleanText(body.platform, 80)
+              ? cleanText(body.platform, 80)
+              : existing.platform,
+          content_link: contentLink || existing.contentLink,
+          approved_at: approvedAt || null,
+          base_views: baseViews,
+          live_rate_per_sec: liveRatePerSec,
+        });
+        if (!updated) return json({ error: 'Artist submission not found.' }, 404, secHeaders);
+        return json({ ok: true, submission: { ...updated, liveViews: computeLiveViews(updated) } }, 200, secHeaders);
+      }
+
+      if (
+        (method === 'PATCH' || method === 'DELETE') &&
+        pathname.startsWith('/api/admin/creator-posts/')
+      ) {
+        const auth = await authenticateRequest(request, env, repo, ['admin'], secHeaders);
+        if (auth instanceof Response) return auth;
+        const id = pathname.slice('/api/admin/creator-posts/'.length);
+
+        if (method === 'DELETE') {
+          const ok = await repo.deleteCreatorPost(id);
+          if (!ok) return json({ error: 'Creator post not found.' }, 404, secHeaders);
+          return json({ ok: true }, 200, secHeaders);
+        }
+
+        const body = await readJsonBody(request);
+        if (!body) return json({ error: 'Invalid JSON request.' }, 400, secHeaders);
+
+        const status = cleanText(body.status, 30) as ReviewStatus;
+        if (!['pending_review', 'approved', 'rejected'].includes(status)) {
+          return json({ error: 'Invalid review status.' }, 400, secHeaders);
+        }
+
+        const db = await repo.readFullDatabase();
+        const existing = db.creator_posts.find((p) => p.id === id);
+        if (!existing) return json({ error: 'Creator post not found.' }, 404, secHeaders);
+
+        const contentUrl =
+          typeof body.contentUrl === 'string' && cleanText(body.contentUrl, 400)
+            ? cleanText(body.contentUrl, 400)
+            : undefined;
+        if (contentUrl && !isValidHttpUrl(contentUrl)) {
+          return json({ error: 'Content URL must begin with http:// or https://.' }, 400, secHeaders);
+        }
+
+        const approvedAt =
+          status === 'approved' ? existing.approvedAt || new Date().toISOString() : undefined;
+        const baseViews =
+          status === 'approved'
+            ? typeof body.baseViews === 'number' && body.baseViews >= 0
+              ? body.baseViews
+              : existing.baseViews > 0
+                ? existing.baseViews
+                : 1
+            : 0;
+        const liveRatePerSec =
+          status === 'approved'
+            ? typeof body.liveRatePerSec === 'number' && body.liveRatePerSec >= 0
+              ? body.liveRatePerSec
+              : existing.liveRatePerSec > 0
+                ? existing.liveRatePerSec
+                : 0.5
+            : 0;
+        const bonusEarningsUsd =
+          status === 'approved'
+            ? typeof body.bonusEarningsUsd === 'number' && body.bonusEarningsUsd >= 0
+              ? body.bonusEarningsUsd
+              : existing.bonusEarningsUsd > 0
+                ? existing.bonusEarningsUsd
+                : 3.0
+            : 0;
+        const earningPer1kViewsUsd =
+          status === 'approved' &&
+          typeof body.earningPer1kViewsUsd === 'number' &&
+          body.earningPer1kViewsUsd >= 0
+            ? body.earningPer1kViewsUsd
+            : existing.earningPer1kViewsUsd;
+
+        const updated = await repo.updateCreatorPost(id, {
+          status,
+          admin_note:
+            typeof body.adminNote === 'string'
+              ? cleanText(body.adminNote, 400) || null
+              : existing.adminNote || null,
+          title:
+            typeof body.title === 'string' && cleanText(body.title, 160)
+              ? cleanText(body.title, 160)
+              : existing.title,
+          platform:
+            typeof body.platform === 'string' && cleanText(body.platform, 60)
+              ? cleanText(body.platform, 60)
+              : existing.platform,
+          content_url: contentUrl || existing.contentUrl,
+          approved_at: approvedAt || null,
+          base_views: baseViews,
+          live_rate_per_sec: liveRatePerSec,
+          bonus_earnings_usd: bonusEarningsUsd,
+          earning_per_1k_views_usd: earningPer1kViewsUsd,
+        });
+        if (!updated) return json({ error: 'Creator post not found.' }, 404, secHeaders);
+        return json(
+          {
+            ok: true,
+            post: {
+              ...updated,
+              liveViews: computeLiveViews(updated),
+              earningsUsd: computePostEarningsUsd(updated),
+            },
+          },
+          200,
+          secHeaders,
+        );
+      }
+
+      if (
+        (method === 'PATCH' || method === 'DELETE') &&
+        pathname.startsWith('/api/admin/creators/')
+      ) {
+        const auth = await authenticateRequest(request, env, repo, ['admin'], secHeaders);
+        if (auth instanceof Response) return auth;
+        const id = pathname.slice('/api/admin/creators/'.length);
+
+        if (method === 'DELETE') {
+          const ok = await repo.deleteCreatorAccount(id);
+          if (!ok) return json({ error: 'Creator account not found.' }, 404, secHeaders);
+          return json({ ok: true }, 200, secHeaders);
+        }
+
+        const body = await readJsonBody(request);
+        if (!body) return json({ error: 'Invalid JSON request.' }, 400, secHeaders);
+        const patch: Record<string, unknown> = {};
+        if (typeof body.manualAdjustmentUsd === 'number' && Number.isFinite(body.manualAdjustmentUsd)) {
+          patch.manual_adjustment_usd = Number(body.manualAdjustmentUsd.toFixed(2));
+        }
+        if (body.accountStatus === 'active' || body.accountStatus === 'suspended') {
+          patch.account_status = body.accountStatus;
+        }
+        if (typeof body.adminDashboardNote === 'string') {
+          patch.admin_dashboard_note = cleanText(body.adminDashboardNote, 500) || null;
+        }
+        if (typeof body.stageName === 'string' && cleanText(body.stageName, 120)) {
+          patch.stage_name = cleanText(body.stageName, 120);
+        }
+        if (typeof body.payoutMethod === 'string') patch.payout_method = cleanText(body.payoutMethod, 80);
+        if (typeof body.payoutDetails === 'string') patch.payout_details = cleanText(body.payoutDetails, 160);
+
+        const updated = await repo.updateCreatorAccount(id, patch);
+        if (!updated) return json({ error: 'Creator account not found.' }, 404, secHeaders);
+        return json({ ok: true, creator: sanitizeCreatorProfile(updated) }, 200, secHeaders);
+      }
+
+      if (
+        (method === 'PATCH' || method === 'DELETE') &&
+        pathname.startsWith('/api/admin/artists/')
+      ) {
+        const auth = await authenticateRequest(request, env, repo, ['admin'], secHeaders);
+        if (auth instanceof Response) return auth;
+        const id = pathname.slice('/api/admin/artists/'.length);
+
+        if (method === 'DELETE') {
+          const ok = await repo.deleteArtistAccount(id);
+          if (!ok) return json({ error: 'Artist account not found.' }, 404, secHeaders);
+          return json({ ok: true }, 200, secHeaders);
+        }
+
+        const body = await readJsonBody(request);
+        if (!body) return json({ error: 'Invalid JSON request.' }, 400, secHeaders);
+        const patch: Record<string, unknown> = {};
+        if (body.accountStatus === 'active' || body.accountStatus === 'suspended') {
+          patch.account_status = body.accountStatus;
+        }
+        if (typeof body.adminDashboardNote === 'string') {
+          patch.admin_dashboard_note = cleanText(body.adminDashboardNote, 500) || null;
+        }
+        if (typeof body.stageName === 'string' && cleanText(body.stageName, 120)) {
+          patch.stage_name = cleanText(body.stageName, 120);
+        }
+
+        const updated = await repo.updateArtistAccount(id, patch);
+        if (!updated) return json({ error: 'Artist account not found.' }, 404, secHeaders);
+        return json({ ok: true, artist: sanitizeArtistProfile(updated) }, 200, secHeaders);
+      }
+
+      if (method === 'PATCH' && pathname.startsWith('/api/admin/withdrawals/')) {
+        const auth = await authenticateRequest(request, env, repo, ['admin'], secHeaders);
+        if (auth instanceof Response) return auth;
+        const id = pathname.slice('/api/admin/withdrawals/'.length);
+        const body = await readJsonBody(request);
+        if (!body) return json({ error: 'Invalid JSON request.' }, 400, secHeaders);
+        const status = cleanText(body.status, 30) as WithdrawalStatus;
+        if (!['pending', 'approved', 'completed', 'declined'].includes(status)) {
+          return json({ error: 'Invalid withdrawal status.' }, 400, secHeaders);
+        }
+
+        const db = await repo.readFullDatabase();
+        const target = db.withdrawal_requests.find((w) => w.id === id);
+        if (!target) return json({ error: 'Withdrawal request not found.' }, 404, secHeaders);
+        const creator = db.creator_accounts.find((c) => c.id === target.creatorId);
+
+        let payoutRecorded = Boolean(target.payoutRecorded);
+        if (status === 'completed' && !payoutRecorded && creator) {
+          await repo.updateCreatorAccount(creator.id, {
+            paid_out_usd: Number((creator.paidOutUsd + target.amountUsd).toFixed(2)),
+          });
+          await repo.insertPayout({
+            referenceId: target.referenceId,
+            creatorId: creator.id,
+            creatorStageName: creator.stageName,
+            amountUsd: target.amountUsd,
+            payoutDateLabel: target.payoutCycleLabel || getNext26thPayoutInfo().nextPayoutLabel,
+            method: formatWithdrawalMethodSummary(target),
+            status: 'paid',
+          });
+          payoutRecorded = true;
+        } else if (status !== 'completed' && payoutRecorded && creator) {
+          await repo.updateCreatorAccount(creator.id, {
+            paid_out_usd: Number(Math.max(0, creator.paidOutUsd - target.amountUsd).toFixed(2)),
+          });
+          await repo.deletePayoutByReference(target.referenceId);
+          payoutRecorded = false;
+        }
+
+        const updated = await repo.updateWithdrawalRequest(id, {
+          status,
+          admin_note:
+            typeof body.adminNote === 'string'
+              ? cleanText(body.adminNote, 400) || null
+              : target.adminNote || null,
+          transaction_ref:
+            typeof body.transactionRef === 'string'
+              ? cleanText(body.transactionRef, 120) || null
+              : target.transactionRef || null,
+          payout_recorded: payoutRecorded,
+        });
+        return json({ ok: true, withdrawal: updated }, 200, secHeaders);
+      }
+
+      if (
+        (method === 'PATCH' || method === 'DELETE') &&
+        pathname.startsWith('/api/admin/contact-messages/')
+      ) {
+        const auth = await authenticateRequest(request, env, repo, ['admin'], secHeaders);
+        if (auth instanceof Response) return auth;
+        const id = pathname.slice('/api/admin/contact-messages/'.length);
+
+        if (method === 'DELETE') {
+          const ok = await repo.deleteGeneric('contact_messages', id);
+          if (!ok) return json({ error: 'Contact message not found.' }, 404, secHeaders);
+          return json({ ok: true }, 200, secHeaders);
+        }
+
+        const body = await readJsonBody(request);
+        if (!body) return json({ error: 'Invalid JSON request.' }, 400, secHeaders);
+        const status = typeof body.status === 'string' ? cleanText(body.status, 30) : undefined;
+        if (status && !['received', 'replied', 'archived'].includes(status)) {
+          return json({ error: 'Invalid contact message status.' }, 400, secHeaders);
+        }
+        const patch: Record<string, unknown> = {};
+        if (status) {
+          patch.status = status;
+          if (status === 'replied') patch.replied_at = new Date().toISOString();
+        }
+        if (typeof body.adminNote === 'string') patch.admin_note = cleanText(body.adminNote, 500) || null;
+        const row = await repo.updateGeneric('contact_messages', id, patch);
+        if (!row) return json({ error: 'Contact message not found.' }, 404, secHeaders);
+        return json({ ok: true, message: row }, 200, secHeaders);
+      }
+
+      if (
+        (method === 'PATCH' || method === 'DELETE') &&
+        pathname.startsWith('/api/admin/newsletter/')
+      ) {
+        const auth = await authenticateRequest(request, env, repo, ['admin'], secHeaders);
+        if (auth instanceof Response) return auth;
+        const id = pathname.slice('/api/admin/newsletter/'.length);
+
+        if (method === 'DELETE') {
+          const ok = await repo.deleteGeneric('newsletter_subscribers', id);
+          if (!ok) return json({ error: 'Subscriber not found.' }, 404, secHeaders);
+          return json({ ok: true }, 200, secHeaders);
+        }
+
+        const body = await readJsonBody(request);
+        if (!body) return json({ error: 'Invalid JSON request.' }, 400, secHeaders);
+        const status = typeof body.status === 'string' ? cleanText(body.status, 30) : undefined;
+        if (status && !['subscribed', 'replied'].includes(status)) {
+          return json({ error: 'Invalid subscriber status.' }, 400, secHeaders);
+        }
+        const patch: Record<string, unknown> = {};
+        if (status) patch.status = status;
+        if (typeof body.adminNote === 'string') patch.admin_note = cleanText(body.adminNote, 500) || null;
+        const row = await repo.updateGeneric('newsletter_subscribers', id, patch);
+        if (!row) return json({ error: 'Subscriber not found.' }, 404, secHeaders);
+        return json({ ok: true, subscriber: row }, 200, secHeaders);
+      }
+
+      if (
+        (method === 'PATCH' || method === 'DELETE') &&
+        pathname.startsWith('/api/admin/inquiries/')
+      ) {
+        const auth = await authenticateRequest(request, env, repo, ['admin'], secHeaders);
+        if (auth instanceof Response) return auth;
+        const rest = pathname.slice('/api/admin/inquiries/'.length).split('/');
+        const kind = rest[0] as 'collaboration' | 'partner' | 'sponsor';
+        const id = rest[1] || '';
+        if (!['collaboration', 'partner', 'sponsor'].includes(kind) || !id) {
+          return json({ error: 'Invalid inquiry path.' }, 400, secHeaders);
+        }
+        const table =
+          kind === 'collaboration'
+            ? 'collaboration_requests'
+            : kind === 'partner'
+              ? 'industry_partners'
+              : 'sponsorship_inquiries';
+
+        if (method === 'DELETE') {
+          const ok = await repo.deleteGeneric(table, id);
+          if (!ok) return json({ error: 'Inquiry not found.' }, 404, secHeaders);
+          return json({ ok: true }, 200, secHeaders);
+        }
+
+        const body = await readJsonBody(request);
+        if (!body) return json({ error: 'Invalid JSON request.' }, 400, secHeaders);
+        const status = cleanText(body.status, 30) as ReviewStatus;
+        if (!['pending_review', 'approved', 'rejected'].includes(status)) {
+          return json({ error: 'Invalid status.' }, 400, secHeaders);
+        }
+        const patch: Record<string, unknown> = { status };
+        if (typeof body.adminNote === 'string') patch.admin_note = cleanText(body.adminNote, 400);
+        const row = await repo.updateGeneric(table, id, patch);
+        if (!row) return json({ error: 'Inquiry not found.' }, 404, secHeaders);
+        return json({ ok: true, inquiry: row }, 200, secHeaders);
+      }
+
+      if (method === 'POST' && pathname.startsWith('/api/admin/payouts/')) {
+        const auth = await authenticateRequest(request, env, repo, ['admin'], secHeaders);
+        if (auth instanceof Response) return auth;
+        const creatorId = pathname.slice('/api/admin/payouts/'.length);
+
+        const db = await repo.readFullDatabase();
+        const creator = db.creator_accounts.find((c) => c.id === creatorId);
+        if (!creator) return json({ error: 'Creator account not found.' }, 404, secHeaders);
+
+        const creatorPosts = db.creator_posts.filter((p) => p.creatorId === creatorId);
+        const balances = computeCreatorBalances(creator, creatorPosts, db.withdrawal_requests);
+        const amountDue = balances.availableToWithdrawUsd;
+        if (amountDue <= 0) {
+          return json({ error: 'No available unpaid balance due for this creator.' }, 400, secHeaders);
+        }
+
+        const now = new Date();
+        const monthYear = now.toLocaleDateString('en-US', {
+          month: 'long',
+          year: 'numeric',
+          timeZone: 'UTC',
+        });
+
+        await repo.updateCreatorAccount(creator.id, {
+          paid_out_usd: Number((creator.paidOutUsd + amountDue).toFixed(2)),
+        });
+        const payout: PayoutRecord = await repo.insertPayout({
+          referenceId: makeRef('PAY'),
+          creatorId: creator.id,
+          creatorStageName: creator.stageName,
+          amountUsd: amountDue,
+          payoutDateLabel: `26 ${monthYear}`,
+          method: `${creator.payoutMethod || 'Mobile Money'}: ${creator.payoutDetails || creator.whatsapp}`,
+          status: 'paid',
+        });
+
+        return json({ ok: true, payout }, 201, secHeaders);
+      }
+
+      // ==================== PUBLIC INQUIRIES ====================
+
+      if (method === 'POST' && pathname === '/api/collaborations') {
+        const body = await readJsonBody(request);
+        if (!body) return json({ error: 'Invalid JSON request.' }, 400, secHeaders);
+
+        const creatorId = cleanText(body.creatorId, 100);
+        const creatorName = cleanText(body.creatorName, 120);
+        const requesterName = cleanText(body.requesterName, 120);
+        const requesterEmail = cleanText(body.requesterEmail, 160);
+        const requesterOrganization = cleanText(body.requesterOrganization, 160);
+        const country = cleanText(body.country, 100);
+        const collaborationFormat = cleanText(body.collaborationFormat, 160);
+        const campaignBrief = cleanText(body.campaignBrief, 2000);
+        const proposedTimeline = cleanText(body.proposedTimeline, 160);
+        const proposedBudget = cleanText(body.proposedBudget, 120);
+
+        if (!creatorId || !creatorName || !requesterName || !EMAIL_REGEX.test(requesterEmail) || !campaignBrief) {
+          return json(
+            { error: 'Please complete your name, valid email, selected profile, and campaign brief.' },
+            400,
+            secHeaders,
+          );
+        }
+
+        const referenceId = makeRef('COL');
+        const createdAt = new Date().toISOString();
+        await repo.insertGeneric('collaboration_requests', {
+          reference_id: referenceId,
+          creator_id: creatorId,
+          creator_name: creatorName,
+          requester_name: requesterName,
+          requester_email: requesterEmail,
+          requester_organization: requesterOrganization,
+          country,
+          collaboration_format: collaborationFormat,
+          campaign_brief: campaignBrief,
+          proposed_timeline: proposedTimeline,
+          proposed_budget: proposedBudget,
+          status: 'pending_review',
+        });
+
+        return json(
+          {
+            ok: true,
+            referenceId,
+            createdAt,
+            status: 'pending_review',
+            message:
+              'Collaboration inquiry submitted for manual review. VYBZ will verify availability, deliverables, agreement, and negotiated rate before any confirmation.',
+          },
+          201,
+          secHeaders,
+        );
+      }
+
+      if (method === 'POST' && pathname === '/api/partners') {
+        const body = await readJsonBody(request);
+        if (!body) return json({ error: 'Invalid JSON request.' }, 400, secHeaders);
+
+        const organizationName = cleanText(body.organizationName, 160);
+        const website = cleanText(body.website, 300);
+        const contactPerson = cleanText(body.contactPerson, 120);
+        const email = cleanText(body.email, 160);
+        const country = cleanText(body.country, 100);
+        const organizationType = cleanText(body.organizationType, 120);
+        const proposedCollaboration = cleanText(body.proposedCollaboration, 2000);
+        const additionalInfo = cleanText(body.additionalInfo, 2000);
+
+        if (!organizationName || !contactPerson || !EMAIL_REGEX.test(email) || !country || !organizationType || !proposedCollaboration) {
+          return json(
+            { error: 'Please complete all required organization, contact, and collaboration proposal fields.' },
+            400,
+            secHeaders,
+          );
+        }
+        if (website && !isValidHttpUrl(website)) {
+          return json({ error: 'If provided, website URL must begin with http:// or https://.' }, 400, secHeaders);
+        }
+
+        const referenceId = makeRef('PRT');
+        const createdAt = new Date().toISOString();
+        await repo.insertGeneric('industry_partners', {
+          reference_id: referenceId,
+          organization_name: organizationName,
+          website,
+          contact_person: contactPerson,
+          email,
+          country,
+          organization_type: organizationType,
+          proposed_collaboration: proposedCollaboration,
+          additional_info: additionalInfo,
+          status: 'pending_review',
+        });
+
+        return json(
+          { ok: true, referenceId, createdAt, status: 'pending_review', message: 'Industry partnership inquiry recorded for review.' },
+          201,
+          secHeaders,
+        );
+      }
+
+      if (method === 'POST' && pathname === '/api/sponsors') {
+        const body = await readJsonBody(request);
+        if (!body) return json({ error: 'Invalid JSON request.' }, 400, secHeaders);
+
+        const companyName = cleanText(body.companyName, 160);
+        const contactPerson = cleanText(body.contactPerson, 120);
+        const email = cleanText(body.email, 160);
+        const country = cleanText(body.country, 100);
+        const programme = cleanText(body.programme, 160);
+        const proposedBudget = cleanText(body.proposedBudget, 120);
+        const message = cleanText(body.message, 2000);
+
+        if (!companyName || !contactPerson || !EMAIL_REGEX.test(email) || !country || !programme || !message) {
+          return json(
+            { error: 'Please complete all required brand, contact, programme, and message fields.' },
+            400,
+            secHeaders,
+          );
+        }
+
+        const referenceId = makeRef('SPN');
+        const createdAt = new Date().toISOString();
+        await repo.insertGeneric('sponsorship_inquiries', {
+          reference_id: referenceId,
+          company_name: companyName,
+          contact_person: contactPerson,
+          email,
+          country,
+          programme,
+          proposed_budget: proposedBudget,
+          message,
+          status: 'pending_review',
+        });
+
+        return json(
+          { ok: true, referenceId, createdAt, status: 'pending_review', message: 'Sponsorship inquiry recorded for partnership team review.' },
+          201,
+          secHeaders,
+        );
+      }
+
+      if (method === 'POST' && pathname === '/api/contact') {
+        const body = await readJsonBody(request);
+        if (!body) return json({ error: 'Invalid JSON request.' }, 400, secHeaders);
+
+        const inquiryType = cleanText(body.inquiryType, 100);
+        const fullName = cleanText(body.fullName, 120);
+        const email = cleanText(body.email, 160);
+        const organizationOrRole = cleanText(body.organizationOrRole, 160);
+        const whatsapp = cleanText(body.whatsapp, 60);
+        const subject = cleanText(body.subject, 200);
+        const message = cleanText(body.message, 2500);
+
+        if (!inquiryType || !fullName || !EMAIL_REGEX.test(email) || !subject || !message) {
+          return json(
+            { error: 'Please select an inquiry category and complete your name, valid email, subject, and message.' },
+            400,
+            secHeaders,
+          );
+        }
+
+        const referenceId = makeRef('MSG');
+        const createdAt = new Date().toISOString();
+        await repo.insertGeneric('contact_messages', {
+          reference_id: referenceId,
+          inquiry_type: inquiryType,
+          full_name: fullName,
+          email,
+          organization_or_role: organizationOrRole,
+          whatsapp: whatsapp || null,
+          subject,
+          message,
+          status: 'received',
+        });
+
+        return json(
+          {
+            ok: true,
+            referenceId,
+            createdAt,
+            status: 'received',
+            message: 'Your inquiry has been recorded. Our team will respond via your provided email.',
+          },
+          201,
+          secHeaders,
+        );
+      }
+
+      if (method === 'POST' && pathname === '/api/newsletter') {
+        const body = await readJsonBody(request);
+        if (!body) return json({ error: 'Invalid JSON request.' }, 400, secHeaders);
+        const email = cleanText(body.email, 160).toLowerCase();
+        const name = cleanText(body.name, 120);
+        const source = cleanText(body.source, 60) || 'footer';
+        if (!EMAIL_REGEX.test(email)) {
+          return json({ error: 'Please enter a valid email address.' }, 400, secHeaders);
+        }
+
+        const db = await repo.readFullDatabase();
+        const existing = db.newsletter_subscribers.find((s) => s.email.toLowerCase() === email);
+        if (existing) {
+          if (name && !existing.name) {
+            await repo.updateGeneric('newsletter_subscribers', existing.id, { name });
+          }
+          return json(
+            {
+              ok: true,
+              referenceId: existing.referenceId,
+              createdAt: existing.createdAt,
+              message: 'You are already subscribed to VYBZ NETWORK updates.',
+            },
+            201,
+            secHeaders,
+          );
+        }
+
+        const createdAt = new Date().toISOString();
+        const referenceId = makeRef('NWS');
+        await repo.insertGeneric('newsletter_subscribers', {
+          reference_id: referenceId,
+          email,
+          name: name || null,
+          source,
+          status: 'subscribed',
+        });
+
+        return json(
+          {
+            ok: true,
+            referenceId,
+            createdAt,
+            message: 'Subscribed! Welcome to VYBZ NETWORK updates.',
+          },
+          201,
+          secHeaders,
+        );
+      }
+
+      return json({ error: 'API route not found.' }, 404, secHeaders);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unexpected server error.';
+      console.error('[Worker API Error]', method, pathname, msg);
+      return json({ error: 'Unexpected server error.' }, 500, secHeaders);
+    }
   },
 };

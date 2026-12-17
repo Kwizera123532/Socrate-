@@ -1,7 +1,9 @@
 import { useState } from 'react';
-import { ArrowRight, Pause, Play } from 'lucide-react';
+import { ArrowRight, ExternalLink, Pause, Play } from 'lucide-react';
 import {
   AdminSectionPost,
+  CategoryItem,
+  HomepageBannerItem,
   PublicCreatorProfile,
   RoutePath,
   SiteContentConfig,
@@ -14,6 +16,8 @@ interface HomePageProps {
   sampleCreators: PublicCreatorProfile[];
   siteConfig: SiteContentConfig;
   sectionPosts: AdminSectionPost[];
+  homepageBanners?: HomepageBannerItem[];
+  categories?: CategoryItem[];
 }
 
 export function HomePage({
@@ -21,9 +25,18 @@ export function HomePage({
   sampleCreators,
   siteConfig,
   sectionPosts,
+  homepageBanners = [],
 }: HomePageProps) {
   const [isShowcasePaused, setIsShowcasePaused] = useState(false);
-  const homePosts = sectionPosts.filter((p) => p.section === 'home');
+  const [selectedCategory, setSelectedCategory] = useState<string>('all');
+  const allHomePosts = sectionPosts.filter((p) => p.section === 'home');
+  const homeCategoryNames = Array.from(
+    new Set(allHomePosts.map((p) => p.categoryName).filter((c): c is string => Boolean(c))),
+  );
+  const homePosts =
+    selectedCategory === 'all'
+      ? allHomePosts
+      : allHomePosts.filter((p) => p.categoryName === selectedCategory);
 
   return (
     <div>
@@ -137,7 +150,116 @@ export function HomePage({
         </div>
       </section>
 
+      {/* ACTIVE HOMEPAGE BANNERS MANAGED FROM ADMIN */}
+      {homepageBanners.length > 0 && (
+        <section className="bg-[#050608] text-white py-10 border-b border-white/10">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-6">
+            {homepageBanners.map((banner) => {
+              const hasInternalCta = Boolean(banner.ctaUrl && banner.ctaUrl.startsWith('/') && !banner.ctaUrl.startsWith('//'));
+              const hasHttpCta = Boolean(banner.ctaUrl && (banner.ctaUrl.startsWith('https://') || banner.ctaUrl.startsWith('http://')));
+              return (
+                <div
+                  key={banner.id}
+                  className="rounded-2xl border border-white/15 bg-[#0E1016] overflow-hidden grid grid-cols-1 lg:grid-cols-12 items-center"
+                >
+                  {(banner.imageUrl || banner.videoUrl) && (
+                    <div className="lg:col-span-5 aspect-[16/10] w-full h-full bg-black overflow-hidden">
+                      {banner.videoUrl ? (
+                        <video
+                          src={banner.videoUrl}
+                          controls
+                          playsInline
+                          preload="metadata"
+                          poster={banner.imageUrl || undefined}
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <EditorialImage
+                          src={banner.imageUrl}
+                          alt={banner.title}
+                          className="w-full h-full object-cover"
+                          fallbackTitle={banner.title}
+                          fallbackSubtitle={banner.eyebrow || 'VYBZ Spotlight'}
+                        />
+                      )}
+                    </div>
+                  )}
+                  <div className={`${banner.imageUrl || banner.videoUrl ? 'lg:col-span-7' : 'lg:col-span-12'} p-6 sm:p-8 space-y-3`}>
+                    {banner.eyebrow && (
+                      <p className="text-xs font-bold text-[#25F4EE]">{banner.eyebrow}</p>
+                    )}
+                    <h2 className="font-display text-2xl sm:text-3xl font-extrabold text-white">
+                      {banner.title}
+                    </h2>
+                    {banner.subtitle && (
+                      <p className="text-sm text-white/75 leading-relaxed max-w-2xl">
+                        {banner.subtitle}
+                      </p>
+                    )}
+                    {banner.ctaUrl && (hasInternalCta || hasHttpCta) && (
+                      <div className="pt-2">
+                        {hasInternalCta ? (
+                          <button
+                            type="button"
+                            onClick={() => onNavigate(banner.ctaUrl as RoutePath)}
+                            className="inline-flex items-center gap-2 rounded-lg bg-[#25F4EE] px-4 py-2.5 text-xs font-extrabold text-black hover:bg-[#52F7F2]"
+                          >
+                            <span>{banner.ctaLabel || 'Explore'}</span>
+                            <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                          </button>
+                        ) : (
+                          <a
+                            href={banner.ctaUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-2 rounded-lg bg-[#25F4EE] px-4 py-2.5 text-xs font-extrabold text-black hover:bg-[#52F7F2]"
+                          >
+                            <span>{banner.ctaLabel || 'Learn More'}</span>
+                            <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                          </a>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
       {/* ADMIN-PUBLISHED POSTS & FEATURES FOR HOME */}
+      {homeCategoryNames.length > 1 && (
+        <div className="bg-[#050608] border-b border-white/10 pt-8 pb-2">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setSelectedCategory('all')}
+              className={`rounded-lg px-3 py-1.5 text-xs font-bold transition-colors ${
+                selectedCategory === 'all'
+                  ? 'bg-[#25F4EE] text-black'
+                  : 'border border-white/15 text-white/75 hover:text-white'
+              }`}
+            >
+              All Updates
+            </button>
+            {homeCategoryNames.map((cat) => (
+              <button
+                key={cat}
+                type="button"
+                onClick={() => setSelectedCategory(cat)}
+                className={`rounded-lg px-3 py-1.5 text-xs font-bold transition-colors ${
+                  selectedCategory === cat
+                    ? 'bg-[#25F4EE] text-black'
+                    : 'border border-white/15 text-white/75 hover:text-white'
+                }`}
+              >
+                {cat}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
       <SectionPostsStrip
         posts={homePosts}
         onNavigate={onNavigate}

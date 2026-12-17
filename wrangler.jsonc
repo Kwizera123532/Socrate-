@@ -3,6 +3,12 @@
   "main": "worker.ts",
   "compatibility_date": "2025-12-01",
   "compatibility_flags": ["nodejs_compat"],
+  "vars": {
+    "SUPABASE_URL": "https://xpulusnaapqjuscwipgo.supabase.co",
+    "SUPABASE_MEDIA_BUCKET": "vybz-media",
+    "APP_URL": "https://vybznetwork.com",
+    "ALLOWED_ORIGINS": "https://vybznetwork.com,https://www.vybznetwork.com"
+  },
   "assets": {
     "directory": "./dist",
     "binding": "ASSETS",

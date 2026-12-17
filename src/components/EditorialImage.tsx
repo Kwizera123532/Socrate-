@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Music2 } from 'lucide-react';
 
 interface EditorialImageProps {
@@ -26,6 +26,10 @@ export function EditorialImage({
   tone = 'gold',
 }: EditorialImageProps) {
   const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
 
   if (!src || failed) {
     return (
