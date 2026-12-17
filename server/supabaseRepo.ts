@@ -561,6 +561,23 @@ export class SupabaseRepo {
     return mapMediaAssetRow(assertOk(res, 'Insert media asset'));
   }
 
+  async updateMediaAsset(
+    id: string,
+    updates: { originalFilename?: string; altText?: string },
+  ): Promise<MediaAssetRecord | null> {
+    const patch: Record<string, unknown> = {};
+    if (updates.originalFilename !== undefined) patch.original_filename = updates.originalFilename || null;
+    if (updates.altText !== undefined) patch.alt_text = updates.altText || null;
+    const res = await this.client
+      .from('media_assets')
+      .update(patch)
+      .eq('id', id)
+      .select('*')
+      .maybeSingle();
+    const row = assertOk(res, 'Update media asset');
+    return row ? mapMediaAssetRow(row) : null;
+  }
+
   async deleteMediaAsset(id: string): Promise<void> {
     assertOk(await this.client.from('media_assets').delete().eq('id', id), 'Delete media asset');
   }
@@ -692,6 +709,25 @@ export class SupabaseRepo {
     return mapCategoryRow(assertOk(res, 'Insert category'));
   }
 
+  async updateCategory(
+    id: string,
+    updates: { name?: string; slug?: string; description?: string; sortOrder?: number },
+  ): Promise<CategoryRecord | null> {
+    const patch: Record<string, unknown> = {};
+    if (updates.name !== undefined) patch.name = updates.name;
+    if (updates.slug !== undefined) patch.slug = updates.slug;
+    if (updates.description !== undefined) patch.description = updates.description || null;
+    if (updates.sortOrder !== undefined) patch.sort_order = updates.sortOrder;
+    const res = await this.client
+      .from('categories')
+      .update(patch)
+      .eq('id', id)
+      .select('*')
+      .maybeSingle();
+    const row = assertOk(res, 'Update category');
+    return row ? mapCategoryRow(row) : null;
+  }
+
   async deleteCategory(id: string): Promise<boolean> {
     const res = await this.client.from('categories').delete().eq('id', id).select('id');
     return (assertOk(res, 'Delete category') || []).length > 0;
@@ -757,8 +793,14 @@ export class SupabaseRepo {
     if (updates.mediaAssetId !== undefined) patch.media_asset_id = updates.mediaAssetId || null;
     if (updates.imageUrl !== undefined) patch.image_url = updates.imageUrl || null;
     if (updates.portraitTone !== undefined) patch.portrait_tone = updates.portraitTone;
+    if (updates.countryLabel !== undefined) patch.country_label = updates.countryLabel;
+    if (updates.audienceStatsLabel !== undefined) patch.audience_stats_label = updates.audienceStatsLabel;
+    if (updates.languagesLabel !== undefined) patch.languages_label = updates.languagesLabel;
+    if (updates.previousCampaignsLabel !== undefined) patch.previous_campaigns_label = updates.previousCampaignsLabel;
     if (updates.portfolioSummary !== undefined) patch.portfolio_summary = updates.portfolioSummary;
     if (updates.availableFormats !== undefined) patch.available_formats = updates.availableFormats;
+    if (updates.safeguardingNote !== undefined) patch.safeguarding_note = updates.safeguardingNote || null;
+    if (updates.disclaimer !== undefined) patch.disclaimer = updates.disclaimer;
 
     const res = await this.client
       .from('featured_creators')

@@ -457,6 +457,29 @@ export async function listMediaAssets() {
     }));
 }
 
+export async function updateMediaAssetMeta(
+  assetId: string,
+  updates: { originalFilename?: string; altText?: string },
+): Promise<MediaAssetRecord | null> {
+  const repo = await getRepo();
+  if (repo) {
+    return repo.updateMediaAsset(assetId, updates);
+  }
+  return enqueueMutation(async () => {
+    const local = readLocalDb();
+    const asset = local.media_assets.find((m) => m.id === assetId);
+    if (!asset) return null;
+    if (updates.originalFilename !== undefined) {
+      asset.originalFilename = updates.originalFilename || undefined;
+    }
+    if (updates.altText !== undefined) {
+      asset.altText = updates.altText || undefined;
+    }
+    writeLocalDb(local);
+    return asset;
+  });
+}
+
 export async function deleteMediaAssetSafe(assetId: string, force = false): Promise<boolean> {
   const db = await readDb();
   const asset = db.media_assets.find((m) => m.id === assetId);
@@ -1181,7 +1204,7 @@ export async function getAdminOverviewData() {
     sectionPosts: db.section_posts
       .slice()
       .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)),
-    securityLogs: db.security_audit_logs.slice(0, 50),
+    securityLogs: db.security_audit_logs.slice(0, 150),
     payoutSchedule: getNext26thPayoutInfo(),
     summary: {
       totalCreators: creators.length,
@@ -1308,8 +1331,14 @@ export async function updateFeaturedCreatorProfile(
     mediaAssetId: string;
     imageUrl: string;
     portraitTone: 'gold' | 'cobalt' | 'ember' | 'stone';
+    countryLabel: string;
+    audienceStatsLabel: string;
+    languagesLabel: string;
+    previousCampaignsLabel: string;
     portfolioSummary: string;
     availableFormats: string[];
+    safeguardingNote: string;
+    disclaimer: string;
   }>,
 ): Promise<PublicCreatorProfile | null> {
   const repo = await getRepo();
@@ -1327,10 +1356,18 @@ export async function updateFeaturedCreatorProfile(
     if (updates.mediaAssetId !== undefined) target.mediaAssetId = updates.mediaAssetId || undefined;
     if (updates.imageUrl !== undefined) target.imageUrl = updates.imageUrl || undefined;
     if (updates.portraitTone) target.portraitTone = updates.portraitTone;
+    if (updates.countryLabel !== undefined) target.countryLabel = updates.countryLabel;
+    if (updates.audienceStatsLabel !== undefined) target.audienceStatsLabel = updates.audienceStatsLabel;
+    if (updates.languagesLabel !== undefined) target.languagesLabel = updates.languagesLabel;
+    if (updates.previousCampaignsLabel !== undefined) {
+      target.previousCampaignsLabel = updates.previousCampaignsLabel;
+    }
     if (updates.portfolioSummary !== undefined) target.portfolioSummary = updates.portfolioSummary;
     if (updates.availableFormats && updates.availableFormats.length > 0) {
       target.availableFormats = updates.availableFormats;
     }
+    if (updates.safeguardingNote !== undefined) target.safeguardingNote = updates.safeguardingNote || undefined;
+    if (updates.disclaimer !== undefined) target.disclaimer = updates.disclaimer;
     writeLocalDb(db);
     return target;
   });
@@ -1401,6 +1438,47 @@ export async function createCategory(input: {
     local.categories.push(record);
     writeLocalDb(local);
     return record;
+  });
+}
+
+export async function updateCategory(
+  id: string,
+  updates: { name?: string; description?: string; sortOrder?: number },
+): Promise<CategoryRecord | null> {
+  const db = await readDb();
+  const existing = db.categories.find((c) => c.id === id);
+  if (!existing) return null;
+
+  const nextName = updates.name !== undefined ? updates.name : existing.name;
+  const nextSlug = updates.name !== undefined ? makeSlug(nextName, 'category') : existing.slug;
+  if (
+    updates.name !== undefined &&
+    db.categories.some((c) => c.id !== id && c.slug === nextSlug)
+  ) {
+    throw new Error(`Category "${nextName}" already exists.`);
+  }
+
+  const repo = await getRepo();
+  if (repo) {
+    return repo.updateCategory(id, {
+      name: nextName,
+      slug: nextSlug,
+      description: updates.description,
+      sortOrder: updates.sortOrder,
+    });
+  }
+  return enqueueMutation(async () => {
+    const local = readLocalDb();
+    const target = local.categories.find((c) => c.id === id);
+    if (!target) return null;
+    if (updates.name !== undefined) {
+      target.name = nextName;
+      target.slug = nextSlug;
+    }
+    if (updates.description !== undefined) target.description = updates.description || undefined;
+    if (updates.sortOrder !== undefined) target.sortOrder = updates.sortOrder;
+    writeLocalDb(local);
+    return target;
   });
 }
 
@@ -1737,6 +1815,9 @@ export async function reviewArtistSubmission(
     songTitle?: string;
     platform?: string;
     contentLink?: string;
+    objective?: string;
+    notes?: string;
+    syncApprovedAt?: string;
   },
 ) {
   const db = await readDb();
@@ -1744,7 +1825,9 @@ export async function reviewArtistSubmission(
   if (!target) return null;
 
   const approvedAt =
-    decision.status === 'approved' ? target.approvedAt || new Date().toISOString() : undefined;
+    decision.status === 'approved'
+      ? decision.syncApprovedAt || target.approvedAt || new Date().toISOString()
+      : undefined;
   const baseViews =
     decision.status === 'approved'
       ? typeof decision.baseViews === 'number' && decision.baseViews >= 0
@@ -1757,9 +1840,11 @@ export async function reviewArtistSubmission(
     decision.status === 'approved'
       ? typeof decision.liveRatePerSec === 'number' && decision.liveRatePerSec >= 0
         ? decision.liveRatePerSec
-        : target.liveRatePerSec > 0
+        : target.liveRatePerSec >= 0 && decision.syncApprovedAt
           ? target.liveRatePerSec
-          : 0.4
+          : target.liveRatePerSec > 0
+            ? target.liveRatePerSec
+            : 0.4
       : 0;
 
   const repo = await getRepo();
@@ -1770,6 +1855,8 @@ export async function reviewArtistSubmission(
       song_title: decision.songTitle || target.songTitle,
       platform: decision.platform || target.platform,
       content_link: decision.contentLink || target.contentLink,
+      objective: decision.objective !== undefined ? decision.objective : target.objective,
+      notes: decision.notes !== undefined ? decision.notes : target.notes,
       approved_at: approvedAt || null,
       base_views: baseViews,
       live_rate_per_sec: liveRatePerSec,
@@ -1786,6 +1873,8 @@ export async function reviewArtistSubmission(
     if (decision.songTitle) row.songTitle = decision.songTitle;
     if (decision.platform) row.platform = decision.platform;
     if (decision.contentLink) row.contentLink = decision.contentLink;
+    if (decision.objective !== undefined) row.objective = decision.objective;
+    if (decision.notes !== undefined) row.notes = decision.notes;
     row.approvedAt = approvedAt;
     row.baseViews = baseViews;
     row.liveRatePerSec = liveRatePerSec;
@@ -1819,6 +1908,9 @@ export async function reviewCreatorPost(
     title?: string;
     platform?: string;
     contentUrl?: string;
+    songOrCampaign?: string;
+    notes?: string;
+    syncApprovedAt?: string;
   },
 ) {
   const db = await readDb();
@@ -1826,7 +1918,9 @@ export async function reviewCreatorPost(
   if (!target) return null;
 
   const approvedAt =
-    decision.status === 'approved' ? target.approvedAt || new Date().toISOString() : undefined;
+    decision.status === 'approved'
+      ? decision.syncApprovedAt || target.approvedAt || new Date().toISOString()
+      : undefined;
   const baseViews =
     decision.status === 'approved'
       ? typeof decision.baseViews === 'number' && decision.baseViews >= 0
@@ -1839,9 +1933,11 @@ export async function reviewCreatorPost(
     decision.status === 'approved'
       ? typeof decision.liveRatePerSec === 'number' && decision.liveRatePerSec >= 0
         ? decision.liveRatePerSec
-        : target.liveRatePerSec > 0
+        : target.liveRatePerSec >= 0 && decision.syncApprovedAt
           ? target.liveRatePerSec
-          : 0.5
+          : target.liveRatePerSec > 0
+            ? target.liveRatePerSec
+            : 0.5
       : 0;
   const bonusEarningsUsd =
     decision.status === 'approved'
@@ -1866,6 +1962,9 @@ export async function reviewCreatorPost(
       title: decision.title || target.title,
       platform: decision.platform || target.platform,
       content_url: decision.contentUrl || target.contentUrl,
+      song_or_campaign:
+        decision.songOrCampaign !== undefined ? decision.songOrCampaign : target.songOrCampaign,
+      notes: decision.notes !== undefined ? decision.notes : target.notes,
       approved_at: approvedAt || null,
       base_views: baseViews,
       live_rate_per_sec: liveRatePerSec,
@@ -1890,6 +1989,8 @@ export async function reviewCreatorPost(
     if (decision.title) row.title = decision.title;
     if (decision.platform) row.platform = decision.platform;
     if (decision.contentUrl) row.contentUrl = decision.contentUrl;
+    if (decision.songOrCampaign !== undefined) row.songOrCampaign = decision.songOrCampaign;
+    if (decision.notes !== undefined) row.notes = decision.notes;
     row.approvedAt = approvedAt;
     row.baseViews = baseViews;
     row.liveRatePerSec = liveRatePerSec;
@@ -2158,6 +2259,16 @@ export async function adminUpdateCreatorAccount(
     accountStatus?: 'active' | 'suspended';
     adminDashboardNote?: string;
     stageName?: string;
+    fullName?: string;
+    email?: string;
+    country?: string;
+    city?: string;
+    whatsapp?: string;
+    bio?: string;
+    platforms?: string[];
+    categories?: string[];
+    languages?: string;
+    profileLinks?: string;
     payoutMethod?: string;
     payoutDetails?: string;
   },
@@ -2175,6 +2286,16 @@ export async function adminUpdateCreatorAccount(
       patch.admin_dashboard_note = updates.adminDashboardNote || null;
     }
     if (updates.stageName) patch.stage_name = updates.stageName;
+    if (updates.fullName) patch.full_name = updates.fullName;
+    if (updates.email) patch.email = updates.email.toLowerCase();
+    if (updates.country !== undefined) patch.country = updates.country;
+    if (updates.city !== undefined) patch.city = updates.city;
+    if (updates.whatsapp !== undefined) patch.whatsapp = updates.whatsapp;
+    if (updates.bio !== undefined) patch.bio = updates.bio;
+    if (updates.platforms !== undefined) patch.platforms = updates.platforms;
+    if (updates.categories !== undefined) patch.categories = updates.categories;
+    if (updates.languages !== undefined) patch.languages = updates.languages;
+    if (updates.profileLinks !== undefined) patch.profile_links = updates.profileLinks;
     if (updates.payoutMethod !== undefined) patch.payout_method = updates.payoutMethod;
     if (updates.payoutDetails !== undefined) patch.payout_details = updates.payoutDetails;
     const updated = await repo.updateCreatorAccount(creatorId, patch);
@@ -2195,6 +2316,16 @@ export async function adminUpdateCreatorAccount(
       creator.adminDashboardNote = updates.adminDashboardNote || undefined;
     }
     if (updates.stageName) creator.stageName = updates.stageName;
+    if (updates.fullName) creator.fullName = updates.fullName;
+    if (updates.email) creator.email = updates.email.toLowerCase();
+    if (updates.country !== undefined) creator.country = updates.country;
+    if (updates.city !== undefined) creator.city = updates.city;
+    if (updates.whatsapp !== undefined) creator.whatsapp = updates.whatsapp;
+    if (updates.bio !== undefined) creator.bio = updates.bio;
+    if (updates.platforms !== undefined) creator.platforms = updates.platforms;
+    if (updates.categories !== undefined) creator.categories = updates.categories;
+    if (updates.languages !== undefined) creator.languages = updates.languages;
+    if (updates.profileLinks !== undefined) creator.profileLinks = updates.profileLinks;
     if (updates.payoutMethod !== undefined) creator.payoutMethod = updates.payoutMethod;
     if (updates.payoutDetails !== undefined) creator.payoutDetails = updates.payoutDetails;
     writeLocalDb(db);
@@ -2208,6 +2339,11 @@ export async function adminUpdateArtistAccount(
     accountStatus?: 'active' | 'suspended';
     adminDashboardNote?: string;
     stageName?: string;
+    artistName?: string;
+    email?: string;
+    country?: string;
+    phoneOrWhatsapp?: string;
+    socialLinks?: string;
   },
 ) {
   const repo = await getRepo();
@@ -2220,6 +2356,11 @@ export async function adminUpdateArtistAccount(
       patch.admin_dashboard_note = updates.adminDashboardNote || null;
     }
     if (updates.stageName) patch.stage_name = updates.stageName;
+    if (updates.artistName) patch.artist_name = updates.artistName;
+    if (updates.email) patch.email = updates.email.toLowerCase();
+    if (updates.country !== undefined) patch.country = updates.country;
+    if (updates.phoneOrWhatsapp !== undefined) patch.phone_or_whatsapp = updates.phoneOrWhatsapp;
+    if (updates.socialLinks !== undefined) patch.social_links = updates.socialLinks;
     const updated = await repo.updateArtistAccount(artistId, patch);
     return updated ? sanitizeArtistProfile(updated) : null;
   }
@@ -2235,6 +2376,11 @@ export async function adminUpdateArtistAccount(
       artist.adminDashboardNote = updates.adminDashboardNote || undefined;
     }
     if (updates.stageName) artist.stageName = updates.stageName;
+    if (updates.artistName) artist.artistName = updates.artistName;
+    if (updates.email) artist.email = updates.email.toLowerCase();
+    if (updates.country !== undefined) artist.country = updates.country;
+    if (updates.phoneOrWhatsapp !== undefined) artist.phoneOrWhatsapp = updates.phoneOrWhatsapp;
+    if (updates.socialLinks !== undefined) artist.socialLinks = updates.socialLinks;
     writeLocalDb(db);
     return sanitizeArtistProfile(artist);
   });

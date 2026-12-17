@@ -53,9 +53,11 @@ import {
   reviewWithdrawalRequest,
   saveUploadedMedia,
   updateAdminSectionPost,
+  updateCategory,
   updateContactMessageRecord,
   updateCreatorProfile,
   updateFeaturedCreatorProfile,
+  updateMediaAssetMeta,
   updateNewsletterSubscriber,
   updateSiteContentConfig,
   upsertHomepageBanner,
@@ -75,6 +77,7 @@ import {
   requireAuth,
 } from './server/auth.js';
 import { askDobeAssistant } from './server/dobeAi.js';
+import { fetchVideoLinkMetrics } from './server/linkMetrics.js';
 import {
   EXTENSION_TO_MIME,
   MAX_VIDEO_BYTES,
@@ -856,6 +859,35 @@ async function createServer() {
     }
   });
 
+  app.patch('/api/admin/media/:id', requireAuth(['admin']), async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    try {
+      const id = String(req.params.id || '');
+      const updates: { originalFilename?: string; altText?: string } = {};
+      if (typeof req.body?.originalFilename === 'string') {
+        updates.originalFilename = cleanText(req.body.originalFilename, 160);
+      }
+      if (typeof req.body?.altText === 'string') {
+        updates.altText = cleanText(req.body.altText, 240);
+      }
+      const updated = await updateMediaAssetMeta(id, updates);
+      if (!updated) {
+        res.status(404).json({ error: 'Media asset not found.' });
+        return;
+      }
+      await logSecurityEvent({
+        eventType: 'media_updated',
+        actorRole: 'admin',
+        actorId: req.auth?.sub,
+        ipAddress: getClientIp(req),
+        path: req.path,
+        details: { assetId: id },
+      });
+      res.json({ ok: true, mediaAsset: updated });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   app.delete('/api/admin/media/:id', requireAuth(['admin']), async (req: AuthenticatedRequest, res: Response) => {
     try {
       const id = String(req.params.id || '');
@@ -887,6 +919,228 @@ async function createServer() {
     }
   });
 
+  app.post('/api/admin/fetch-link-metrics', requireAuth(['admin']), async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const rawUrl = cleanText(req.body?.url, 600);
+      if (!rawUrl) {
+        res.status(400).json({ error: 'Video URL is required.' });
+        return;
+      }
+      const metrics = await fetchVideoLinkMetrics(rawUrl, process.env.YOUTUBE_API_KEY);
+      await logSecurityEvent({
+        eventType: 'link_metrics_checked',
+        actorRole: 'admin',
+        actorId: req.auth?.sub,
+        ipAddress: getClientIp(req),
+        path: req.path,
+        details: {
+          platform: metrics.platform,
+          viewsAvailable: metrics.viewsAvailable,
+          source: metrics.source,
+        },
+      });
+      res.json({ ok: true, metrics });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to check video link.' });
+    }
+  });
+
+  app.post('/api/admin/sync-link-views', requireAuth(['admin']), async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const targetType = cleanText(req.body?.targetType, 40);
+      const id = cleanText(req.body?.id, 80);
+      const keepLiveRate = Boolean(req.body?.keepLiveRate);
+      const approveIfPending = Boolean(req.body?.approveIfPending);
+
+      if (!['artist_submission', 'creator_post', 'all'].includes(targetType)) {
+        res.status(400).json({ error: 'Invalid sync targetType.' });
+        return;
+      }
+
+      const overview = await getAdminOverviewData();
+      const nowIso = new Date().toISOString();
+
+      if (targetType === 'artist_submission') {
+        const sub = overview.artistSubmissions.find((s) => s.id === id);
+        if (!sub) {
+          res.status(404).json({ error: 'Artist submission not found.' });
+          return;
+        }
+        const metrics = await fetchVideoLinkMetrics(sub.contentLink, process.env.YOUTUBE_API_KEY);
+        if (!metrics.viewsAvailable || metrics.viewCount === null) {
+          res.json({ ok: false, synced: false, metrics, error: metrics.message });
+          return;
+        }
+        if (sub.status === 'rejected') {
+          res.status(400).json({ error: 'Declined links cannot be synced until moved to Pending or Approved.' });
+          return;
+        }
+        const nextStatus: ReviewStatus =
+          sub.status === 'approved' || approveIfPending ? 'approved' : sub.status;
+        if (nextStatus !== 'approved') {
+          res.json({
+            ok: false,
+            synced: false,
+            metrics,
+            error: `Fetched ${metrics.viewCount.toLocaleString()} live views. Approve this link first (or click Approve & Sync) to activate live tracking.`,
+          });
+          return;
+        }
+        const updated = await reviewArtistSubmission(sub.id, {
+          status: 'approved',
+          baseViews: metrics.viewCount,
+          liveRatePerSec: keepLiveRate ? sub.liveRatePerSec : 0,
+          syncApprovedAt: nowIso,
+        });
+        await logSecurityEvent({
+          eventType: 'link_views_synced',
+          actorRole: 'admin',
+          actorId: req.auth?.sub,
+          ipAddress: getClientIp(req),
+          path: req.path,
+          details: { targetType, id: sub.id, viewCount: metrics.viewCount, platform: metrics.platform },
+        });
+        res.json({ ok: true, synced: true, metrics, record: updated });
+        return;
+      }
+
+      if (targetType === 'creator_post') {
+        const post = overview.creatorPosts.find((p) => p.id === id);
+        if (!post) {
+          res.status(404).json({ error: 'Creator post not found.' });
+          return;
+        }
+        const metrics = await fetchVideoLinkMetrics(post.contentUrl, process.env.YOUTUBE_API_KEY);
+        if (!metrics.viewsAvailable || metrics.viewCount === null) {
+          res.json({ ok: false, synced: false, metrics, error: metrics.message });
+          return;
+        }
+        if (post.status === 'rejected') {
+          res.status(400).json({ error: 'Declined posts cannot be synced until moved to Pending or Approved.' });
+          return;
+        }
+        const nextStatus: ReviewStatus =
+          post.status === 'approved' || approveIfPending ? 'approved' : post.status;
+        if (nextStatus !== 'approved') {
+          res.json({
+            ok: false,
+            synced: false,
+            metrics,
+            error: `Fetched ${metrics.viewCount.toLocaleString()} live views. Approve this post first (or click Approve & Sync) to activate live tracking.`,
+          });
+          return;
+        }
+        const updated = await reviewCreatorPost(post.id, {
+          status: 'approved',
+          baseViews: metrics.viewCount,
+          liveRatePerSec: keepLiveRate ? post.liveRatePerSec : 0,
+          syncApprovedAt: nowIso,
+        });
+        await logSecurityEvent({
+          eventType: 'link_views_synced',
+          actorRole: 'admin',
+          actorId: req.auth?.sub,
+          ipAddress: getClientIp(req),
+          path: req.path,
+          details: { targetType, id: post.id, viewCount: metrics.viewCount, platform: metrics.platform },
+        });
+        res.json({ ok: true, synced: true, metrics, record: updated });
+        return;
+      }
+
+      // Batch sync all approved artist submissions & creator posts (up to 25 items)
+      const results: Array<{
+        targetType: 'artist_submission' | 'creator_post';
+        id: string;
+        title: string;
+        platform: string;
+        status: 'synced' | 'skipped' | 'failed';
+        viewCount: number | null;
+        message: string;
+      }> = [];
+      let syncedCount = 0;
+      let skippedCount = 0;
+      let failedCount = 0;
+
+      const targets = [
+        ...overview.artistSubmissions
+          .filter((s) => s.status === 'approved')
+          .map((s) => ({ type: 'artist_submission' as const, item: s, url: s.contentLink, title: s.songTitle })),
+        ...overview.creatorPosts
+          .filter((p) => p.status === 'approved')
+          .map((p) => ({ type: 'creator_post' as const, item: p, url: p.contentUrl, title: p.title })),
+      ].slice(0, 25);
+
+      for (const entry of targets) {
+        try {
+          const metrics = await fetchVideoLinkMetrics(entry.url, process.env.YOUTUBE_API_KEY);
+          if (!metrics.viewsAvailable || metrics.viewCount === null) {
+            skippedCount += 1;
+            results.push({
+              targetType: entry.type,
+              id: entry.item.id,
+              title: entry.title,
+              platform: metrics.platform,
+              status: 'skipped',
+              viewCount: null,
+              message: metrics.message,
+            });
+            continue;
+          }
+          if (entry.type === 'artist_submission') {
+            await reviewArtistSubmission(entry.item.id, {
+              status: 'approved',
+              baseViews: metrics.viewCount,
+              liveRatePerSec: keepLiveRate ? entry.item.liveRatePerSec : 0,
+              syncApprovedAt: nowIso,
+            });
+          } else {
+            await reviewCreatorPost(entry.item.id, {
+              status: 'approved',
+              baseViews: metrics.viewCount,
+              liveRatePerSec: keepLiveRate ? entry.item.liveRatePerSec : 0,
+              syncApprovedAt: nowIso,
+            });
+          }
+          syncedCount += 1;
+          results.push({
+            targetType: entry.type,
+            id: entry.item.id,
+            title: entry.title,
+            platform: metrics.platform,
+            status: 'synced',
+            viewCount: metrics.viewCount,
+            message: metrics.message,
+          });
+        } catch (err) {
+          failedCount += 1;
+          results.push({
+            targetType: entry.type,
+            id: entry.item.id,
+            title: entry.title,
+            platform: 'Unknown',
+            status: 'failed',
+            viewCount: null,
+            message: err instanceof Error ? err.message : 'Unable to fetch link.',
+          });
+        }
+      }
+
+      await logSecurityEvent({
+        eventType: 'link_views_batch_synced',
+        actorRole: 'admin',
+        actorId: req.auth?.sub,
+        ipAddress: getClientIp(req),
+        path: req.path,
+        details: { syncedCount, skippedCount, failedCount, totalChecked: targets.length },
+      });
+
+      res.json({ ok: true, syncedCount, skippedCount, failedCount, results });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to sync link views.' });
+    }
+  });
+
   app.post('/api/admin/categories', requireAuth(['admin']), async (req: AuthenticatedRequest, res: Response) => {
     try {
       const name = cleanText(req.body?.name, 80);
@@ -899,6 +1153,35 @@ async function createServer() {
       res.status(201).json({ ok: true, category });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to create category.' });
+    }
+  });
+
+  app.patch('/api/admin/categories/:id', requireAuth(['admin']), async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const id = String(req.params.id || '');
+      const updates: { name?: string; description?: string; sortOrder?: number } = {};
+      if (typeof req.body?.name === 'string') {
+        const cleanName = cleanText(req.body.name, 80);
+        if (!cleanName) {
+          res.status(400).json({ error: 'Category name cannot be empty.' });
+          return;
+        }
+        updates.name = cleanName;
+      }
+      if (typeof req.body?.description === 'string') {
+        updates.description = cleanText(req.body.description, 240);
+      }
+      if (typeof req.body?.sortOrder === 'number' && Number.isFinite(req.body.sortOrder)) {
+        updates.sortOrder = Math.round(req.body.sortOrder);
+      }
+      const category = await updateCategory(id, updates);
+      if (!category) {
+        res.status(404).json({ error: 'Category not found.' });
+        return;
+      }
+      res.json({ ok: true, category });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to update category.' });
     }
   });
 
@@ -964,6 +1247,78 @@ async function createServer() {
         sortOrder,
       });
       res.status(201).json({ ok: true, banner });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.patch('/api/admin/banners/:id', requireAuth(['admin']), async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    try {
+      const id = String(req.params.id || '');
+      const overview = await getAdminOverviewData();
+      const existing = (overview.homepageBanners || []).find((b) => b.id === id);
+      if (!existing) {
+        res.status(404).json({ error: 'Banner not found.' });
+        return;
+      }
+      const title =
+        typeof req.body?.title === 'string' && cleanText(req.body.title, 180)
+          ? cleanText(req.body.title, 180)
+          : existing.title;
+      const imageUrl =
+        typeof req.body?.imageUrl === 'string'
+          ? cleanText(req.body.imageUrl, 600)
+          : existing.imageUrl || '';
+      const videoUrl =
+        typeof req.body?.videoUrl === 'string'
+          ? cleanText(req.body.videoUrl, 600)
+          : existing.videoUrl || '';
+      const ctaUrl =
+        typeof req.body?.ctaUrl === 'string'
+          ? cleanText(req.body.ctaUrl, 400)
+          : existing.ctaUrl || '';
+
+      if (imageUrl && !isValidMediaUrl(imageUrl)) {
+        res.status(400).json({ error: 'Invalid banner image URL.' });
+        return;
+      }
+      if (videoUrl && !isValidMediaUrl(videoUrl)) {
+        res.status(400).json({ error: 'Invalid banner video URL.' });
+        return;
+      }
+      if (ctaUrl && !isValidLinkUrl(ctaUrl)) {
+        res.status(400).json({ error: 'Invalid CTA URL.' });
+        return;
+      }
+
+      const banner = await upsertHomepageBanner({
+        id,
+        bannerKey:
+          typeof req.body?.bannerKey === 'string' && cleanText(req.body.bannerKey, 80)
+            ? cleanText(req.body.bannerKey, 80)
+            : existing.bannerKey,
+        eyebrow:
+          typeof req.body?.eyebrow === 'string'
+            ? cleanText(req.body.eyebrow, 100) || undefined
+            : existing.eyebrow,
+        title,
+        subtitle:
+          typeof req.body?.subtitle === 'string'
+            ? cleanText(req.body.subtitle, 500) || undefined
+            : existing.subtitle,
+        ctaLabel:
+          typeof req.body?.ctaLabel === 'string'
+            ? cleanText(req.body.ctaLabel, 80) || undefined
+            : existing.ctaLabel,
+        ctaUrl: ctaUrl || undefined,
+        mediaAssetId: imageUrl ? existing.mediaAssetId : undefined,
+        imageUrl: imageUrl || undefined,
+        videoAssetId: videoUrl ? existing.videoAssetId : undefined,
+        videoUrl: videoUrl || undefined,
+        isActive: typeof req.body?.isActive === 'boolean' ? req.body.isActive : existing.isActive,
+        sortOrder: typeof req.body?.sortOrder === 'number' ? req.body.sortOrder : existing.sortOrder,
+      });
+      res.json({ ok: true, banner });
     } catch (err) {
       next(err);
     }
@@ -1149,7 +1504,10 @@ async function createServer() {
       if (typeof req.body?.primaryRole === 'string' && cleanText(req.body.primaryRole, 120)) {
         updates.primaryRole = cleanText(req.body.primaryRole, 120);
       }
-      if (Array.isArray(req.body?.categories)) updates.categories = cleanTextArray(req.body.categories, 8, 60);
+      if (Array.isArray(req.body?.categories)) {
+        const cats = cleanTextArray(req.body.categories, 8, 60);
+        if (cats.length > 0) updates.categories = cats;
+      }
       if (typeof req.body?.mediaAssetId === 'string') updates.mediaAssetId = cleanText(req.body.mediaAssetId, 80);
       if (typeof req.body?.imageUrl === 'string') {
         const imageUrl = cleanText(req.body.imageUrl, 500);
@@ -1159,11 +1517,32 @@ async function createServer() {
         }
         updates.imageUrl = imageUrl;
       }
+      if (
+        typeof req.body?.portraitTone === 'string' &&
+        ['gold', 'cobalt', 'ember', 'stone'].includes(req.body.portraitTone)
+      ) {
+        updates.portraitTone = req.body.portraitTone;
+      }
+      if (typeof req.body?.countryLabel === 'string') updates.countryLabel = cleanText(req.body.countryLabel, 160);
+      if (typeof req.body?.audienceStatsLabel === 'string') {
+        updates.audienceStatsLabel = cleanText(req.body.audienceStatsLabel, 200);
+      }
+      if (typeof req.body?.languagesLabel === 'string') updates.languagesLabel = cleanText(req.body.languagesLabel, 160);
+      if (typeof req.body?.previousCampaignsLabel === 'string') {
+        updates.previousCampaignsLabel = cleanText(req.body.previousCampaignsLabel, 200);
+      }
       if (typeof req.body?.portfolioSummary === 'string') {
         updates.portfolioSummary = cleanText(req.body.portfolioSummary, 800);
       }
       if (Array.isArray(req.body?.availableFormats)) {
-        updates.availableFormats = cleanTextArray(req.body.availableFormats, 8, 120);
+        const fmts = cleanTextArray(req.body.availableFormats, 8, 120);
+        if (fmts.length > 0) updates.availableFormats = fmts;
+      }
+      if (typeof req.body?.safeguardingNote === 'string') {
+        updates.safeguardingNote = cleanText(req.body.safeguardingNote, 400);
+      }
+      if (typeof req.body?.disclaimer === 'string' && cleanText(req.body.disclaimer, 400)) {
+        updates.disclaimer = cleanText(req.body.disclaimer, 400);
       }
       const updated = await updateFeaturedCreatorProfile(id, updates);
       if (!updated) {
@@ -1371,6 +1750,8 @@ async function createServer() {
       const songTitle = typeof req.body.songTitle === 'string' ? cleanText(req.body.songTitle, 160) : undefined;
       const platform = typeof req.body.platform === 'string' ? cleanText(req.body.platform, 80) : undefined;
       const contentLink = typeof req.body.contentLink === 'string' ? cleanText(req.body.contentLink, 400) : undefined;
+      const objective = typeof req.body.objective === 'string' ? cleanText(req.body.objective, 180) : undefined;
+      const notes = typeof req.body.notes === 'string' ? cleanText(req.body.notes, 600) : undefined;
       if (contentLink && !isValidHttpUrl(contentLink)) {
         res.status(400).json({ error: 'Content link must begin with http:// or https://.' });
         return;
@@ -1384,6 +1765,9 @@ async function createServer() {
         songTitle: songTitle || undefined,
         platform: platform || undefined,
         contentLink: contentLink || undefined,
+        objective,
+        notes,
+        syncApprovedAt: typeof req.body.baseViews === 'number' ? new Date().toISOString() : undefined,
       });
       if (!updated) {
         res.status(404).json({ error: 'Artist submission not found.' });
@@ -1424,6 +1808,8 @@ async function createServer() {
       const title = typeof req.body.title === 'string' ? cleanText(req.body.title, 160) : undefined;
       const platform = typeof req.body.platform === 'string' ? cleanText(req.body.platform, 60) : undefined;
       const contentUrl = typeof req.body.contentUrl === 'string' ? cleanText(req.body.contentUrl, 400) : undefined;
+      const songOrCampaign = typeof req.body.songOrCampaign === 'string' ? cleanText(req.body.songOrCampaign, 180) : undefined;
+      const notes = typeof req.body.notes === 'string' ? cleanText(req.body.notes, 600) : undefined;
       if (contentUrl && !isValidHttpUrl(contentUrl)) {
         res.status(400).json({ error: 'Content URL must begin with http:// or https://.' });
         return;
@@ -1439,6 +1825,9 @@ async function createServer() {
         title: title || undefined,
         platform: platform || undefined,
         contentUrl: contentUrl || undefined,
+        songOrCampaign,
+        notes,
+        syncApprovedAt: typeof req.body.baseViews === 'number' ? new Date().toISOString() : undefined,
       });
       if (!updated) {
         res.status(404).json({ error: 'Creator post not found.' });
@@ -1479,6 +1868,30 @@ async function createServer() {
       if (typeof req.body?.stageName === 'string' && cleanText(req.body.stageName, 120)) {
         updates.stageName = cleanText(req.body.stageName, 120);
       }
+      if (typeof req.body?.fullName === 'string' && cleanText(req.body.fullName, 120)) {
+        updates.fullName = cleanText(req.body.fullName, 120);
+      }
+      if (typeof req.body?.email === 'string') {
+        const nextEmail = cleanText(req.body.email, 160).toLowerCase();
+        if (!EMAIL_REGEX.test(nextEmail)) {
+          res.status(400).json({ error: 'Please enter a valid creator email address.' });
+          return;
+        }
+        const ov = await getAdminOverviewData();
+        if (ov.creators.some((c) => c.id !== id && c.email.toLowerCase() === nextEmail)) {
+          res.status(400).json({ error: 'Another creator account already uses that email.' });
+          return;
+        }
+        updates.email = nextEmail;
+      }
+      if (typeof req.body?.country === 'string') updates.country = cleanText(req.body.country, 80);
+      if (typeof req.body?.city === 'string') updates.city = cleanText(req.body.city, 80);
+      if (typeof req.body?.whatsapp === 'string') updates.whatsapp = cleanText(req.body.whatsapp, 60);
+      if (typeof req.body?.bio === 'string') updates.bio = cleanText(req.body.bio, 800);
+      if (Array.isArray(req.body?.platforms)) updates.platforms = cleanTextArray(req.body.platforms, 10, 60);
+      if (Array.isArray(req.body?.categories)) updates.categories = cleanTextArray(req.body.categories, 10, 60);
+      if (typeof req.body?.languages === 'string') updates.languages = cleanText(req.body.languages, 160);
+      if (typeof req.body?.profileLinks === 'string') updates.profileLinks = cleanText(req.body.profileLinks, 500);
       if (typeof req.body?.payoutMethod === 'string') {
         updates.payoutMethod = cleanText(req.body.payoutMethod, 80);
       }
@@ -1521,6 +1934,29 @@ async function createServer() {
       }
       if (typeof req.body?.stageName === 'string' && cleanText(req.body.stageName, 120)) {
         updates.stageName = cleanText(req.body.stageName, 120);
+      }
+      if (typeof req.body?.artistName === 'string' && cleanText(req.body.artistName, 120)) {
+        updates.artistName = cleanText(req.body.artistName, 120);
+      }
+      if (typeof req.body?.email === 'string') {
+        const nextEmail = cleanText(req.body.email, 160).toLowerCase();
+        if (!EMAIL_REGEX.test(nextEmail)) {
+          res.status(400).json({ error: 'Please enter a valid artist email address.' });
+          return;
+        }
+        const ov = await getAdminOverviewData();
+        if (ov.artists.some((a) => a.id !== id && a.email.toLowerCase() === nextEmail)) {
+          res.status(400).json({ error: 'Another artist account already uses that email.' });
+          return;
+        }
+        updates.email = nextEmail;
+      }
+      if (typeof req.body?.country === 'string') updates.country = cleanText(req.body.country, 80);
+      if (typeof req.body?.phoneOrWhatsapp === 'string') {
+        updates.phoneOrWhatsapp = cleanText(req.body.phoneOrWhatsapp, 60);
+      }
+      if (typeof req.body?.socialLinks === 'string') {
+        updates.socialLinks = cleanText(req.body.socialLinks, 500);
       }
       const updated = await adminUpdateArtistAccount(id, updates);
       if (!updated) {

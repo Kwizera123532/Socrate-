@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  Activity,
   Calculator,
   CheckCircle2,
   Clock,
@@ -13,6 +14,7 @@ import {
   FolderOpen,
   Image as ImageIcon,
   KeyRound,
+  Link2,
   Lock,
   LogOut,
   Mail,
@@ -167,6 +169,22 @@ interface AdminOverviewData {
   }>;
 }
 
+interface LinkMetricsResult {
+  ok: boolean;
+  url: string;
+  normalizedUrl: string;
+  platform: string;
+  videoId?: string;
+  title?: string;
+  authorName?: string;
+  thumbnailUrl?: string;
+  viewCount: number | null;
+  viewsAvailable: boolean;
+  source: string;
+  fetchedAt: string;
+  message: string;
+}
+
 type AdminTab =
   | 'artist_links'
   | 'creator_posts'
@@ -176,6 +194,25 @@ type AdminTab =
   | 'artists'
   | 'inquiries'
   | 'security';
+
+type InspectorCollectionKey =
+  | 'artistSubmissions'
+  | 'creatorPosts'
+  | 'creators'
+  | 'artists'
+  | 'withdrawalRequests'
+  | 'payouts'
+  | 'sectionPosts'
+  | 'homepageBanners'
+  | 'featuredCreators'
+  | 'categories'
+  | 'mediaAssets'
+  | 'contactMessages'
+  | 'newsletterSubscribers'
+  | 'sponsorshipInquiries'
+  | 'industryPartners'
+  | 'collaborationRequests'
+  | 'securityLogs';
 
 type PageEditorKey = keyof SitePagesConfig;
 
@@ -270,7 +307,11 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
     songTitle: '',
     platform: '',
     contentLink: '',
+    baseViews: '0',
     liveRatePerSec: '0.4',
+    objective: '',
+    notes: '',
+    adminNote: '',
   });
 
   const [editingPostId, setEditingPostId] = useState<string | null>(null);
@@ -278,10 +319,38 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
     title: '',
     platform: '',
     contentUrl: '',
+    baseViews: '0',
     bonusEarningsUsd: '3',
     liveRatePerSec: '0.5',
     earningPer1kViewsUsd: '1.5',
+    songOrCampaign: '',
+    notes: '',
+    adminNote: '',
   });
+
+  // Live Video Link View Checker & Auto-Sync
+  const [linkCheckUrl, setLinkCheckUrl] = useState('');
+  const [checkingLink, setCheckingLink] = useState(false);
+  const [checkedMetrics, setCheckedMetrics] = useState<LinkMetricsResult | null>(null);
+  const [applyTarget, setApplyTarget] = useState('');
+  const [applyingMetrics, setApplyingMetrics] = useState(false);
+  const [syncingRowId, setSyncingRowId] = useState<string | null>(null);
+  const [batchSyncing, setBatchSyncing] = useState(false);
+  const [autoSyncLive, setAutoSyncLive] = useState(false);
+  const [batchSyncSummary, setBatchSyncSummary] = useState<{
+    syncedCount: number;
+    skippedCount: number;
+    failedCount: number;
+    results: Array<{
+      targetType: string;
+      id: string;
+      title: string;
+      platform: string;
+      status: string;
+      viewCount: number | null;
+      message: string;
+    }>;
+  } | null>(null);
 
   // CMS Site Config Editor State
   const [siteForm, setSiteForm] = useState<SiteContentConfig>(DEFAULT_SITE_CONFIG);
@@ -370,6 +439,26 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
   const [savingBanner, setSavingBanner] = useState(false);
   const [mediaFilter, setMediaFilter] = useState<'all' | 'image' | 'video'>('all');
 
+  const [editingMediaId, setEditingMediaId] = useState<string | null>(null);
+  const [mediaMetaForm, setMediaMetaForm] = useState({ originalFilename: '', altText: '' });
+
+  const [editingCategoryId, setEditingCategoryId] = useState<string | null>(null);
+  const [categoryEditForm, setCategoryEditForm] = useState({ name: '', description: '' });
+
+  const [editingBannerId, setEditingBannerId] = useState<string | null>(null);
+  const [bannerEditForm, setBannerEditForm] = useState({
+    bannerKey: '',
+    eyebrow: '',
+    title: '',
+    subtitle: '',
+    imageUrl: '',
+    videoUrl: '',
+    ctaLabel: '',
+    ctaUrl: '',
+    sortOrder: '0',
+    isActive: true,
+  });
+
   // Featured Creators Manager State
   const [newFeaturedCreator, setNewFeaturedCreator] = useState({
     name: '',
@@ -377,16 +466,27 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
     portraitTone: 'gold' as 'gold' | 'cobalt' | 'ember' | 'stone',
     imageUrl: '',
     portfolioSummary: '',
+    categoriesText: '',
+    availableFormatsText: '',
   });
   const [creatingFeatured, setCreatingFeatured] = useState(false);
+  const [expandedFeaturedId, setExpandedFeaturedId] = useState<string | null>(null);
   const [featuredDrafts, setFeaturedDrafts] = useState<
     Record<
       string,
       {
         name: string;
         primaryRole: string;
+        portraitTone: 'gold' | 'cobalt' | 'ember' | 'stone';
         imageUrl: string;
         portfolioSummary: string;
+        categoriesText: string;
+        availableFormatsText: string;
+        countryLabel: string;
+        audienceStatsLabel: string;
+        languagesLabel: string;
+        previousCampaignsLabel: string;
+        safeguardingNote: string;
       }
     >
   >({});
@@ -425,6 +525,29 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
       }
     >
   >({});
+  const [editingCreatorProfileId, setEditingCreatorProfileId] = useState<string | null>(null);
+  const [creatorProfileForm, setCreatorProfileForm] = useState({
+    stageName: '',
+    fullName: '',
+    email: '',
+    country: '',
+    city: '',
+    whatsapp: '',
+    languages: '',
+    platformsText: '',
+    categoriesText: '',
+    bio: '',
+    profileLinks: '',
+  });
+  const [editingArtistProfileId, setEditingArtistProfileId] = useState<string | null>(null);
+  const [artistProfileForm, setArtistProfileForm] = useState({
+    stageName: '',
+    artistName: '',
+    email: '',
+    country: '',
+    phoneOrWhatsapp: '',
+    socialLinks: '',
+  });
   const [calcForm, setCalcForm] = useState({
     creatorId: '',
     views: '10000',
@@ -437,6 +560,15 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
     'all' | 'contact' | 'newsletter' | 'sponsor' | 'partner' | 'collaboration'
   >('all');
   const [inboxSearch, setInboxSearch] = useState('');
+
+  // Security Audit Trail & Full Platform Inspector State
+  const [auditSearch, setAuditSearch] = useState('');
+  const [auditEventFilter, setAuditEventFilter] = useState('all');
+  const [expandedAuditId, setExpandedAuditId] = useState<string | null>(null);
+  const [inspectorCollection, setInspectorCollection] =
+    useState<InspectorCollectionKey>('artistSubmissions');
+  const [inspectorSearch, setInspectorSearch] = useState('');
+  const [expandedInspectorId, setExpandedInspectorId] = useState<string | null>(null);
 
   useEffect(() => {
     fetch('/api/admin/setup-status')
@@ -671,10 +803,204 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
     }
   };
 
+  const handleCheckLinkMetrics = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (!token || !linkCheckUrl.trim()) {
+      showError('Paste a video link (YouTube, Vimeo, Dailymotion, TikTok, etc.) first.');
+      return;
+    }
+    setCheckingLink(true);
+    try {
+      const res = await fetch('/api/admin/fetch-link-metrics', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ url: linkCheckUrl.trim() }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Unable to inspect video link.');
+      setCheckedMetrics(data.metrics);
+      if (data.metrics?.viewsAvailable && typeof data.metrics.viewCount === 'number') {
+        showSuccess(
+          `Live views fetched from ${data.metrics.platform}: ${data.metrics.viewCount.toLocaleString()} views.`,
+        );
+      } else {
+        showSuccess(
+          data.metrics?.message || 'Link verified. Platform blocks public automated view counts.',
+        );
+      }
+    } catch (err) {
+      showError(err instanceof Error ? err.message : 'Unable to check video link.');
+    } finally {
+      setCheckingLink(false);
+    }
+  };
+
+  const handleApplyCheckedMetricsToRow = async () => {
+    if (!token || !overview || !checkedMetrics || !applyTarget) return;
+    const [kind, rowId] = applyTarget.split(':');
+    setApplyingMetrics(true);
+    try {
+      if (kind === 'artist') {
+        const sub = overview.artistSubmissions.find((s) => s.id === rowId);
+        if (!sub) throw new Error('Selected artist submission not found.');
+        const res = await fetch(`/api/admin/artist-submissions/${sub.id}`, {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            status: sub.status === 'pending_review' ? 'approved' : sub.status,
+            contentLink: checkedMetrics.normalizedUrl || sub.contentLink,
+            platform: checkedMetrics.platform || sub.platform,
+            ...(checkedMetrics.viewsAvailable && checkedMetrics.viewCount !== null
+              ? { baseViews: checkedMetrics.viewCount, liveRatePerSec: 0 }
+              : {}),
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Unable to apply live link metrics.');
+        showSuccess(
+          checkedMetrics.viewsAvailable && checkedMetrics.viewCount !== null
+            ? `Applied ${checkedMetrics.viewCount.toLocaleString()} live views to "${sub.songTitle}".`
+            : `Updated link for "${sub.songTitle}" (${checkedMetrics.platform}).`,
+        );
+      } else if (kind === 'post') {
+        const post = overview.creatorPosts.find((p) => p.id === rowId);
+        if (!post) throw new Error('Selected creator post not found.');
+        const res = await fetch(`/api/admin/creator-posts/${post.id}`, {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            status: post.status === 'pending_review' ? 'approved' : post.status,
+            contentUrl: checkedMetrics.normalizedUrl || post.contentUrl,
+            platform: checkedMetrics.platform || post.platform,
+            ...(checkedMetrics.viewsAvailable && checkedMetrics.viewCount !== null
+              ? { baseViews: checkedMetrics.viewCount, liveRatePerSec: 0 }
+              : {}),
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Unable to apply live link metrics.');
+        showSuccess(
+          checkedMetrics.viewsAvailable && checkedMetrics.viewCount !== null
+            ? `Applied ${checkedMetrics.viewCount.toLocaleString()} live views to "${post.title}".`
+            : `Updated link for "${post.title}" (${checkedMetrics.platform}).`,
+        );
+      }
+      fetchOverview();
+    } catch (err) {
+      showError(err instanceof Error ? err.message : 'Unable to apply metrics.');
+    } finally {
+      setApplyingMetrics(false);
+    }
+  };
+
+  const handleSyncSingleLink = async (
+    targetType: 'artist_submission' | 'creator_post',
+    id: string,
+    approveIfPending: boolean,
+  ) => {
+    if (!token) return;
+    setSyncingRowId(id);
+    try {
+      const res = await fetch('/api/admin/sync-link-views', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          targetType,
+          id,
+          keepLiveRate: false,
+          approveIfPending,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.synced) {
+        showError(data.error || data.metrics?.message || 'Live view sync unavailable for this link.');
+        return;
+      }
+      const views = typeof data.metrics?.viewCount === 'number' ? data.metrics.viewCount.toLocaleString() : 'updated';
+      showSuccess(`Synced live count (${views} views) from ${data.metrics?.platform || 'source'}.`);
+      fetchOverview();
+    } catch (err) {
+      showError(err instanceof Error ? err.message : 'Failed to sync link views.');
+    } finally {
+      setSyncingRowId(null);
+    }
+  };
+
+  const handleBatchSyncLinks = useCallback(
+    async (silent = false) => {
+      if (!token) return;
+      if (!silent) setBatchSyncing(true);
+      try {
+        const res = await fetch('/api/admin/sync-link-views', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ targetType: 'all', keepLiveRate: false }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          if (!silent) showError(data.error || 'Batch link sync failed.');
+          return;
+        }
+        setBatchSyncSummary({
+          syncedCount: data.syncedCount ?? 0,
+          skippedCount: data.skippedCount ?? 0,
+          failedCount: data.failedCount ?? 0,
+          results: Array.isArray(data.results) ? data.results : [],
+        });
+        if (!silent) {
+          showSuccess(
+            `Live sync complete: ${data.syncedCount ?? 0} synced, ${data.skippedCount ?? 0} skipped (platform blocks auto-count), ${data.failedCount ?? 0} failed.`,
+          );
+        }
+        fetchOverview();
+      } catch (err) {
+        if (!silent) {
+          showError(err instanceof Error ? err.message : 'Batch live sync failed.');
+        }
+      } finally {
+        if (!silent) setBatchSyncing(false);
+      }
+    },
+    [token, fetchOverview, showError, showSuccess],
+  );
+
+  useEffect(() => {
+    if (!token || !autoSyncLive) return;
+    handleBatchSyncLinks(true);
+    const intervalId = window.setInterval(() => {
+      handleBatchSyncLinks(true);
+    }, 30000);
+    return () => window.clearInterval(intervalId);
+  }, [token, autoSyncLive, handleBatchSyncLinks]);
+
   const handleReviewArtistLink = async (
     id: string,
     status: ReviewStatus,
-    extra?: { songTitle?: string; platform?: string; contentLink?: string; liveRatePerSec?: number },
+    extra?: {
+      songTitle?: string;
+      platform?: string;
+      contentLink?: string;
+      baseViews?: number;
+      liveRatePerSec?: number;
+      objective?: string;
+      notes?: string;
+      adminNote?: string;
+    },
   ) => {
     if (!token) return;
     const res = await fetch(`/api/admin/artist-submissions/${id}`, {
@@ -685,7 +1011,7 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
       },
       body: JSON.stringify({
         status,
-        adminNote: noteInputs[id] || undefined,
+        adminNote: extra?.adminNote !== undefined ? extra.adminNote : noteInputs[id] || undefined,
         ...extra,
       }),
     });
@@ -693,10 +1019,10 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
     if (res.ok) {
       showSuccess(
         status === 'approved'
-          ? 'Success: Artist link approved. Live counting is now active.'
+          ? 'Success: Artist link updated & live counting active.'
           : status === 'rejected'
             ? 'Success: Artist link declined.'
-            : 'Success: Artist link moved back to Pending Review.',
+            : 'Success: Artist link moved to Pending Review.',
       );
       setEditingArtistId(null);
       fetchOverview();
@@ -726,9 +1052,13 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
       title?: string;
       platform?: string;
       contentUrl?: string;
+      baseViews?: number;
       bonusEarningsUsd?: number;
       liveRatePerSec?: number;
       earningPer1kViewsUsd?: number;
+      songOrCampaign?: string;
+      notes?: string;
+      adminNote?: string;
     },
   ) => {
     if (!token) return;
@@ -740,7 +1070,7 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
       },
       body: JSON.stringify({
         status,
-        adminNote: noteInputs[id] || undefined,
+        adminNote: extra?.adminNote !== undefined ? extra.adminNote : noteInputs[id] || undefined,
         ...extra,
       }),
     });
@@ -748,7 +1078,7 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
     if (res.ok) {
       showSuccess(
         status === 'approved'
-          ? 'Success: Creator post approved. Live counts and earnings are active.'
+          ? 'Success: Creator post updated & live earnings active.'
           : status === 'rejected'
             ? 'Success: Creator post declined.'
             : 'Success: Creator post set to Pending Review.',
@@ -792,6 +1122,7 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
     kind: 'collaboration' | 'partner' | 'sponsor',
     id: string,
     status: ReviewStatus,
+    adminNote?: string,
   ) => {
     if (!token) return;
     const res = await fetch(`/api/admin/inquiries/${kind}/${id}`, {
@@ -800,11 +1131,14 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
         'Content-Type': 'application/json',
         Authorization: `Bearer ${token}`,
       },
-      body: JSON.stringify({ status }),
+      body: JSON.stringify({
+        status,
+        adminNote: adminNote !== undefined ? adminNote : noteInputs[`inq-${id}`],
+      }),
     });
     if (res.ok) {
       showSuccess(
-        `Success: Inquiry marked as ${status === 'approved' ? 'Approved' : status === 'rejected' ? 'Declined' : 'Pending Review'}.`,
+        `Success: Inquiry saved (${status === 'approved' ? 'Approved' : status === 'rejected' ? 'Declined' : 'Pending Review'}).`,
       );
       fetchOverview();
     } else {
@@ -1002,6 +1336,43 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
     }
   };
 
+  const handleSaveCategoryEdits = async (id: string) => {
+    if (!token) return;
+    const res = await fetch(`/api/admin/categories/${id}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        name: categoryEditForm.name,
+        description: categoryEditForm.description,
+      }),
+    });
+    const data = await res.json();
+    if (res.ok) {
+      setEditingCategoryId(null);
+      showSuccess(`Success: Updated category "${data.category?.name || categoryEditForm.name}".`);
+      fetchOverview();
+    } else {
+      showError(data.error || 'Unable to update category.');
+    }
+  };
+
+  const handleDeleteCategory = async (id: string) => {
+    if (!token) return;
+    const res = await fetch(`/api/admin/categories/${id}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (res.ok) {
+      showSuccess('Success: Category deleted.');
+      fetchOverview();
+    } else {
+      showError('Unable to delete category.');
+    }
+  };
+
   const handleSaveBanner = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!token) return;
@@ -1035,6 +1406,38 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
       showError(err instanceof Error ? err.message : 'Unable to save banner.');
     } finally {
       setSavingBanner(false);
+    }
+  };
+
+  const handleSaveBannerEdits = async (id: string) => {
+    if (!token) return;
+    const res = await fetch(`/api/admin/banners/${id}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        bannerKey: bannerEditForm.bannerKey,
+        eyebrow: bannerEditForm.eyebrow,
+        title: bannerEditForm.title,
+        subtitle: bannerEditForm.subtitle,
+        imageUrl: bannerEditForm.imageUrl,
+        videoUrl: bannerEditForm.videoUrl,
+        ctaLabel: bannerEditForm.ctaLabel,
+        ctaUrl: bannerEditForm.ctaUrl,
+        sortOrder: Number(bannerEditForm.sortOrder) || 0,
+        isActive: bannerEditForm.isActive,
+      }),
+    });
+    const data = await res.json();
+    if (res.ok) {
+      setEditingBannerId(null);
+      showSuccess('Success: Homepage banner updated.');
+      onSiteContentUpdated?.();
+      fetchOverview();
+    } else {
+      showError(data.error || 'Unable to update homepage banner.');
     }
   };
 
@@ -1072,6 +1475,26 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
     }
   };
 
+  const handleSaveMediaMeta = async (id: string) => {
+    if (!token) return;
+    const res = await fetch(`/api/admin/media/${id}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(mediaMetaForm),
+    });
+    const data = await res.json();
+    if (res.ok) {
+      setEditingMediaId(null);
+      showSuccess('Success: Media asset details updated.');
+      fetchOverview();
+    } else {
+      showError(data.error || 'Unable to update media metadata.');
+    }
+  };
+
   const handleDeleteMediaAsset = async (asset: MediaAssetItem, force = false) => {
     if (!token) return;
     const res = await fetch(`/api/admin/media/${asset.id}${force ? '?force=true' : ''}`, {
@@ -1092,13 +1515,29 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
     if (!token) return;
     setCreatingFeatured(true);
     try {
+      const categories = newFeaturedCreator.categoriesText
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const availableFormats = newFeaturedCreator.availableFormatsText
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
       const res = await fetch('/api/admin/featured-creators', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify(newFeaturedCreator),
+        body: JSON.stringify({
+          name: newFeaturedCreator.name,
+          primaryRole: newFeaturedCreator.primaryRole,
+          portraitTone: newFeaturedCreator.portraitTone,
+          imageUrl: newFeaturedCreator.imageUrl,
+          portfolioSummary: newFeaturedCreator.portfolioSummary,
+          ...(categories.length > 0 ? { categories } : {}),
+          ...(availableFormats.length > 0 ? { availableFormats } : {}),
+        }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Unable to add featured creator.');
@@ -1108,6 +1547,8 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
         portraitTone: 'gold',
         imageUrl: '',
         portfolioSummary: '',
+        categoriesText: '',
+        availableFormatsText: '',
       });
       showSuccess('Success: Featured creator added with photo & description live!');
       onSiteContentUpdated?.();
@@ -1124,20 +1565,50 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
     const draft = featuredDrafts[creator.id] || {
       name: creator.name,
       primaryRole: creator.primaryRole,
+      portraitTone: creator.portraitTone || 'gold',
       imageUrl: creator.imageUrl || '',
       portfolioSummary: creator.portfolioSummary,
+      categoriesText: (creator.categories || []).join(', '),
+      availableFormatsText: (creator.availableFormats || []).join(', '),
+      countryLabel: creator.countryLabel || '',
+      audienceStatsLabel: creator.audienceStatsLabel || '',
+      languagesLabel: creator.languagesLabel || '',
+      previousCampaignsLabel: creator.previousCampaignsLabel || '',
+      safeguardingNote: creator.safeguardingNote || '',
     };
+    const categories = draft.categoriesText
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const availableFormats = draft.availableFormatsText
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+
     const res = await fetch(`/api/admin/featured-creators/${creator.id}`, {
       method: 'PATCH',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${token}`,
       },
-      body: JSON.stringify(draft),
+      body: JSON.stringify({
+        name: draft.name,
+        primaryRole: draft.primaryRole,
+        portraitTone: draft.portraitTone,
+        imageUrl: draft.imageUrl,
+        portfolioSummary: draft.portfolioSummary,
+        categories,
+        availableFormats,
+        countryLabel: draft.countryLabel,
+        audienceStatsLabel: draft.audienceStatsLabel,
+        languagesLabel: draft.languagesLabel,
+        previousCampaignsLabel: draft.previousCampaignsLabel,
+        safeguardingNote: draft.safeguardingNote,
+      }),
     });
     const data = await res.json();
     if (res.ok) {
-      showSuccess(`Success: Updated "${draft.name}" photo & details live.`);
+      showSuccess(`Success: Updated "${draft.name}" profile & photo live.`);
       onSiteContentUpdated?.();
       fetchOverview();
     } else {
@@ -1282,6 +1753,73 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
       fetchOverview();
     } else {
       showError(data.error || 'Unable to update artist account.');
+    }
+  };
+
+  const handleSaveCreatorProfile = async (creatorId: string) => {
+    if (!token) return;
+    const platforms = creatorProfileForm.platformsText
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const categories = creatorProfileForm.categoriesText
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const res = await fetch(`/api/admin/creators/${creatorId}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        stageName: creatorProfileForm.stageName,
+        fullName: creatorProfileForm.fullName,
+        email: creatorProfileForm.email,
+        country: creatorProfileForm.country,
+        city: creatorProfileForm.city,
+        whatsapp: creatorProfileForm.whatsapp,
+        languages: creatorProfileForm.languages,
+        platforms,
+        categories,
+        bio: creatorProfileForm.bio,
+        profileLinks: creatorProfileForm.profileLinks,
+      }),
+    });
+    const data = await res.json();
+    if (res.ok) {
+      setEditingCreatorProfileId(null);
+      showSuccess(`Success: Updated creator profile for ${creatorProfileForm.stageName}.`);
+      fetchOverview();
+    } else {
+      showError(data.error || 'Unable to update creator profile.');
+    }
+  };
+
+  const handleSaveArtistProfile = async (artistId: string) => {
+    if (!token) return;
+    const res = await fetch(`/api/admin/artists/${artistId}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        stageName: artistProfileForm.stageName,
+        artistName: artistProfileForm.artistName,
+        email: artistProfileForm.email,
+        country: artistProfileForm.country,
+        phoneOrWhatsapp: artistProfileForm.phoneOrWhatsapp,
+        socialLinks: artistProfileForm.socialLinks,
+      }),
+    });
+    const data = await res.json();
+    if (res.ok) {
+      setEditingArtistProfileId(null);
+      showSuccess(`Success: Updated artist profile for ${artistProfileForm.stageName}.`);
+      fetchOverview();
+    } else {
+      showError(data.error || 'Unable to update artist profile.');
     }
   };
 
@@ -1614,7 +2152,7 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                 'inquiries',
                 `Messages & Sponsors (${overview.contactMessages.length + (overview.newsletterSubscribers?.length || 0) + overview.sponsorshipInquiries.length + overview.industryPartners.length + overview.collaborationRequests.length})`,
               ],
-              ['security', 'Password & Security'],
+              ['security', 'Inspector & Security'],
             ] as [AdminTab, string][]
           ).map(([tabKey, label]) => (
             <button
@@ -1632,367 +2170,855 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
           ))}
         </div>
 
-        {/* TAB 1: ARTIST LINKS REVIEW */}
+        {/* TAB 1: ARTIST LINKS REVIEW & LIVE LINK SYNC */}
         {activeTab === 'artist_links' && (
-          <div className="rounded-2xl border border-white/10 bg-[#0B0C10] p-6 space-y-4">
-            <h2 className="font-display text-xl font-bold">Artist Content Links Queue</h2>
-            {overview.artistSubmissions.length === 0 ? (
-              <p className="text-sm text-white/60 py-8 text-center">No artist links submitted yet.</p>
-            ) : (
-              <div className="divide-y divide-white/10">
-                {overview.artistSubmissions.map((sub) => {
-                  const isEditing = editingArtistId === sub.id;
-                  return (
-                    <div key={sub.id} className="py-5 space-y-3">
-                      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-                        <div className="space-y-1.5 min-w-0">
-                          <div className="flex flex-wrap items-center gap-2 text-xs">
-                            <span className="font-mono text-white/50">{sub.referenceId}</span>
-                            <span>·</span>
-                            <span className="font-semibold text-white">{sub.artistStageName}</span>
-                            <span>·</span>
-                            <span className="text-white/65">{sub.platform}</span>
-                            <span>·</span>
-                            <span
-                              className={`font-semibold ${
-                                sub.status === 'approved'
-                                  ? 'text-[#25F4EE]'
-                                  : sub.status === 'rejected'
-                                    ? 'text-[#FE2C55]'
-                                    : 'text-amber-300'
-                              }`}
-                            >
-                              {sub.status === 'approved'
-                                ? `Approved · ${sub.liveViews.toLocaleString()} live views`
-                                : sub.status === 'rejected'
-                                  ? 'Declined'
-                                  : 'Pending Review (15m–24h)'}
-                            </span>
-                          </div>
-                          <h3 className="font-display text-lg font-bold text-white">{sub.songTitle}</h3>
-                          <a
-                            href={sub.contentLink}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="inline-flex items-center gap-1 text-xs text-[#25F4EE] hover:underline break-all"
-                          >
-                            <span>{sub.contentLink}</span>
-                            <ExternalLink className="w-3 h-3 shrink-0" aria-hidden="true" />
-                          </a>
-                          <p className="text-xs text-white/60">
-                            Objective: {sub.objective} {sub.notes ? `· Notes: ${sub.notes}` : ''}
-                          </p>
-                        </div>
+          <div className="space-y-6">
+            {/* Live Video Link Counter & Auto-Sync Bar */}
+            <div className="rounded-2xl border border-[#25F4EE]/30 bg-[#0B0C10] p-6 space-y-4 text-xs">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <div>
+                  <p className="font-bold text-[#25F4EE] inline-flex items-center gap-1.5">
+                    <Link2 className="w-4 h-4" aria-hidden="true" />
+                    <span>Live Video Link View Counter &amp; Auto-Sync</span>
+                  </p>
+                  <p className="text-white/65 mt-1">
+                    Paste any public YouTube, Shorts, Vimeo, or Dailymotion video link to read real live
+                    views automatically, or sync all approved links with one click.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={batchSyncing}
+                    onClick={() => handleBatchSyncLinks(false)}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#25F4EE] px-3.5 py-2 font-extrabold text-black hover:bg-[#52F7F2] disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${batchSyncing ? 'animate-spin' : ''}`} aria-hidden="true" />
+                    <span>{batchSyncing ? 'Syncing Approved...' : 'Sync All Approved Links Live'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAutoSyncLive((prev) => !prev)}
+                    className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 font-bold transition-colors ${
+                      autoSyncLive
+                        ? 'border-emerald-400/60 bg-emerald-500/15 text-emerald-300'
+                        : 'border-white/15 bg-[#12141A] text-white/75 hover:text-white'
+                    }`}
+                  >
+                    <Activity className={`w-3.5 h-3.5 ${autoSyncLive ? 'animate-pulse' : ''}`} aria-hidden="true" />
+                    <span>{autoSyncLive ? 'Auto-Sync ON (30s)' : 'Auto-Sync Live (30s)'}</span>
+                  </button>
+                </div>
+              </div>
 
-                        <div className="flex flex-wrap items-center gap-2 shrink-0">
-                          <input
-                            type="text"
-                            placeholder="Optional review note"
-                            value={noteInputs[sub.id] ?? ''}
-                            onChange={(e) =>
-                              setNoteInputs({ ...noteInputs, [sub.id]: e.target.value })
-                            }
-                            className="rounded-lg border border-white/15 bg-[#12141A] px-3 py-2 text-xs text-white w-40"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => handleReviewArtistLink(sub.id, 'approved')}
-                            className="inline-flex items-center gap-1 rounded-lg bg-[#25F4EE] px-3 py-2 text-xs font-extrabold text-black hover:bg-[#52F7F2]"
-                          >
-                            <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
-                            <span>Approve</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleReviewArtistLink(sub.id, 'pending_review')}
-                            className="inline-flex items-center gap-1 rounded-lg border border-amber-400/50 px-3 py-2 text-xs font-bold text-amber-300 hover:bg-amber-400/10"
-                          >
-                            <Clock className="w-3.5 h-3.5" aria-hidden="true" />
-                            <span>Pending</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleReviewArtistLink(sub.id, 'rejected')}
-                            className="inline-flex items-center gap-1 rounded-lg border border-[#FE2C55]/50 px-3 py-2 text-xs font-bold text-[#FE2C55] hover:bg-[#FE2C55]/10"
-                          >
-                            <XCircle className="w-3.5 h-3.5" aria-hidden="true" />
-                            <span>Decline</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (isEditing) {
-                                setEditingArtistId(null);
-                              } else {
-                                setEditingArtistId(sub.id);
-                                setArtistEditForm({
-                                  songTitle: sub.songTitle,
-                                  platform: sub.platform,
-                                  contentLink: sub.contentLink,
-                                  liveRatePerSec: String(sub.liveRatePerSec || 0.4),
-                                });
-                              }
-                            }}
-                            aria-label="Edit submission"
-                            className="inline-flex items-center gap-1 rounded-lg border border-white/15 px-2.5 py-2 text-xs text-white/80 hover:bg-white/10"
-                          >
-                            <Edit3 className="w-3.5 h-3.5" aria-hidden="true" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteArtistSubmission(sub.id)}
-                            aria-label="Delete submission"
-                            className="inline-flex items-center gap-1 rounded-lg border border-white/15 px-2.5 py-2 text-xs text-white/60 hover:text-[#FE2C55] hover:border-[#FE2C55]/40"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                          </button>
+              <form onSubmit={handleCheckLinkMetrics} className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="url"
+                  value={linkCheckUrl}
+                  onChange={(e) => setLinkCheckUrl(e.target.value)}
+                  placeholder="Paste video URL (e.g. https://www.youtube.com/watch?v=... or https://vimeo.com/...)"
+                  className="flex-1 rounded-lg border border-white/15 bg-[#12141A] px-3.5 py-2.5 text-white focus:border-[#25F4EE] focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={checkingLink}
+                  className="rounded-lg bg-white px-4 py-2.5 font-extrabold text-black hover:bg-[#25F4EE] disabled:opacity-50 shrink-0"
+                >
+                  {checkingLink ? 'Checking Live Views...' : 'Check Live Views'}
+                </button>
+              </form>
+
+              {checkedMetrics && (
+                <div className="rounded-xl border border-white/15 bg-[#12141A] p-4 space-y-3">
+                  <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+                    <div className="flex items-start gap-3 min-w-0">
+                      {checkedMetrics.thumbnailUrl && (
+                        <img
+                          src={checkedMetrics.thumbnailUrl}
+                          alt={checkedMetrics.title || 'Video thumbnail'}
+                          className="w-24 h-16 rounded-lg object-cover border border-white/15 shrink-0"
+                        />
+                      )}
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="rounded bg-[#25F4EE]/15 border border-[#25F4EE]/40 px-2 py-0.5 font-bold text-[#25F4EE]">
+                            {checkedMetrics.platform}
+                          </span>
+                          <span className="font-mono text-white/50">{checkedMetrics.source}</span>
                         </div>
+                        <p className="font-bold text-white text-sm truncate">
+                          {checkedMetrics.title || checkedMetrics.normalizedUrl}
+                        </p>
+                        <p className="text-white/65">
+                          {checkedMetrics.authorName ? `${checkedMetrics.authorName} · ` : ''}
+                          {checkedMetrics.message}
+                        </p>
                       </div>
+                    </div>
 
-                      {isEditing && (
-                        <div className="rounded-xl border border-white/15 bg-[#12141A] p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
-                          <input
-                            type="text"
-                            value={artistEditForm.songTitle}
-                            onChange={(e) => setArtistEditForm({ ...artistEditForm, songTitle: e.target.value })}
-                            placeholder="Song title"
-                            className="rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
-                          />
-                          <input
-                            type="text"
-                            value={artistEditForm.platform}
-                            onChange={(e) => setArtistEditForm({ ...artistEditForm, platform: e.target.value })}
-                            placeholder="Platform"
-                            className="rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
-                          />
-                          <input
-                            type="url"
-                            value={artistEditForm.contentLink}
-                            onChange={(e) => setArtistEditForm({ ...artistEditForm, contentLink: e.target.value })}
-                            placeholder="Content URL"
-                            className="rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
-                          />
-                          <div className="flex items-center gap-2">
+                    <div className="text-left md:text-right shrink-0">
+                      <p className="text-[11px] text-white/50">Live View Count</p>
+                      <p
+                        className={`font-mono text-2xl font-extrabold tabular-nums ${
+                          checkedMetrics.viewsAvailable ? 'text-[#25F4EE]' : 'text-amber-300'
+                        }`}
+                      >
+                        {checkedMetrics.viewsAvailable && checkedMetrics.viewCount !== null
+                          ? checkedMetrics.viewCount.toLocaleString()
+                          : 'Blocked / N/A'}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 pt-2 border-t border-white/10">
+                    <select
+                      value={applyTarget}
+                      onChange={(e) => setApplyTarget(e.target.value)}
+                      className="flex-1 rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                    >
+                      <option value="">Select Artist Link or Creator Post to apply views &amp; link...</option>
+                      {overview.artistSubmissions.map((s) => (
+                        <option key={`artist:${s.id}`} value={`artist:${s.id}`}>
+                          Artist Link: {s.songTitle} ({s.artistStageName}) — {s.liveViews.toLocaleString()} views
+                        </option>
+                      ))}
+                      {overview.creatorPosts.map((p) => (
+                        <option key={`post:${p.id}`} value={`post:${p.id}`}>
+                          Creator Post: {p.title} ({p.creatorStageName}) — {p.liveViews.toLocaleString()} views
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      disabled={!applyTarget || applyingMetrics}
+                      onClick={handleApplyCheckedMetricsToRow}
+                      className="rounded-lg bg-[#25F4EE] px-4 py-2 font-extrabold text-black hover:bg-[#52F7F2] disabled:opacity-40 shrink-0"
+                    >
+                      {applyingMetrics ? 'Applying...' : 'Apply Live Count & Link'}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {batchSyncSummary && (
+                <div className="rounded-xl border border-white/10 bg-[#12141A] p-3.5 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="font-bold text-white">
+                      Last Sync Result: <span className="text-emerald-400">{batchSyncSummary.syncedCount} synced</span> ·{' '}
+                      <span className="text-amber-300">{batchSyncSummary.skippedCount} skipped</span> ·{' '}
+                      <span className="text-[#FE2C55]">{batchSyncSummary.failedCount} failed</span>
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setBatchSyncSummary(null)}
+                      className="text-white/50 hover:text-white"
+                    >
+                      Close
+                    </button>
+                  </div>
+                  {batchSyncSummary.results.length > 0 && (
+                    <div className="max-h-36 overflow-y-auto divide-y divide-white/10">
+                      {batchSyncSummary.results.map((r) => (
+                        <div key={`${r.targetType}-${r.id}`} className="py-1.5 flex items-center justify-between gap-3">
+                          <span className="text-white/80 truncate">
+                            [{r.platform}] {r.title}
+                          </span>
+                          <span
+                            className={`font-mono shrink-0 ${
+                              r.status === 'synced'
+                                ? 'text-[#25F4EE]'
+                                : r.status === 'skipped'
+                                  ? 'text-amber-300'
+                                  : 'text-[#FE2C55]'
+                            }`}
+                          >
+                            {r.status === 'synced' && r.viewCount !== null
+                              ? `${r.viewCount.toLocaleString()} views`
+                              : r.message}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="rounded-2xl border border-white/10 bg-[#0B0C10] p-6 space-y-4">
+              <h2 className="font-display text-xl font-bold">Artist Content Links Queue</h2>
+              {overview.artistSubmissions.length === 0 ? (
+                <p className="text-sm text-white/60 py-8 text-center">No artist links submitted yet.</p>
+              ) : (
+                <div className="divide-y divide-white/10">
+                  {overview.artistSubmissions.map((sub) => {
+                    const isEditing = editingArtistId === sub.id;
+                    const isSyncing = syncingRowId === sub.id;
+                    return (
+                      <div key={sub.id} className="py-5 space-y-3">
+                        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                          <div className="space-y-1.5 min-w-0">
+                            <div className="flex flex-wrap items-center gap-2 text-xs">
+                              <span className="font-mono text-white/50">{sub.referenceId}</span>
+                              <span>·</span>
+                              <span className="font-semibold text-white">{sub.artistStageName}</span>
+                              <span>·</span>
+                              <span className="text-white/65">{sub.platform}</span>
+                              <span>·</span>
+                              <span
+                                className={`font-semibold ${
+                                  sub.status === 'approved'
+                                    ? 'text-[#25F4EE]'
+                                    : sub.status === 'rejected'
+                                      ? 'text-[#FE2C55]'
+                                      : 'text-amber-300'
+                                }`}
+                              >
+                                {sub.status === 'approved'
+                                  ? `Approved · ${sub.liveViews.toLocaleString()} live views`
+                                  : sub.status === 'rejected'
+                                    ? 'Declined'
+                                    : 'Pending Review (15m–24h)'}
+                              </span>
+                            </div>
+                            <h3 className="font-display text-lg font-bold text-white">{sub.songTitle}</h3>
+                            <a
+                              href={sub.contentLink}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-1 text-xs text-[#25F4EE] hover:underline break-all"
+                            >
+                              <span>{sub.contentLink}</span>
+                              <ExternalLink className="w-3 h-3 shrink-0" aria-hidden="true" />
+                            </a>
+                            <p className="text-xs text-white/60">
+                              Objective: {sub.objective}
+                              {sub.notes ? ` · Notes: ${sub.notes}` : ''}
+                              {sub.adminNote ? ` · Admin Note: ${sub.adminNote}` : ''}
+                            </p>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2 shrink-0">
                             <input
-                              type="number"
-                              step="0.1"
-                              min="0"
-                              value={artistEditForm.liveRatePerSec}
+                              type="text"
+                              placeholder="Optional review note"
+                              value={noteInputs[sub.id] ?? sub.adminNote ?? ''}
                               onChange={(e) =>
-                                setArtistEditForm({ ...artistEditForm, liveRatePerSec: e.target.value })
+                                setNoteInputs({ ...noteInputs, [sub.id]: e.target.value })
                               }
-                              placeholder="Views/sec"
-                              className="rounded-lg border border-white/15 bg-black px-3 py-2 text-white w-24"
+                              className="rounded-lg border border-white/15 bg-[#12141A] px-3 py-2 text-xs text-white w-40"
                             />
+                            {sub.status !== 'rejected' && (
+                              <button
+                                type="button"
+                                disabled={isSyncing}
+                                onClick={() =>
+                                  handleSyncSingleLink(
+                                    'artist_submission',
+                                    sub.id,
+                                    sub.status === 'pending_review',
+                                  )
+                                }
+                                className="inline-flex items-center gap-1 rounded-lg border border-[#25F4EE]/55 px-3 py-2 text-xs font-bold text-[#25F4EE] hover:bg-[#25F4EE]/10 disabled:opacity-50"
+                              >
+                                <RefreshCw
+                                  className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`}
+                                  aria-hidden="true"
+                                />
+                                <span>
+                                  {isSyncing
+                                    ? 'Syncing...'
+                                    : sub.status === 'pending_review'
+                                      ? 'Approve & Sync'
+                                      : 'Sync Live'}
+                                </span>
+                              </button>
+                            )}
                             <button
                               type="button"
-                              onClick={() =>
-                                handleReviewArtistLink(sub.id, sub.status, {
-                                  songTitle: artistEditForm.songTitle,
-                                  platform: artistEditForm.platform,
-                                  contentLink: artistEditForm.contentLink,
-                                  liveRatePerSec: Number(artistEditForm.liveRatePerSec) || 0.4,
-                                })
-                              }
-                              className="rounded-lg bg-[#25F4EE] px-3 py-2 font-extrabold text-black"
+                              onClick={() => handleReviewArtistLink(sub.id, 'approved')}
+                              className="inline-flex items-center gap-1 rounded-lg bg-[#25F4EE] px-3 py-2 text-xs font-extrabold text-black hover:bg-[#52F7F2]"
                             >
-                              Save
+                              <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                              <span>Approve</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleReviewArtistLink(sub.id, 'pending_review')}
+                              className="inline-flex items-center gap-1 rounded-lg border border-amber-400/50 px-3 py-2 text-xs font-bold text-amber-300 hover:bg-amber-400/10"
+                            >
+                              <Clock className="w-3.5 h-3.5" aria-hidden="true" />
+                              <span>Pending</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleReviewArtistLink(sub.id, 'rejected')}
+                              className="inline-flex items-center gap-1 rounded-lg border border-[#FE2C55]/50 px-3 py-2 text-xs font-bold text-[#FE2C55] hover:bg-[#FE2C55]/10"
+                            >
+                              <XCircle className="w-3.5 h-3.5" aria-hidden="true" />
+                              <span>Decline</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (isEditing) {
+                                  setEditingArtistId(null);
+                                } else {
+                                  setEditingArtistId(sub.id);
+                                  setArtistEditForm({
+                                    songTitle: sub.songTitle,
+                                    platform: sub.platform,
+                                    contentLink: sub.contentLink,
+                                    baseViews: String(sub.baseViews ?? 0),
+                                    liveRatePerSec: String(sub.liveRatePerSec ?? 0.4),
+                                    objective: sub.objective || '',
+                                    notes: sub.notes || '',
+                                    adminNote: sub.adminNote || '',
+                                  });
+                                }
+                              }}
+                              aria-label="Edit submission"
+                              className="inline-flex items-center gap-1 rounded-lg border border-white/15 px-2.5 py-2 text-xs text-white/80 hover:bg-white/10"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" aria-hidden="true" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteArtistSubmission(sub.id)}
+                              aria-label="Delete submission"
+                              className="inline-flex items-center gap-1 rounded-lg border border-white/15 px-2.5 py-2 text-xs text-white/60 hover:text-[#FE2C55] hover:border-[#FE2C55]/40"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                             </button>
                           </div>
                         </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
+
+                        {isEditing && (
+                          <div className="rounded-xl border border-white/15 bg-[#12141A] p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                            <div>
+                              <label className="block text-white/60 mb-1">Song Title</label>
+                              <input
+                                type="text"
+                                value={artistEditForm.songTitle}
+                                onChange={(e) => setArtistEditForm({ ...artistEditForm, songTitle: e.target.value })}
+                                className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-white/60 mb-1">Platform</label>
+                              <input
+                                type="text"
+                                value={artistEditForm.platform}
+                                onChange={(e) => setArtistEditForm({ ...artistEditForm, platform: e.target.value })}
+                                className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                              />
+                            </div>
+                            <div className="sm:col-span-2">
+                              <label className="block text-white/60 mb-1">Content Link URL</label>
+                              <input
+                                type="url"
+                                value={artistEditForm.contentLink}
+                                onChange={(e) => setArtistEditForm({ ...artistEditForm, contentLink: e.target.value })}
+                                className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-white/60 mb-1">Base Views</label>
+                              <input
+                                type="number"
+                                min="0"
+                                step="1"
+                                value={artistEditForm.baseViews}
+                                onChange={(e) => setArtistEditForm({ ...artistEditForm, baseViews: e.target.value })}
+                                className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 font-mono text-white"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-white/60 mb-1">Live Views / sec</label>
+                              <input
+                                type="number"
+                                step="0.1"
+                                min="0"
+                                value={artistEditForm.liveRatePerSec}
+                                onChange={(e) =>
+                                  setArtistEditForm({ ...artistEditForm, liveRatePerSec: e.target.value })
+                                }
+                                className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 font-mono text-white"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-white/60 mb-1">Campaign Objective</label>
+                              <input
+                                type="text"
+                                value={artistEditForm.objective}
+                                onChange={(e) => setArtistEditForm({ ...artistEditForm, objective: e.target.value })}
+                                className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-white/60 mb-1">Artist Notes</label>
+                              <input
+                                type="text"
+                                value={artistEditForm.notes}
+                                onChange={(e) => setArtistEditForm({ ...artistEditForm, notes: e.target.value })}
+                                className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                              />
+                            </div>
+                            <div className="sm:col-span-3">
+                              <label className="block text-white/60 mb-1">Admin Review Note</label>
+                              <input
+                                type="text"
+                                value={artistEditForm.adminNote}
+                                onChange={(e) => setArtistEditForm({ ...artistEditForm, adminNote: e.target.value })}
+                                className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                              />
+                            </div>
+                            <div className="flex items-end">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleReviewArtistLink(sub.id, sub.status, {
+                                    songTitle: artistEditForm.songTitle,
+                                    platform: artistEditForm.platform,
+                                    contentLink: artistEditForm.contentLink,
+                                    baseViews: Math.max(0, Number(artistEditForm.baseViews) || 0),
+                                    liveRatePerSec: Math.max(0, Number(artistEditForm.liveRatePerSec) || 0),
+                                    objective: artistEditForm.objective,
+                                    notes: artistEditForm.notes,
+                                    adminNote: artistEditForm.adminNote,
+                                  })
+                                }
+                                className="w-full rounded-lg bg-[#25F4EE] px-4 py-2 font-extrabold text-black hover:bg-[#52F7F2]"
+                              >
+                                Save All Edits
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           </div>
         )}
 
-        {/* TAB 2: CREATOR POSTS REVIEW */}
+        {/* TAB 2: CREATOR POSTS REVIEW & LIVE LINK SYNC */}
         {activeTab === 'creator_posts' && (
-          <div className="rounded-2xl border border-white/10 bg-[#0B0C10] p-6 space-y-4">
-            <h2 className="font-display text-xl font-bold">Creator Posts Queue</h2>
-            {overview.creatorPosts.length === 0 ? (
-              <p className="text-sm text-white/60 py-8 text-center">No creator posts submitted yet.</p>
-            ) : (
-              <div className="divide-y divide-white/10">
-                {overview.creatorPosts.map((post) => {
-                  const isEditing = editingPostId === post.id;
-                  return (
-                    <div key={post.id} className="py-5 space-y-3">
-                      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-                        <div className="space-y-1.5 min-w-0">
-                          <div className="flex flex-wrap items-center gap-2 text-xs">
-                            <span className="font-mono text-white/50">{post.referenceId}</span>
-                            <span>·</span>
-                            <span className="font-semibold text-white">{post.creatorStageName}</span>
-                            <span>·</span>
-                            <span className="text-white/65">{post.platform}</span>
-                            <span>·</span>
-                            <span
-                              className={`font-semibold ${
-                                post.status === 'approved'
-                                  ? 'text-[#25F4EE]'
-                                  : post.status === 'rejected'
-                                    ? 'text-[#FE2C55]'
-                                    : 'text-amber-300'
-                              }`}
-                            >
-                              {post.status === 'approved'
-                                ? `Approved · ${post.liveViews.toLocaleString()} views · $${post.earningsUsd.toFixed(2)}`
-                                : post.status === 'rejected'
-                                  ? 'Declined'
-                                  : 'Pending Review'}
-                            </span>
-                          </div>
-                          <h3 className="font-display text-lg font-bold text-white">{post.title}</h3>
-                          <a
-                            href={post.contentUrl}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="inline-flex items-center gap-1 text-xs text-[#25F4EE] hover:underline break-all"
-                          >
-                            <span>{post.contentUrl}</span>
-                            <ExternalLink className="w-3 h-3 shrink-0" aria-hidden="true" />
-                          </a>
-                        </div>
-
-                        <div className="flex flex-wrap items-center gap-2 shrink-0">
-                          <input
-                            type="text"
-                            placeholder="Optional review note"
-                            value={noteInputs[post.id] ?? ''}
-                            onChange={(e) =>
-                              setNoteInputs({ ...noteInputs, [post.id]: e.target.value })
-                            }
-                            className="rounded-lg border border-white/15 bg-[#12141A] px-3 py-2 text-xs text-white w-40"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => handleReviewCreatorPost(post.id, 'approved')}
-                            className="inline-flex items-center gap-1 rounded-lg bg-[#25F4EE] px-3 py-2 text-xs font-extrabold text-black hover:bg-[#52F7F2]"
-                          >
-                            <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
-                            <span>Approve</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleReviewCreatorPost(post.id, 'pending_review')}
-                            className="inline-flex items-center gap-1 rounded-lg border border-amber-400/50 px-3 py-2 text-xs font-bold text-amber-300 hover:bg-amber-400/10"
-                          >
-                            <Clock className="w-3.5 h-3.5" aria-hidden="true" />
-                            <span>Pending</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleReviewCreatorPost(post.id, 'rejected')}
-                            className="inline-flex items-center gap-1 rounded-lg border border-[#FE2C55]/50 px-3 py-2 text-xs font-bold text-[#FE2C55] hover:bg-[#FE2C55]/10"
-                          >
-                            <XCircle className="w-3.5 h-3.5" aria-hidden="true" />
-                            <span>Decline</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (isEditing) {
-                                setEditingPostId(null);
-                              } else {
-                                setEditingPostId(post.id);
-                                setPostEditForm({
-                                  title: post.title,
-                                  platform: post.platform,
-                                  contentUrl: post.contentUrl,
-                                  bonusEarningsUsd: String(post.bonusEarningsUsd || 3),
-                                  liveRatePerSec: String(post.liveRatePerSec || 0.5),
-                                  earningPer1kViewsUsd: String(post.earningPer1kViewsUsd || 1.5),
-                                });
-                              }
-                            }}
-                            aria-label="Edit creator post"
-                            className="inline-flex items-center gap-1 rounded-lg border border-white/15 px-2.5 py-2 text-xs text-white/80 hover:bg-white/10"
-                          >
-                            <Edit3 className="w-3.5 h-3.5" aria-hidden="true" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteCreatorPost(post.id)}
-                            aria-label="Delete creator post"
-                            className="inline-flex items-center gap-1 rounded-lg border border-white/15 px-2.5 py-2 text-xs text-white/60 hover:text-[#FE2C55] hover:border-[#FE2C55]/40"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                          </button>
-                        </div>
-                      </div>
-
-                      {isEditing && (
-                        <div className="rounded-xl border border-white/15 bg-[#12141A] p-4 grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-xs">
-                          <input
-                            type="text"
-                            value={postEditForm.title}
-                            onChange={(e) => setPostEditForm({ ...postEditForm, title: e.target.value })}
-                            placeholder="Title"
-                            className="rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
-                          />
-                          <input
-                            type="text"
-                            value={postEditForm.platform}
-                            onChange={(e) => setPostEditForm({ ...postEditForm, platform: e.target.value })}
-                            placeholder="Platform"
-                            className="rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
-                          />
-                          <input
-                            type="url"
-                            value={postEditForm.contentUrl}
-                            onChange={(e) => setPostEditForm({ ...postEditForm, contentUrl: e.target.value })}
-                            placeholder="Content URL"
-                            className="rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
-                          />
-                          <input
-                            type="number"
-                            step="0.5"
-                            min="0"
-                            value={postEditForm.bonusEarningsUsd}
-                            onChange={(e) =>
-                              setPostEditForm({ ...postEditForm, bonusEarningsUsd: e.target.value })
-                            }
-                            placeholder="Bonus USD"
-                            className="rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
-                          />
-                          <input
-                            type="number"
-                            step="0.1"
-                            min="0"
-                            value={postEditForm.liveRatePerSec}
-                            onChange={(e) =>
-                              setPostEditForm({ ...postEditForm, liveRatePerSec: e.target.value })
-                            }
-                            placeholder="Views/sec"
-                            className="rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
-                          />
-                          <button
-                            type="button"
-                            onClick={() =>
-                              handleReviewCreatorPost(post.id, post.status, {
-                                title: postEditForm.title,
-                                platform: postEditForm.platform,
-                                contentUrl: postEditForm.contentUrl,
-                                bonusEarningsUsd: Number(postEditForm.bonusEarningsUsd) || 0,
-                                liveRatePerSec: Number(postEditForm.liveRatePerSec) || 0.5,
-                                earningPer1kViewsUsd: Number(postEditForm.earningPer1kViewsUsd) || 1.5,
-                              })
-                            }
-                            className="rounded-lg bg-[#25F4EE] px-3 py-2 font-extrabold text-black"
-                          >
-                            Save Edits
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
+          <div className="space-y-6">
+            <div className="rounded-2xl border border-[#25F4EE]/30 bg-[#0B0C10] p-6 space-y-4 text-xs">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <div>
+                  <p className="font-bold text-[#25F4EE] inline-flex items-center gap-1.5">
+                    <Link2 className="w-4 h-4" aria-hidden="true" />
+                    <span>Live Video Link View Counter &amp; Auto-Sync</span>
+                  </p>
+                  <p className="text-white/65 mt-1">
+                    Check any public video link live view count or sync creator posts directly to update
+                    real views &amp; earnings.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={batchSyncing}
+                    onClick={() => handleBatchSyncLinks(false)}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#25F4EE] px-3.5 py-2 font-extrabold text-black hover:bg-[#52F7F2] disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${batchSyncing ? 'animate-spin' : ''}`} aria-hidden="true" />
+                    <span>{batchSyncing ? 'Syncing Approved...' : 'Sync All Approved Links Live'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAutoSyncLive((prev) => !prev)}
+                    className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 font-bold transition-colors ${
+                      autoSyncLive
+                        ? 'border-emerald-400/60 bg-emerald-500/15 text-emerald-300'
+                        : 'border-white/15 bg-[#12141A] text-white/75 hover:text-white'
+                    }`}
+                  >
+                    <Activity className={`w-3.5 h-3.5 ${autoSyncLive ? 'animate-pulse' : ''}`} aria-hidden="true" />
+                    <span>{autoSyncLive ? 'Auto-Sync ON (30s)' : 'Auto-Sync Live (30s)'}</span>
+                  </button>
+                </div>
               </div>
-            )}
+
+              <form onSubmit={handleCheckLinkMetrics} className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="url"
+                  value={linkCheckUrl}
+                  onChange={(e) => setLinkCheckUrl(e.target.value)}
+                  placeholder="Paste creator video URL (YouTube, Vimeo, Dailymotion, TikTok, SoundCloud...)"
+                  className="flex-1 rounded-lg border border-white/15 bg-[#12141A] px-3.5 py-2.5 text-white focus:border-[#25F4EE] focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={checkingLink}
+                  className="rounded-lg bg-white px-4 py-2.5 font-extrabold text-black hover:bg-[#25F4EE] disabled:opacity-50 shrink-0"
+                >
+                  {checkingLink ? 'Checking Live Views...' : 'Check Live Views'}
+                </button>
+              </form>
+
+              {checkedMetrics && (
+                <div className="rounded-xl border border-white/15 bg-[#12141A] p-4 space-y-3">
+                  <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+                    <div className="flex items-start gap-3 min-w-0">
+                      {checkedMetrics.thumbnailUrl && (
+                        <img
+                          src={checkedMetrics.thumbnailUrl}
+                          alt={checkedMetrics.title || 'Video thumbnail'}
+                          className="w-24 h-16 rounded-lg object-cover border border-white/15 shrink-0"
+                        />
+                      )}
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="rounded bg-[#25F4EE]/15 border border-[#25F4EE]/40 px-2 py-0.5 font-bold text-[#25F4EE]">
+                            {checkedMetrics.platform}
+                          </span>
+                          <span className="font-mono text-white/50">{checkedMetrics.source}</span>
+                        </div>
+                        <p className="font-bold text-white text-sm truncate">
+                          {checkedMetrics.title || checkedMetrics.normalizedUrl}
+                        </p>
+                        <p className="text-white/65">{checkedMetrics.message}</p>
+                      </div>
+                    </div>
+                    <div className="text-left md:text-right shrink-0">
+                      <p className="text-[11px] text-white/50">Live View Count</p>
+                      <p
+                        className={`font-mono text-2xl font-extrabold tabular-nums ${
+                          checkedMetrics.viewsAvailable ? 'text-[#25F4EE]' : 'text-amber-300'
+                        }`}
+                      >
+                        {checkedMetrics.viewsAvailable && checkedMetrics.viewCount !== null
+                          ? checkedMetrics.viewCount.toLocaleString()
+                          : 'Blocked / N/A'}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 pt-2 border-t border-white/10">
+                    <select
+                      value={applyTarget}
+                      onChange={(e) => setApplyTarget(e.target.value)}
+                      className="flex-1 rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                    >
+                      <option value="">Select Creator Post or Artist Link to apply views &amp; link...</option>
+                      {overview.creatorPosts.map((p) => (
+                        <option key={`post:${p.id}`} value={`post:${p.id}`}>
+                          Creator Post: {p.title} ({p.creatorStageName}) — {p.liveViews.toLocaleString()} views
+                        </option>
+                      ))}
+                      {overview.artistSubmissions.map((s) => (
+                        <option key={`artist:${s.id}`} value={`artist:${s.id}`}>
+                          Artist Link: {s.songTitle} ({s.artistStageName}) — {s.liveViews.toLocaleString()} views
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      disabled={!applyTarget || applyingMetrics}
+                      onClick={handleApplyCheckedMetricsToRow}
+                      className="rounded-lg bg-[#25F4EE] px-4 py-2 font-extrabold text-black hover:bg-[#52F7F2] disabled:opacity-40 shrink-0"
+                    >
+                      {applyingMetrics ? 'Applying...' : 'Apply Live Count & Link'}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="rounded-2xl border border-white/10 bg-[#0B0C10] p-6 space-y-4">
+              <h2 className="font-display text-xl font-bold">Creator Posts Queue</h2>
+              {overview.creatorPosts.length === 0 ? (
+                <p className="text-sm text-white/60 py-8 text-center">No creator posts submitted yet.</p>
+              ) : (
+                <div className="divide-y divide-white/10">
+                  {overview.creatorPosts.map((post) => {
+                    const isEditing = editingPostId === post.id;
+                    const isSyncing = syncingRowId === post.id;
+                    return (
+                      <div key={post.id} className="py-5 space-y-3">
+                        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                          <div className="space-y-1.5 min-w-0">
+                            <div className="flex flex-wrap items-center gap-2 text-xs">
+                              <span className="font-mono text-white/50">{post.referenceId}</span>
+                              <span>·</span>
+                              <span className="font-semibold text-white">{post.creatorStageName}</span>
+                              <span>·</span>
+                              <span className="text-white/65">{post.platform}</span>
+                              <span>·</span>
+                              <span
+                                className={`font-semibold ${
+                                  post.status === 'approved'
+                                    ? 'text-[#25F4EE]'
+                                    : post.status === 'rejected'
+                                      ? 'text-[#FE2C55]'
+                                      : 'text-amber-300'
+                                }`}
+                              >
+                                {post.status === 'approved'
+                                  ? `Approved · ${post.liveViews.toLocaleString()} views · $${post.earningsUsd.toFixed(2)}`
+                                  : post.status === 'rejected'
+                                    ? 'Declined'
+                                    : 'Pending Review'}
+                              </span>
+                            </div>
+                            <h3 className="font-display text-lg font-bold text-white">{post.title}</h3>
+                            <a
+                              href={post.contentUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-1 text-xs text-[#25F4EE] hover:underline break-all"
+                            >
+                              <span>{post.contentUrl}</span>
+                              <ExternalLink className="w-3 h-3 shrink-0" aria-hidden="true" />
+                            </a>
+                            <p className="text-xs text-white/60">
+                              Campaign: {post.songOrCampaign || 'General'}
+                              {post.notes ? ` · Notes: ${post.notes}` : ''}
+                              {post.adminNote ? ` · Admin Note: ${post.adminNote}` : ''}
+                            </p>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2 shrink-0">
+                            <input
+                              type="text"
+                              placeholder="Optional review note"
+                              value={noteInputs[post.id] ?? post.adminNote ?? ''}
+                              onChange={(e) =>
+                                setNoteInputs({ ...noteInputs, [post.id]: e.target.value })
+                              }
+                              className="rounded-lg border border-white/15 bg-[#12141A] px-3 py-2 text-xs text-white w-40"
+                            />
+                            {post.status !== 'rejected' && (
+                              <button
+                                type="button"
+                                disabled={isSyncing}
+                                onClick={() =>
+                                  handleSyncSingleLink(
+                                    'creator_post',
+                                    post.id,
+                                    post.status === 'pending_review',
+                                  )
+                                }
+                                className="inline-flex items-center gap-1 rounded-lg border border-[#25F4EE]/55 px-3 py-2 text-xs font-bold text-[#25F4EE] hover:bg-[#25F4EE]/10 disabled:opacity-50"
+                              >
+                                <RefreshCw
+                                  className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`}
+                                  aria-hidden="true"
+                                />
+                                <span>
+                                  {isSyncing
+                                    ? 'Syncing...'
+                                    : post.status === 'pending_review'
+                                      ? 'Approve & Sync'
+                                      : 'Sync Live'}
+                                </span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => handleReviewCreatorPost(post.id, 'approved')}
+                              className="inline-flex items-center gap-1 rounded-lg bg-[#25F4EE] px-3 py-2 text-xs font-extrabold text-black hover:bg-[#52F7F2]"
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                              <span>Approve</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleReviewCreatorPost(post.id, 'pending_review')}
+                              className="inline-flex items-center gap-1 rounded-lg border border-amber-400/50 px-3 py-2 text-xs font-bold text-amber-300 hover:bg-amber-400/10"
+                            >
+                              <Clock className="w-3.5 h-3.5" aria-hidden="true" />
+                              <span>Pending</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleReviewCreatorPost(post.id, 'rejected')}
+                              className="inline-flex items-center gap-1 rounded-lg border border-[#FE2C55]/50 px-3 py-2 text-xs font-bold text-[#FE2C55] hover:bg-[#FE2C55]/10"
+                            >
+                              <XCircle className="w-3.5 h-3.5" aria-hidden="true" />
+                              <span>Decline</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (isEditing) {
+                                  setEditingPostId(null);
+                                } else {
+                                  setEditingPostId(post.id);
+                                  setPostEditForm({
+                                    title: post.title,
+                                    platform: post.platform,
+                                    contentUrl: post.contentUrl,
+                                    baseViews: String(post.baseViews ?? 0),
+                                    bonusEarningsUsd: String(post.bonusEarningsUsd ?? 3),
+                                    liveRatePerSec: String(post.liveRatePerSec ?? 0.5),
+                                    earningPer1kViewsUsd: String(post.earningPer1kViewsUsd ?? 1.5),
+                                    songOrCampaign: post.songOrCampaign || '',
+                                    notes: post.notes || '',
+                                    adminNote: post.adminNote || '',
+                                  });
+                                }
+                              }}
+                              aria-label="Edit creator post"
+                              className="inline-flex items-center gap-1 rounded-lg border border-white/15 px-2.5 py-2 text-xs text-white/80 hover:bg-white/10"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" aria-hidden="true" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteCreatorPost(post.id)}
+                              aria-label="Delete creator post"
+                              className="inline-flex items-center gap-1 rounded-lg border border-white/15 px-2.5 py-2 text-xs text-white/60 hover:text-[#FE2C55] hover:border-[#FE2C55]/40"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                            </button>
+                          </div>
+                        </div>
+
+                        {isEditing && (
+                          <div className="rounded-xl border border-white/15 bg-[#12141A] p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                            <div>
+                              <label className="block text-white/60 mb-1">Post Title</label>
+                              <input
+                                type="text"
+                                value={postEditForm.title}
+                                onChange={(e) => setPostEditForm({ ...postEditForm, title: e.target.value })}
+                                className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-white/60 mb-1">Platform</label>
+                              <input
+                                type="text"
+                                value={postEditForm.platform}
+                                onChange={(e) => setPostEditForm({ ...postEditForm, platform: e.target.value })}
+                                className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                              />
+                            </div>
+                            <div className="sm:col-span-2">
+                              <label className="block text-white/60 mb-1">Content URL</label>
+                              <input
+                                type="url"
+                                value={postEditForm.contentUrl}
+                                onChange={(e) => setPostEditForm({ ...postEditForm, contentUrl: e.target.value })}
+                                className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-white/60 mb-1">Base Views</label>
+                              <input
+                                type="number"
+                                step="1"
+                                min="0"
+                                value={postEditForm.baseViews}
+                                onChange={(e) => setPostEditForm({ ...postEditForm, baseViews: e.target.value })}
+                                className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 font-mono text-white"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-white/60 mb-1">Bonus USD</label>
+                              <input
+                                type="number"
+                                step="0.5"
+                                min="0"
+                                value={postEditForm.bonusEarningsUsd}
+                                onChange={(e) =>
+                                  setPostEditForm({ ...postEditForm, bonusEarningsUsd: e.target.value })
+                                }
+                                className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 font-mono text-white"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-white/60 mb-1">USD / 1K Views</label>
+                              <input
+                                type="number"
+                                step="0.1"
+                                min="0"
+                                value={postEditForm.earningPer1kViewsUsd}
+                                onChange={(e) =>
+                                  setPostEditForm({ ...postEditForm, earningPer1kViewsUsd: e.target.value })
+                                }
+                                className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 font-mono text-white"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-white/60 mb-1">Live Views / sec</label>
+                              <input
+                                type="number"
+                                step="0.1"
+                                min="0"
+                                value={postEditForm.liveRatePerSec}
+                                onChange={(e) =>
+                                  setPostEditForm({ ...postEditForm, liveRatePerSec: e.target.value })
+                                }
+                                className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 font-mono text-white"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-white/60 mb-1">Song / Campaign</label>
+                              <input
+                                type="text"
+                                value={postEditForm.songOrCampaign}
+                                onChange={(e) =>
+                                  setPostEditForm({ ...postEditForm, songOrCampaign: e.target.value })
+                                }
+                                className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-white/60 mb-1">Creator Notes</label>
+                              <input
+                                type="text"
+                                value={postEditForm.notes}
+                                onChange={(e) => setPostEditForm({ ...postEditForm, notes: e.target.value })}
+                                className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-white/60 mb-1">Admin Review Note</label>
+                              <input
+                                type="text"
+                                value={postEditForm.adminNote}
+                                onChange={(e) => setPostEditForm({ ...postEditForm, adminNote: e.target.value })}
+                                className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                              />
+                            </div>
+                            <div className="flex items-end">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleReviewCreatorPost(post.id, post.status, {
+                                    title: postEditForm.title,
+                                    platform: postEditForm.platform,
+                                    contentUrl: postEditForm.contentUrl,
+                                    baseViews: Math.max(0, Number(postEditForm.baseViews) || 0),
+                                    bonusEarningsUsd: Math.max(0, Number(postEditForm.bonusEarningsUsd) || 0),
+                                    liveRatePerSec: Math.max(0, Number(postEditForm.liveRatePerSec) || 0),
+                                    earningPer1kViewsUsd: Math.max(
+                                      0,
+                                      Number(postEditForm.earningPer1kViewsUsd) || 0,
+                                    ),
+                                    songOrCampaign: postEditForm.songOrCampaign,
+                                    notes: postEditForm.notes,
+                                    adminNote: postEditForm.adminNote,
+                                  })
+                                }
+                                className="w-full rounded-lg bg-[#25F4EE] px-4 py-2 font-extrabold text-black hover:bg-[#52F7F2]"
+                              >
+                                Save All Edits
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           </div>
         )}
 
@@ -2088,49 +3114,108 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                           />
                         )}
                       </div>
-                      <div className="space-y-1">
-                        <p className="font-mono text-[11px] text-white truncate">
-                          {asset.originalFilename || asset.storagePath}
-                        </p>
-                        <p className="text-[11px] text-white/50">
-                          {asset.mimeType} · {(asset.sizeBytes / 1024).toFixed(0)} KB
-                        </p>
-                        {(asset.usedIn?.length ?? 0) > 0 && (
-                          <p className="text-[11px] text-emerald-300 truncate" title={(asset.usedIn ?? []).join(', ')}>
-                            In use: {(asset.usedIn ?? []).join(', ')}
+                        <div className="space-y-1">
+                          <p className="font-mono text-[11px] text-white truncate">
+                            {asset.originalFilename || asset.storagePath}
                           </p>
+                          {asset.altText && (
+                            <p className="text-[11px] text-[#25F4EE] truncate">Alt: {asset.altText}</p>
+                          )}
+                          <p className="text-[11px] text-white/50">
+                            {asset.mimeType} · {(asset.sizeBytes / 1024).toFixed(0)} KB
+                          </p>
+                          {(asset.usedIn?.length ?? 0) > 0 && (
+                            <p className="text-[11px] text-emerald-300 truncate" title={(asset.usedIn ?? []).join(', ')}>
+                              In use: {(asset.usedIn ?? []).join(', ')}
+                            </p>
+                          )}
+                        </div>
+                        {editingMediaId === asset.id && (
+                          <div className="space-y-1.5 pt-2 border-t border-white/10">
+                            <input
+                              type="text"
+                              value={mediaMetaForm.originalFilename}
+                              onChange={(e) =>
+                                setMediaMetaForm({ ...mediaMetaForm, originalFilename: e.target.value })
+                              }
+                              placeholder="Filename label"
+                              className="w-full rounded border border-white/15 bg-black px-2 py-1 text-[11px] text-white"
+                            />
+                            <input
+                              type="text"
+                              value={mediaMetaForm.altText}
+                              onChange={(e) =>
+                                setMediaMetaForm({ ...mediaMetaForm, altText: e.target.value })
+                              }
+                              placeholder="Alt text / caption"
+                              className="w-full rounded border border-white/15 bg-black px-2 py-1 text-[11px] text-white"
+                            />
+                            <div className="flex gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => handleSaveMediaMeta(asset.id)}
+                                className="rounded bg-[#25F4EE] px-2.5 py-1 text-[11px] font-extrabold text-black"
+                              >
+                                Save Meta
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setEditingMediaId(null)}
+                                className="rounded border border-white/15 px-2 py-1 text-[11px] text-white/70"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          </div>
                         )}
-                      </div>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => copyToClipboard(asset.publicUrl, 'media URL')}
-                          className="rounded border border-white/15 px-2 py-1 text-[11px] text-white hover:border-[#25F4EE]"
-                        >
-                          Copy URL
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setNewPost((prev) =>
-                              asset.mediaType === 'video'
-                                ? { ...prev, videoUrl: asset.publicUrl }
-                                : { ...prev, imageUrl: asset.publicUrl },
-                            )
-                          }
-                          className="rounded border border-[#25F4EE]/40 px-2 py-1 text-[11px] text-[#25F4EE] hover:bg-[#25F4EE]/10"
-                        >
-                          Use in Post
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteMediaAsset(asset, false)}
-                          aria-label="Delete media asset"
-                          className="ml-auto rounded border border-[#FE2C55]/40 p-1 text-[#FE2C55] hover:bg-[#FE2C55]/10"
-                        >
-                          <Trash2 className="w-3 h-3" aria-hidden="true" />
-                        </button>
-                      </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => copyToClipboard(asset.publicUrl, 'media URL')}
+                            className="rounded border border-white/15 px-2 py-1 text-[11px] text-white hover:border-[#25F4EE]"
+                          >
+                            Copy URL
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setNewPost((prev) =>
+                                asset.mediaType === 'video'
+                                  ? { ...prev, videoUrl: asset.publicUrl }
+                                  : { ...prev, imageUrl: asset.publicUrl },
+                              )
+                            }
+                            className="rounded border border-[#25F4EE]/40 px-2 py-1 text-[11px] text-[#25F4EE] hover:bg-[#25F4EE]/10"
+                          >
+                            Use in Post
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (editingMediaId === asset.id) {
+                                setEditingMediaId(null);
+                              } else {
+                                setEditingMediaId(asset.id);
+                                setMediaMetaForm({
+                                  originalFilename: asset.originalFilename || '',
+                                  altText: asset.altText || '',
+                                });
+                              }
+                            }}
+                            aria-label="Edit media metadata"
+                            className="rounded border border-white/15 px-2 py-1 text-[11px] text-white/80 hover:border-[#25F4EE]"
+                          >
+                            Edit Meta
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteMediaAsset(asset, false)}
+                            aria-label="Delete media asset"
+                            className="ml-auto rounded border border-[#FE2C55]/40 p-1 text-[#FE2C55] hover:bg-[#FE2C55]/10"
+                          >
+                            <Trash2 className="w-3 h-3" aria-hidden="true" />
+                          </button>
+                        </div>
                     </div>
                   ))}
                 </div>
@@ -2845,6 +3930,94 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                   </div>
                 </div>
               )}
+
+              {/* Categories Inline Editor */}
+              {categoriesList.length > 0 && (
+                <div className="pt-4 border-t border-white/10 space-y-3 text-xs">
+                  <h3 className="font-bold text-white/75">
+                    Manage Post Categories ({categoriesList.length})
+                  </h3>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                    {categoriesList.map((cat) => {
+                      const isEditingCat = editingCategoryId === cat.id;
+                      return (
+                        <div
+                          key={cat.id}
+                          className="rounded-xl border border-white/10 bg-[#12141A] p-3 space-y-2"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <p className="font-bold text-white truncate">{cat.name}</p>
+                              <p className="text-[11px] text-white/50 truncate">
+                                /{cat.slug}
+                                {cat.description ? ` · ${cat.description}` : ''}
+                              </p>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (isEditingCat) {
+                                    setEditingCategoryId(null);
+                                  } else {
+                                    setEditingCategoryId(cat.id);
+                                    setCategoryEditForm({
+                                      name: cat.name,
+                                      description: cat.description || '',
+                                    });
+                                  }
+                                }}
+                                className="rounded border border-white/15 px-2.5 py-1 text-white/80 hover:bg-white/10"
+                              >
+                                {isEditingCat ? 'Close' : 'Edit'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteCategory(cat.id)}
+                                className="rounded border border-[#FE2C55]/40 px-2.5 py-1 text-[#FE2C55] hover:bg-[#FE2C55]/10"
+                              >
+                                Delete
+                              </button>
+                            </div>
+                          </div>
+                          {isEditingCat && (
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-2 border-t border-white/10">
+                              <input
+                                type="text"
+                                value={categoryEditForm.name}
+                                onChange={(e) =>
+                                  setCategoryEditForm({ ...categoryEditForm, name: e.target.value })
+                                }
+                                placeholder="Category name"
+                                className="rounded border border-white/15 bg-black px-2.5 py-1.5 text-white"
+                              />
+                              <input
+                                type="text"
+                                value={categoryEditForm.description}
+                                onChange={(e) =>
+                                  setCategoryEditForm({
+                                    ...categoryEditForm,
+                                    description: e.target.value,
+                                  })
+                                }
+                                placeholder="Description"
+                                className="rounded border border-white/15 bg-black px-2.5 py-1.5 text-white"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => handleSaveCategoryEdits(cat.id)}
+                                className="rounded bg-[#25F4EE] px-3 py-1.5 font-extrabold text-black"
+                              >
+                                Save Category
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* 1B. HOMEPAGE SPOTLIGHT BANNERS */}
@@ -2911,6 +4084,32 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                     className="w-full rounded-lg border border-white/15 bg-[#12141A] px-3 py-2 text-white"
                   />
                 </div>
+                <div className="flex items-center gap-2">
+                  <label className="inline-flex items-center gap-1.5 rounded-lg bg-white/10 hover:bg-white/15 px-3 py-2 font-semibold text-white cursor-pointer shrink-0">
+                    <Film className="w-3.5 h-3.5 text-[#FE2C55]" aria-hidden="true" />
+                    <span>{uploadingKey === 'banner-vid' ? `${uploadProgress}%` : 'Video'}</span>
+                    <input
+                      type="file"
+                      accept="video/mp4,video/webm,video/quicktime"
+                      className="sr-only"
+                      onChange={(e) =>
+                        uploadAdminMedia(
+                          e.target.files?.[0],
+                          'banner-vid',
+                          (url) => setNewBanner((prev) => ({ ...prev, videoUrl: url })),
+                          'video',
+                        )
+                      }
+                    />
+                  </label>
+                  <input
+                    type="text"
+                    value={newBanner.videoUrl}
+                    onChange={(e) => setNewBanner({ ...newBanner, videoUrl: e.target.value })}
+                    placeholder="Optional video URL"
+                    className="w-full rounded-lg border border-white/15 bg-[#12141A] px-3 py-2 text-white"
+                  />
+                </div>
                 <input
                   type="text"
                   value={newBanner.ctaLabel}
@@ -2939,44 +4138,211 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
 
               {bannersList.length > 0 && (
                 <div className="divide-y divide-white/10 pt-2 border-t border-white/10">
-                  {bannersList.map((b) => (
-                    <div key={b.id} className="py-3 flex flex-wrap items-center justify-between gap-3">
-                      <div className="flex items-center gap-3 min-w-0">
-                        {b.imageUrl && (
-                          <img
-                            src={b.imageUrl}
-                            alt={b.title}
-                            className="w-14 h-10 rounded object-cover border border-white/15"
-                          />
-                        )}
-                        <div>
-                          <p className="font-bold text-white">{b.title}</p>
-                          <p className="text-white/55">
-                            Key: {b.bannerKey} ·{' '}
-                            <span className={b.isActive ? 'text-emerald-400' : 'text-amber-300'}>
-                              {b.isActive ? 'Active' : 'Paused'}
-                            </span>
-                          </p>
+                  {bannersList.map((b) => {
+                    const isEditingBanner = editingBannerId === b.id;
+                    return (
+                      <div key={b.id} className="py-3 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <div className="flex items-center gap-3 min-w-0">
+                            {b.imageUrl && (
+                              <img
+                                src={b.imageUrl}
+                                alt={b.title}
+                                className="w-14 h-10 rounded object-cover border border-white/15"
+                              />
+                            )}
+                            <div>
+                              <p className="font-bold text-white">{b.title}</p>
+                              <p className="text-white/55">
+                                Key: {b.bannerKey} · Order: {b.sortOrder} ·{' '}
+                                <span className={b.isActive ? 'text-emerald-400' : 'text-amber-300'}>
+                                  {b.isActive ? 'Active' : 'Paused'}
+                                </span>
+                                {b.videoUrl ? ' · Has Video' : ''}
+                              </p>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (isEditingBanner) {
+                                  setEditingBannerId(null);
+                                } else {
+                                  setEditingBannerId(b.id);
+                                  setBannerEditForm({
+                                    bannerKey: b.bannerKey || '',
+                                    eyebrow: b.eyebrow || '',
+                                    title: b.title || '',
+                                    subtitle: b.subtitle || '',
+                                    imageUrl: b.imageUrl || '',
+                                    videoUrl: b.videoUrl || '',
+                                    ctaLabel: b.ctaLabel || '',
+                                    ctaUrl: b.ctaUrl || '',
+                                    sortOrder: String(b.sortOrder ?? 0),
+                                    isActive: Boolean(b.isActive),
+                                  });
+                                }
+                              }}
+                              className="inline-flex items-center gap-1 rounded-lg border border-white/15 px-3 py-1.5 text-white hover:bg-white/10"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" aria-hidden="true" />
+                              <span>{isEditingBanner ? 'Close' : 'Edit'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleToggleBanner(b)}
+                              className="rounded-lg border border-white/15 px-3 py-1.5 text-white hover:bg-white/10"
+                            >
+                              {b.isActive ? 'Pause' : 'Activate'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteBanner(b.id)}
+                              className="rounded-lg border border-[#FE2C55]/45 px-3 py-1.5 text-[#FE2C55] hover:bg-[#FE2C55]/10"
+                            >
+                              Delete
+                            </button>
+                          </div>
                         </div>
+
+                        {isEditingBanner && (
+                          <div className="rounded-xl border border-white/15 bg-[#12141A] p-4 grid grid-cols-1 sm:grid-cols-3 gap-3">
+                            <input
+                              type="text"
+                              value={bannerEditForm.bannerKey}
+                              onChange={(e) =>
+                                setBannerEditForm({ ...bannerEditForm, bannerKey: e.target.value })
+                              }
+                              placeholder="Banner Key"
+                              className="rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                            />
+                            <input
+                              type="text"
+                              value={bannerEditForm.eyebrow}
+                              onChange={(e) =>
+                                setBannerEditForm({ ...bannerEditForm, eyebrow: e.target.value })
+                              }
+                              placeholder="Eyebrow"
+                              className="rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                            />
+                            <input
+                              type="text"
+                              value={bannerEditForm.title}
+                              onChange={(e) =>
+                                setBannerEditForm({ ...bannerEditForm, title: e.target.value })
+                              }
+                              placeholder="Title"
+                              className="rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                            />
+                            <textarea
+                              rows={2}
+                              value={bannerEditForm.subtitle}
+                              onChange={(e) =>
+                                setBannerEditForm({ ...bannerEditForm, subtitle: e.target.value })
+                              }
+                              placeholder="Subtitle"
+                              className="sm:col-span-3 rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                            />
+                            <div className="flex items-center gap-2 sm:col-span-2">
+                              <label className="inline-flex items-center gap-1 rounded bg-white/10 px-2.5 py-2 cursor-pointer shrink-0">
+                                <Upload className="w-3.5 h-3.5 text-[#25F4EE]" aria-hidden="true" />
+                                <span>Img</span>
+                                <input
+                                  type="file"
+                                  accept="image/jpeg,image/png,image/webp,image/gif"
+                                  className="sr-only"
+                                  onChange={(e) =>
+                                    uploadAdminMedia(
+                                      e.target.files?.[0],
+                                      `edit-banner-img-${b.id}`,
+                                      (url) =>
+                                        setBannerEditForm((prev) => ({ ...prev, imageUrl: url })),
+                                      'image',
+                                    )
+                                  }
+                                />
+                              </label>
+                              <input
+                                type="text"
+                                value={bannerEditForm.imageUrl}
+                                onChange={(e) =>
+                                  setBannerEditForm({ ...bannerEditForm, imageUrl: e.target.value })
+                                }
+                                placeholder="Image URL"
+                                className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                              />
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <label className="inline-flex items-center gap-1 rounded bg-white/10 px-2.5 py-2 cursor-pointer shrink-0">
+                                <Film className="w-3.5 h-3.5 text-[#FE2C55]" aria-hidden="true" />
+                                <span>Vid</span>
+                                <input
+                                  type="file"
+                                  accept="video/mp4,video/webm,video/quicktime"
+                                  className="sr-only"
+                                  onChange={(e) =>
+                                    uploadAdminMedia(
+                                      e.target.files?.[0],
+                                      `edit-banner-vid-${b.id}`,
+                                      (url) =>
+                                        setBannerEditForm((prev) => ({ ...prev, videoUrl: url })),
+                                      'video',
+                                    )
+                                  }
+                                />
+                              </label>
+                              <input
+                                type="text"
+                                value={bannerEditForm.videoUrl}
+                                onChange={(e) =>
+                                  setBannerEditForm({ ...bannerEditForm, videoUrl: e.target.value })
+                                }
+                                placeholder="Video URL"
+                                className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                              />
+                            </div>
+                            <input
+                              type="text"
+                              value={bannerEditForm.ctaLabel}
+                              onChange={(e) =>
+                                setBannerEditForm({ ...bannerEditForm, ctaLabel: e.target.value })
+                              }
+                              placeholder="CTA Label"
+                              className="rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                            />
+                            <input
+                              type="text"
+                              value={bannerEditForm.ctaUrl}
+                              onChange={(e) =>
+                                setBannerEditForm({ ...bannerEditForm, ctaUrl: e.target.value })
+                              }
+                              placeholder="CTA URL"
+                              className="rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                            />
+                            <div className="flex items-center gap-2">
+                              <input
+                                type="number"
+                                value={bannerEditForm.sortOrder}
+                                onChange={(e) =>
+                                  setBannerEditForm({ ...bannerEditForm, sortOrder: e.target.value })
+                                }
+                                placeholder="Order"
+                                className="w-20 rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => handleSaveBannerEdits(b.id)}
+                                className="flex-1 rounded-lg bg-[#25F4EE] px-3 py-2 font-extrabold text-black"
+                              >
+                                Save Banner
+                              </button>
+                            </div>
+                          </div>
+                        )}
                       </div>
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => handleToggleBanner(b)}
-                          className="rounded-lg border border-white/15 px-3 py-1.5 text-white hover:bg-white/10"
-                        >
-                          {b.isActive ? 'Pause' : 'Activate'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteBanner(b.id)}
-                          className="rounded-lg border border-[#FE2C55]/45 px-3 py-1.5 text-[#FE2C55] hover:bg-[#FE2C55]/10"
-                        >
-                          Delete
-                        </button>
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -2998,14 +4364,23 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                   const draft = featuredDrafts[fc.id] || {
                     name: fc.name,
                     primaryRole: fc.primaryRole,
+                    portraitTone: fc.portraitTone || 'gold',
                     imageUrl: fc.imageUrl || '',
                     portfolioSummary: fc.portfolioSummary,
+                    categoriesText: (fc.categories || []).join(', '),
+                    availableFormatsText: (fc.availableFormats || []).join(', '),
+                    countryLabel: fc.countryLabel || '',
+                    audienceStatsLabel: fc.audienceStatsLabel || '',
+                    languagesLabel: fc.languagesLabel || '',
+                    previousCampaignsLabel: fc.previousCampaignsLabel || '',
+                    safeguardingNote: fc.safeguardingNote || '',
                   };
                   const setDraft = (patch: Partial<typeof draft>) =>
                     setFeaturedDrafts((prev) => ({
                       ...prev,
                       [fc.id]: { ...draft, ...patch },
                     }));
+                  const showMore = expandedFeaturedId === fc.id;
 
                   return (
                     <div key={fc.id} className="rounded-xl border border-white/15 bg-[#12141A] p-4 space-y-3">
@@ -3076,15 +4451,92 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                         className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
                       />
 
-                      <div className="flex items-center justify-between gap-2">
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteFeaturedCreator(fc)}
-                          className="inline-flex items-center gap-1 rounded-lg border border-[#FE2C55]/45 px-3 py-1.5 text-[#FE2C55] hover:bg-[#FE2C55]/10"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                          <span>Remove</span>
-                        </button>
+                      {showMore && (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 border-t border-white/10">
+                          <select
+                            value={draft.portraitTone}
+                            onChange={(e) =>
+                              setDraft({
+                                portraitTone: e.target.value as 'gold' | 'cobalt' | 'ember' | 'stone',
+                              })
+                            }
+                            className="rounded-lg border border-white/15 bg-black px-2.5 py-1.5 text-white"
+                          >
+                            <option value="gold">Accent: Gold</option>
+                            <option value="cobalt">Accent: Cyan</option>
+                            <option value="ember">Accent: Pink</option>
+                            <option value="stone">Accent: Stone</option>
+                          </select>
+                          <input
+                            type="text"
+                            value={draft.countryLabel}
+                            onChange={(e) => setDraft({ countryLabel: e.target.value })}
+                            placeholder="Country / Region label"
+                            className="rounded-lg border border-white/15 bg-black px-2.5 py-1.5 text-white"
+                          />
+                          <input
+                            type="text"
+                            value={draft.categoriesText}
+                            onChange={(e) => setDraft({ categoriesText: e.target.value })}
+                            placeholder="Categories (comma-separated)"
+                            className="rounded-lg border border-white/15 bg-black px-2.5 py-1.5 text-white"
+                          />
+                          <input
+                            type="text"
+                            value={draft.languagesLabel}
+                            onChange={(e) => setDraft({ languagesLabel: e.target.value })}
+                            placeholder="Languages label"
+                            className="rounded-lg border border-white/15 bg-black px-2.5 py-1.5 text-white"
+                          />
+                          <input
+                            type="text"
+                            value={draft.audienceStatsLabel}
+                            onChange={(e) => setDraft({ audienceStatsLabel: e.target.value })}
+                            placeholder="Audience stats label"
+                            className="rounded-lg border border-white/15 bg-black px-2.5 py-1.5 text-white"
+                          />
+                          <input
+                            type="text"
+                            value={draft.previousCampaignsLabel}
+                            onChange={(e) => setDraft({ previousCampaignsLabel: e.target.value })}
+                            placeholder="Previous campaigns label"
+                            className="rounded-lg border border-white/15 bg-black px-2.5 py-1.5 text-white"
+                          />
+                          <input
+                            type="text"
+                            value={draft.availableFormatsText}
+                            onChange={(e) => setDraft({ availableFormatsText: e.target.value })}
+                            placeholder="Available formats (comma-separated)"
+                            className="sm:col-span-2 rounded-lg border border-white/15 bg-black px-2.5 py-1.5 text-white"
+                          />
+                          <input
+                            type="text"
+                            value={draft.safeguardingNote}
+                            onChange={(e) => setDraft({ safeguardingNote: e.target.value })}
+                            placeholder="Safeguarding note (optional)"
+                            className="sm:col-span-2 rounded-lg border border-white/15 bg-black px-2.5 py-1.5 text-white"
+                          />
+                        </div>
+                      )}
+
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteFeaturedCreator(fc)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-[#FE2C55]/45 px-3 py-1.5 text-[#FE2C55] hover:bg-[#FE2C55]/10"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>Remove</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setExpandedFeaturedId(showMore ? null : fc.id)}
+                            className="rounded-lg border border-white/15 px-3 py-1.5 text-white/80 hover:bg-white/10"
+                          >
+                            {showMore ? 'Less Fields' : 'All Profile Fields'}
+                          </button>
+                        </div>
                         <button
                           type="button"
                           onClick={() => handleSaveFeaturedCreator(fc)}
@@ -3141,6 +4593,30 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                     <option value="ember">Accent: Pink</option>
                     <option value="stone">Accent: Stone</option>
                   </select>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <input
+                    type="text"
+                    value={newFeaturedCreator.categoriesText}
+                    onChange={(e) =>
+                      setNewFeaturedCreator({ ...newFeaturedCreator, categoriesText: e.target.value })
+                    }
+                    placeholder="Categories (comma-separated, e.g. Dance, Afrobeats)"
+                    className="rounded-lg border border-white/15 bg-[#12141A] px-3 py-2 text-white"
+                  />
+                  <input
+                    type="text"
+                    value={newFeaturedCreator.availableFormatsText}
+                    onChange={(e) =>
+                      setNewFeaturedCreator({
+                        ...newFeaturedCreator,
+                        availableFormatsText: e.target.value,
+                      })
+                    }
+                    placeholder="Formats (comma-separated, e.g. TikTok Challenge, Reels)"
+                    className="rounded-lg border border-white/15 bg-[#12141A] px-3 py-2 text-white"
+                  />
                 </div>
 
                 <div className="flex flex-wrap items-center gap-3">
@@ -3443,6 +4919,18 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                   />
                 </div>
                 <div>
+                  <label className="block font-semibold text-white/75 mb-1">Featured Section Eyebrow</label>
+                  <input
+                    type="text"
+                    value={siteForm.featuredSectionEyebrow}
+                    onChange={(e) => {
+                      setSiteConfigDirty(true);
+                      setSiteForm({ ...siteForm, featuredSectionEyebrow: e.target.value });
+                    }}
+                    className="w-full rounded-lg border border-white/15 bg-[#12141A] px-3 py-2 text-white"
+                  />
+                </div>
+                <div>
                   <label className="block font-semibold text-white/75 mb-1">Featured Section Title</label>
                   <input
                     type="text"
@@ -3450,6 +4938,30 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                     onChange={(e) => {
                       setSiteConfigDirty(true);
                       setSiteForm({ ...siteForm, featuredSectionTitle: e.target.value });
+                    }}
+                    className="w-full rounded-lg border border-white/15 bg-[#12141A] px-3 py-2 text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-white/75 mb-1">Hero Badge Left</label>
+                  <input
+                    type="text"
+                    value={siteForm.heroBadgeLeft}
+                    onChange={(e) => {
+                      setSiteConfigDirty(true);
+                      setSiteForm({ ...siteForm, heroBadgeLeft: e.target.value });
+                    }}
+                    className="w-full rounded-lg border border-white/15 bg-[#12141A] px-3 py-2 text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-white/75 mb-1">Hero Badge Right</label>
+                  <input
+                    type="text"
+                    value={siteForm.heroBadgeRight}
+                    onChange={(e) => {
+                      setSiteConfigDirty(true);
+                      setSiteForm({ ...siteForm, heroBadgeRight: e.target.value });
                     }}
                     className="w-full rounded-lg border border-white/15 bg-[#12141A] px-3 py-2 text-white"
                   />
@@ -3717,6 +5229,42 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                   />
                 </div>
                 <div>
+                  <label className="block font-semibold text-white/75 mb-1">Final CTA Subtitle</label>
+                  <input
+                    type="text"
+                    value={siteForm.finalCtaSubtitle}
+                    onChange={(e) => {
+                      setSiteConfigDirty(true);
+                      setSiteForm({ ...siteForm, finalCtaSubtitle: e.target.value });
+                    }}
+                    className="w-full rounded-lg border border-white/15 bg-[#12141A] px-3 py-2 text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-white/75 mb-1">Final CTA Primary Button</label>
+                  <input
+                    type="text"
+                    value={siteForm.finalCtaPrimaryBtn}
+                    onChange={(e) => {
+                      setSiteConfigDirty(true);
+                      setSiteForm({ ...siteForm, finalCtaPrimaryBtn: e.target.value });
+                    }}
+                    className="w-full rounded-lg border border-white/15 bg-[#12141A] px-3 py-2 text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-white/75 mb-1">Final CTA Secondary Button</label>
+                  <input
+                    type="text"
+                    value={siteForm.finalCtaSecondaryBtn}
+                    onChange={(e) => {
+                      setSiteConfigDirty(true);
+                      setSiteForm({ ...siteForm, finalCtaSecondaryBtn: e.target.value });
+                    }}
+                    className="w-full rounded-lg border border-white/15 bg-[#12141A] px-3 py-2 text-white"
+                  />
+                </div>
+                <div>
                   <label className="block font-semibold text-white/75 mb-1">Footer Tagline</label>
                   <input
                     type="text"
@@ -3728,7 +5276,7 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                     className="w-full rounded-lg border border-white/15 bg-[#12141A] px-3 py-2 text-white"
                   />
                 </div>
-                <div className="md:col-span-2">
+                <div>
                   <label className="block font-semibold text-white/75 mb-1">Footer Description</label>
                   <input
                     type="text"
@@ -4025,6 +5573,35 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                 </div>
               );
             })()}
+            {/* 26th Payouts History Ledger */}
+            <div className="pt-6 border-t border-white/10 space-y-3">
+              <h3 className="font-display text-lg font-bold text-white">
+                Recorded 26th Payouts History ({overview.payouts.length})
+              </h3>
+              {overview.payouts.length === 0 ? (
+                <p className="text-xs text-white/55">No settled 26th payouts recorded yet.</p>
+              ) : (
+                <div className="divide-y divide-white/10 text-xs">
+                  {overview.payouts.map((p) => (
+                    <div key={p.id} className="py-3 flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <p className="font-bold text-white">
+                          {p.creatorStageName}{' '}
+                          <span className="font-mono text-white/50">({p.referenceId})</span>
+                        </p>
+                        <p className="text-white/60">
+                          {p.payoutDateLabel} · Method: {p.method} ·{' '}
+                          {new Date(p.createdAt).toLocaleString()}
+                        </p>
+                      </div>
+                      <p className="font-mono font-extrabold text-sm text-emerald-400">
+                        ${p.amountUsd.toFixed(2)} PAID
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
         )}
 
@@ -4243,6 +5820,34 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                             </button>
                             <button
                               type="button"
+                              onClick={() => {
+                                if (editingCreatorProfileId === c.id) {
+                                  setEditingCreatorProfileId(null);
+                                } else {
+                                  setEditingCreatorProfileId(c.id);
+                                  setCreatorProfileForm({
+                                    stageName: c.stageName || '',
+                                    fullName: c.fullName || '',
+                                    email: c.email || '',
+                                    country: c.country || '',
+                                    city: c.city || '',
+                                    whatsapp: c.whatsapp || '',
+                                    languages: c.languages || '',
+                                    platformsText: (c.platforms || []).join(', '),
+                                    categoriesText: (c.categories || []).join(', '),
+                                    bio: c.bio || '',
+                                    profileLinks: c.profileLinks || '',
+                                  });
+                                }
+                              }}
+                              aria-label={`Edit profile ${c.stageName}`}
+                              className="inline-flex items-center gap-1 rounded-lg border border-white/15 px-3 py-2 text-xs text-white/80 hover:bg-white/10"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" aria-hidden="true" />
+                              <span>Edit Profile</span>
+                            </button>
+                            <button
+                              type="button"
                               onClick={() => handleDeleteAccount('creators', c.id, c.stageName)}
                               aria-label={`Delete creator ${c.stageName}`}
                               className="rounded-lg border border-white/15 p-2 text-white/60 hover:text-[#FE2C55] hover:border-[#FE2C55]/45"
@@ -4251,6 +5856,141 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                             </button>
                           </div>
                         </div>
+
+                        {editingCreatorProfileId === c.id && (
+                          <div className="rounded-xl border border-[#25F4EE]/30 bg-[#080B10] p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                            <div>
+                              <label className="block text-white/60 mb-1">Stage Name</label>
+                              <input
+                                type="text"
+                                value={creatorProfileForm.stageName}
+                                onChange={(e) =>
+                                  setCreatorProfileForm({ ...creatorProfileForm, stageName: e.target.value })
+                                }
+                                className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-white/60 mb-1">Full Legal Name</label>
+                              <input
+                                type="text"
+                                value={creatorProfileForm.fullName}
+                                onChange={(e) =>
+                                  setCreatorProfileForm({ ...creatorProfileForm, fullName: e.target.value })
+                                }
+                                className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-white/60 mb-1">Email</label>
+                              <input
+                                type="email"
+                                value={creatorProfileForm.email}
+                                onChange={(e) =>
+                                  setCreatorProfileForm({ ...creatorProfileForm, email: e.target.value })
+                                }
+                                className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-white/60 mb-1">WhatsApp</label>
+                              <input
+                                type="text"
+                                value={creatorProfileForm.whatsapp}
+                                onChange={(e) =>
+                                  setCreatorProfileForm({ ...creatorProfileForm, whatsapp: e.target.value })
+                                }
+                                className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-white/60 mb-1">City</label>
+                              <input
+                                type="text"
+                                value={creatorProfileForm.city}
+                                onChange={(e) =>
+                                  setCreatorProfileForm({ ...creatorProfileForm, city: e.target.value })
+                                }
+                                className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-white/60 mb-1">Country</label>
+                              <input
+                                type="text"
+                                value={creatorProfileForm.country}
+                                onChange={(e) =>
+                                  setCreatorProfileForm({ ...creatorProfileForm, country: e.target.value })
+                                }
+                                className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-white/60 mb-1">Languages</label>
+                              <input
+                                type="text"
+                                value={creatorProfileForm.languages}
+                                onChange={(e) =>
+                                  setCreatorProfileForm({ ...creatorProfileForm, languages: e.target.value })
+                                }
+                                className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-white/60 mb-1">Platforms (comma-separated)</label>
+                              <input
+                                type="text"
+                                value={creatorProfileForm.platformsText}
+                                onChange={(e) =>
+                                  setCreatorProfileForm({ ...creatorProfileForm, platformsText: e.target.value })
+                                }
+                                className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                              />
+                            </div>
+                            <div className="sm:col-span-2">
+                              <label className="block text-white/60 mb-1">Categories (comma-separated)</label>
+                              <input
+                                type="text"
+                                value={creatorProfileForm.categoriesText}
+                                onChange={(e) =>
+                                  setCreatorProfileForm({ ...creatorProfileForm, categoriesText: e.target.value })
+                                }
+                                className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                              />
+                            </div>
+                            <div className="sm:col-span-2">
+                              <label className="block text-white/60 mb-1">Profile Links</label>
+                              <input
+                                type="text"
+                                value={creatorProfileForm.profileLinks}
+                                onChange={(e) =>
+                                  setCreatorProfileForm({ ...creatorProfileForm, profileLinks: e.target.value })
+                                }
+                                className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                              />
+                            </div>
+                            <div className="sm:col-span-3">
+                              <label className="block text-white/60 mb-1">Creator Bio</label>
+                              <input
+                                type="text"
+                                value={creatorProfileForm.bio}
+                                onChange={(e) =>
+                                  setCreatorProfileForm({ ...creatorProfileForm, bio: e.target.value })
+                                }
+                                className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                              />
+                            </div>
+                            <div className="flex items-end">
+                              <button
+                                type="button"
+                                onClick={() => handleSaveCreatorProfile(c.id)}
+                                className="w-full rounded-lg bg-[#25F4EE] px-4 py-2 font-extrabold text-black hover:bg-[#52F7F2]"
+                              >
+                                Save Full Profile
+                              </button>
+                            </div>
+                          </div>
+                        )}
 
                         {/* Inline Creator Dashboard & Balance Controls */}
                         <div className="rounded-xl border border-white/10 bg-[#12141A] p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 text-xs items-end">
@@ -4405,6 +6145,29 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                           </div>
                           <button
                             type="button"
+                            onClick={() => {
+                              if (editingArtistProfileId === a.id) {
+                                setEditingArtistProfileId(null);
+                              } else {
+                                setEditingArtistProfileId(a.id);
+                                setArtistProfileForm({
+                                  stageName: a.stageName || '',
+                                  artistName: a.artistName || '',
+                                  email: a.email || '',
+                                  country: a.country || '',
+                                  phoneOrWhatsapp: a.phoneOrWhatsapp || '',
+                                  socialLinks: a.socialLinks || '',
+                                });
+                              }
+                            }}
+                            aria-label={`Edit artist ${a.stageName}`}
+                            className="inline-flex items-center gap-1 rounded-lg border border-white/15 px-3 py-2 text-white/80 hover:bg-white/10"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>Edit Profile</span>
+                          </button>
+                          <button
+                            type="button"
                             onClick={() => handleDeleteAccount('artists', a.id, a.stageName)}
                             aria-label={`Delete artist ${a.stageName}`}
                             className="rounded-lg border border-white/15 p-2 text-white/60 hover:text-[#FE2C55] hover:border-[#FE2C55]/45"
@@ -4413,6 +6176,89 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                           </button>
                         </div>
                       </div>
+
+                      {editingArtistProfileId === a.id && (
+                        <div className="rounded-xl border border-[#25F4EE]/30 bg-[#080B10] p-4 grid grid-cols-1 sm:grid-cols-3 gap-3">
+                          <div>
+                            <label className="block text-white/60 mb-1">Stage Name</label>
+                            <input
+                              type="text"
+                              value={artistProfileForm.stageName}
+                              onChange={(e) =>
+                                setArtistProfileForm({ ...artistProfileForm, stageName: e.target.value })
+                              }
+                              className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-white/60 mb-1">Full / Artist Name</label>
+                            <input
+                              type="text"
+                              value={artistProfileForm.artistName}
+                              onChange={(e) =>
+                                setArtistProfileForm({ ...artistProfileForm, artistName: e.target.value })
+                              }
+                              className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-white/60 mb-1">Email</label>
+                            <input
+                              type="email"
+                              value={artistProfileForm.email}
+                              onChange={(e) =>
+                                setArtistProfileForm({ ...artistProfileForm, email: e.target.value })
+                              }
+                              className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-white/60 mb-1">Country</label>
+                            <input
+                              type="text"
+                              value={artistProfileForm.country}
+                              onChange={(e) =>
+                                setArtistProfileForm({ ...artistProfileForm, country: e.target.value })
+                              }
+                              className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-white/60 mb-1">Phone / WhatsApp</label>
+                            <input
+                              type="text"
+                              value={artistProfileForm.phoneOrWhatsapp}
+                              onChange={(e) =>
+                                setArtistProfileForm({
+                                  ...artistProfileForm,
+                                  phoneOrWhatsapp: e.target.value,
+                                })
+                              }
+                              className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-white/60 mb-1">Social Links</label>
+                            <input
+                              type="text"
+                              value={artistProfileForm.socialLinks}
+                              onChange={(e) =>
+                                setArtistProfileForm({ ...artistProfileForm, socialLinks: e.target.value })
+                              }
+                              className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                            />
+                          </div>
+                          <div className="sm:col-span-3 flex justify-end">
+                            <button
+                              type="button"
+                              onClick={() => handleSaveArtistProfile(a.id)}
+                              className="rounded-lg bg-[#25F4EE] px-4 py-2 font-extrabold text-black hover:bg-[#52F7F2]"
+                            >
+                              Save Full Profile
+                            </button>
+                          </div>
+                        </div>
+                      )}
 
                       <div className="rounded-xl border border-white/10 bg-[#12141A] p-3.5 grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
                         <div>
@@ -4708,6 +6554,26 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                             </p>
                           </div>
                           <div className="flex flex-wrap items-center gap-2">
+                            <input
+                              type="text"
+                              placeholder="Note..."
+                              value={noteInputs[`nl-${sub.id}`] ?? sub.adminNote ?? ''}
+                              onChange={(e) =>
+                                setNoteInputs({ ...noteInputs, [`nl-${sub.id}`]: e.target.value })
+                              }
+                              className="rounded-lg border border-white/15 bg-[#12141A] px-2.5 py-1.5 text-white w-36"
+                            />
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleUpdateNewsletter(sub.id, {
+                                  adminNote: noteInputs[`nl-${sub.id}`] ?? sub.adminNote ?? '',
+                                })
+                              }
+                              className="rounded-lg border border-white/15 px-2.5 py-1.5 font-bold text-white/80 hover:border-[#25F4EE]"
+                            >
+                              Save Note
+                            </button>
                             <button
                               type="button"
                               onClick={() => copyToClipboard(sub.email, 'subscriber email')}
@@ -4770,6 +6636,29 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                           </p>
                           <p className="text-white/65">{s.message}</p>
                           <div className="flex flex-wrap items-center gap-2">
+                            <input
+                              type="text"
+                              placeholder="Admin note..."
+                              value={noteInputs[`inq-${s.id}`] ?? s.adminNote ?? ''}
+                              onChange={(e) =>
+                                setNoteInputs({ ...noteInputs, [`inq-${s.id}`]: e.target.value })
+                              }
+                              className="rounded border border-white/15 bg-[#12141A] px-2.5 py-1 text-white flex-1 min-w-[130px]"
+                            />
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleReviewInquiry(
+                                  'sponsor',
+                                  s.id,
+                                  s.status || 'pending_review',
+                                  noteInputs[`inq-${s.id}`] ?? s.adminNote ?? '',
+                                )
+                              }
+                              className="px-2.5 py-1 rounded border border-white/15 text-white/80 hover:border-[#25F4EE]"
+                            >
+                              Save Note
+                            </button>
                             <button
                               type="button"
                               onClick={() => copyToClipboard(s.email, 'sponsor email')}
@@ -4836,6 +6725,29 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                           </p>
                           <p className="text-white/65">{p.proposedCollaboration}</p>
                           <div className="flex flex-wrap items-center gap-2">
+                            <input
+                              type="text"
+                              placeholder="Admin note..."
+                              value={noteInputs[`inq-${p.id}`] ?? p.adminNote ?? ''}
+                              onChange={(e) =>
+                                setNoteInputs({ ...noteInputs, [`inq-${p.id}`]: e.target.value })
+                              }
+                              className="rounded border border-white/15 bg-[#12141A] px-2.5 py-1 text-white flex-1 min-w-[130px]"
+                            />
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleReviewInquiry(
+                                  'partner',
+                                  p.id,
+                                  p.status || 'pending_review',
+                                  noteInputs[`inq-${p.id}`] ?? p.adminNote ?? '',
+                                )
+                              }
+                              className="px-2.5 py-1 rounded border border-white/15 text-white/80 hover:border-[#25F4EE]"
+                            >
+                              Save Note
+                            </button>
                             <button
                               type="button"
                               onClick={() => copyToClipboard(p.email, 'partner email')}
@@ -4911,6 +6823,29 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                           </div>
                           <p className="text-white/65">{r.campaignBrief}</p>
                           <div className="flex flex-wrap items-center gap-2">
+                            <input
+                              type="text"
+                              placeholder="Admin note..."
+                              value={noteInputs[`inq-${r.id}`] ?? r.adminNote ?? ''}
+                              onChange={(e) =>
+                                setNoteInputs({ ...noteInputs, [`inq-${r.id}`]: e.target.value })
+                              }
+                              className="rounded border border-white/15 bg-[#12141A] px-2.5 py-1 text-white flex-1 min-w-[130px]"
+                            />
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleReviewInquiry(
+                                  'collaboration',
+                                  r.id,
+                                  r.status || 'pending_review',
+                                  noteInputs[`inq-${r.id}`] ?? r.adminNote ?? '',
+                                )
+                              }
+                              className="px-2.5 py-1 rounded border border-white/15 text-white/80 hover:border-[#25F4EE]"
+                            >
+                              Save Note
+                            </button>
                             <button
                               type="button"
                               onClick={() => copyToClipboard(r.requesterEmail, 'requester email')}
@@ -4971,122 +6906,448 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
           );
         })()}
 
-        {/* TAB 7: PASSWORD & SECURITY */}
-        {activeTab === 'security' && (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            <div className="lg:col-span-5 rounded-2xl border border-white/10 bg-[#0B0C10] p-6 sm:p-8 space-y-6">
-              <div>
-                <div className="flex items-center gap-2 text-xs font-bold text-[#25F4EE]">
-                  <KeyRound className="w-4 h-4" aria-hidden="true" />
-                  <span>Admin Security</span>
-                </div>
-                <h2 className="mt-1.5 font-display text-xl font-bold text-white">
-                  Change VYBZ Admin Password
-                </h2>
-                <p className="mt-1 text-xs text-white/65 leading-relaxed">
-                  Update your Admin login password anytime. Your active session refreshes
-                  automatically and invalidates older sessions.
-                </p>
-              </div>
+        {/* TAB 7: FULL PLATFORM INSPECTOR, DIAGNOSTICS & SECURITY */}
+        {activeTab === 'security' && (() => {
+          const eventTypes = Array.from(
+            new Set(securityLogsList.map((l) => l.eventType)),
+          ).sort();
+          const auditQuery = auditSearch.trim().toLowerCase();
+          const filteredAuditLogs = securityLogsList.filter((log) => {
+            if (auditEventFilter !== 'all' && log.eventType !== auditEventFilter) return false;
+            if (!auditQuery) return true;
+            return JSON.stringify(log).toLowerCase().includes(auditQuery);
+          });
 
-              <form onSubmit={handleChangePassword} className="space-y-4 text-xs">
-                <div>
-                  <label htmlFor="currentAdminPassword" className="block font-semibold text-white/80 mb-1.5">
-                    Current Password *
-                  </label>
-                  <input
-                    id="currentAdminPassword"
-                    type="password"
-                    required
-                    value={passwordForm.currentPassword}
-                    onChange={(e) =>
-                      setPasswordForm({ ...passwordForm, currentPassword: e.target.value })
-                    }
-                    placeholder="Enter current password"
-                    className="w-full rounded-lg border border-white/15 bg-[#12141A] px-3.5 py-2.5 text-sm text-white focus:border-[#25F4EE] focus:outline-none"
-                  />
-                </div>
+          const inspectorCollections: {
+            key: InspectorCollectionKey;
+            label: string;
+            jumpTab?: AdminTab;
+            rows: Array<Record<string, unknown>>;
+          }[] = [
+            {
+              key: 'artistSubmissions',
+              label: `Artist Links (${overview.artistSubmissions.length})`,
+              jumpTab: 'artist_links',
+              rows: overview.artistSubmissions as unknown as Array<Record<string, unknown>>,
+            },
+            {
+              key: 'creatorPosts',
+              label: `Creator Posts (${overview.creatorPosts.length})`,
+              jumpTab: 'creator_posts',
+              rows: overview.creatorPosts as unknown as Array<Record<string, unknown>>,
+            },
+            {
+              key: 'creators',
+              label: `Creators (${overview.creators.length})`,
+              jumpTab: 'creators',
+              rows: overview.creators as unknown as Array<Record<string, unknown>>,
+            },
+            {
+              key: 'artists',
+              label: `Artists (${overview.artists.length})`,
+              jumpTab: 'artists',
+              rows: overview.artists as unknown as Array<Record<string, unknown>>,
+            },
+            {
+              key: 'withdrawalRequests',
+              label: `Withdrawals (${(overview.withdrawalRequests || []).length})`,
+              jumpTab: 'withdrawals',
+              rows: (overview.withdrawalRequests || []) as unknown as Array<Record<string, unknown>>,
+            },
+            {
+              key: 'payouts',
+              label: `26th Payouts (${overview.payouts.length})`,
+              jumpTab: 'withdrawals',
+              rows: overview.payouts as unknown as Array<Record<string, unknown>>,
+            },
+            {
+              key: 'sectionPosts',
+              label: `Section Posts (${overview.sectionPosts.length})`,
+              jumpTab: 'site_cms',
+              rows: overview.sectionPosts as unknown as Array<Record<string, unknown>>,
+            },
+            {
+              key: 'homepageBanners',
+              label: `Banners (${bannersList.length})`,
+              jumpTab: 'site_cms',
+              rows: bannersList as unknown as Array<Record<string, unknown>>,
+            },
+            {
+              key: 'featuredCreators',
+              label: `Featured Creators (${featuredCreatorsList.length})`,
+              jumpTab: 'site_cms',
+              rows: featuredCreatorsList as unknown as Array<Record<string, unknown>>,
+            },
+            {
+              key: 'categories',
+              label: `Categories (${categoriesList.length})`,
+              jumpTab: 'site_cms',
+              rows: categoriesList as unknown as Array<Record<string, unknown>>,
+            },
+            {
+              key: 'mediaAssets',
+              label: `Media Assets (${mediaAssetsList.length})`,
+              jumpTab: 'site_cms',
+              rows: mediaAssetsList as unknown as Array<Record<string, unknown>>,
+            },
+            {
+              key: 'contactMessages',
+              label: `Contact Messages (${overview.contactMessages.length})`,
+              jumpTab: 'inquiries',
+              rows: overview.contactMessages as unknown as Array<Record<string, unknown>>,
+            },
+            {
+              key: 'newsletterSubscribers',
+              label: `Newsletter (${(overview.newsletterSubscribers || []).length})`,
+              jumpTab: 'inquiries',
+              rows: (overview.newsletterSubscribers || []) as unknown as Array<Record<string, unknown>>,
+            },
+            {
+              key: 'sponsorshipInquiries',
+              label: `Sponsorships (${overview.sponsorshipInquiries.length})`,
+              jumpTab: 'inquiries',
+              rows: overview.sponsorshipInquiries as unknown as Array<Record<string, unknown>>,
+            },
+            {
+              key: 'industryPartners',
+              label: `Partners (${overview.industryPartners.length})`,
+              jumpTab: 'inquiries',
+              rows: overview.industryPartners as unknown as Array<Record<string, unknown>>,
+            },
+            {
+              key: 'collaborationRequests',
+              label: `Collaborations (${overview.collaborationRequests.length})`,
+              jumpTab: 'inquiries',
+              rows: overview.collaborationRequests as unknown as Array<Record<string, unknown>>,
+            },
+            {
+              key: 'securityLogs',
+              label: `Security Logs (${securityLogsList.length})`,
+              rows: securityLogsList as unknown as Array<Record<string, unknown>>,
+            },
+          ];
 
-                <div>
-                  <label htmlFor="newAdminPassword" className="block font-semibold text-white/80 mb-1.5">
-                    New Password (min 8 chars) *
-                  </label>
-                  <input
-                    id="newAdminPassword"
-                    type="password"
-                    required
-                    minLength={8}
-                    value={passwordForm.newPassword}
-                    onChange={(e) =>
-                      setPasswordForm({ ...passwordForm, newPassword: e.target.value })
-                    }
-                    placeholder="Enter new password"
-                    className="w-full rounded-lg border border-white/15 bg-[#12141A] px-3.5 py-2.5 text-sm text-white focus:border-[#25F4EE] focus:outline-none"
-                  />
-                </div>
+          const selectedCollection =
+            inspectorCollections.find((c) => c.key === inspectorCollection) ||
+            inspectorCollections[0];
+          const inspQuery = inspectorSearch.trim().toLowerCase();
+          const filteredInspectorRows = selectedCollection.rows.filter((row) =>
+            !inspQuery ? true : JSON.stringify(row).toLowerCase().includes(inspQuery),
+          );
 
-                <div>
-                  <label htmlFor="confirmAdminPassword" className="block font-semibold text-white/80 mb-1.5">
-                    Confirm New Password *
-                  </label>
-                  <input
-                    id="confirmAdminPassword"
-                    type="password"
-                    required
-                    minLength={8}
-                    value={passwordForm.confirmPassword}
-                    onChange={(e) =>
-                      setPasswordForm({ ...passwordForm, confirmPassword: e.target.value })
-                    }
-                    placeholder="Re-type new password"
-                    className="w-full rounded-lg border border-white/15 bg-[#12141A] px-3.5 py-2.5 text-sm text-white focus:border-[#25F4EE] focus:outline-none"
-                  />
-                </div>
-
-                <button
-                  type="submit"
-                  disabled={changingPassword}
-                  className="inline-flex items-center gap-2 rounded-lg bg-[#25F4EE] px-5 py-2.5 text-xs font-extrabold text-black hover:bg-[#52F7F2] disabled:opacity-50 transition-colors"
-                >
-                  <KeyRound className="w-4 h-4" aria-hidden="true" />
-                  <span>{changingPassword ? 'Updating...' : 'Update Admin Password'}</span>
-                </button>
-              </form>
-            </div>
-
-            <div className="lg:col-span-7 rounded-2xl border border-white/10 bg-[#0B0C10] p-6 sm:p-8 space-y-4">
-              <div className="flex items-center justify-between gap-2">
-                <div>
-                  <p className="text-xs font-bold text-[#FE2C55]">Security &amp; Content Audit Trail</p>
-                  <h2 className="mt-1 font-display text-xl font-bold text-white">
-                    Recent Admin &amp; Upload Events ({securityLogsList.length})
-                  </h2>
-                </div>
-              </div>
-
-              {securityLogsList.length === 0 ? (
-                <p className="text-xs text-white/55 py-6">No audit events recorded yet.</p>
-              ) : (
-                <div className="divide-y divide-white/10 max-h-[420px] overflow-y-auto pr-1 text-xs">
-                  {securityLogsList.map((log) => (
-                    <div key={log.id} className="py-2.5 flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <span className="font-mono font-bold text-[#25F4EE]">{log.eventType}</span>
-                        {log.path && <span className="text-white/55 ml-2">{log.path}</span>}
-                        {log.ipAddress && (
-                          <span className="text-white/40 ml-2 font-mono">{log.ipAddress}</span>
-                        )}
-                      </div>
-                      <span className="text-white/45 font-mono">
-                        {new Date(log.createdAt).toLocaleString()}
-                      </span>
+          return (
+            <div className="space-y-6">
+              {/* System Persistence & Storage Diagnostics */}
+              {overview.persistence && (
+                <div className="rounded-2xl border border-white/10 bg-[#0B0C10] p-6 space-y-3 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="font-bold text-[#25F4EE] inline-flex items-center gap-1.5">
+                      <Database className="w-4 h-4" aria-hidden="true" />
+                      <span>System Persistence &amp; Storage Diagnostics</span>
+                    </p>
+                    <span
+                      className={`font-mono font-bold ${
+                        overview.persistence.mode === 'supabase'
+                          ? 'text-emerald-400'
+                          : 'text-amber-300'
+                      }`}
+                    >
+                      MODE: {overview.persistence.mode.toUpperCase()}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    <div className="rounded-xl border border-white/10 bg-[#12141A] p-3">
+                      <p className="text-white/50">Supabase URL</p>
+                      <p className="font-mono font-bold text-white mt-0.5">
+                        {overview.persistence.hasSupabaseUrl ? 'Configured' : 'Missing'}
+                      </p>
                     </div>
-                  ))}
+                    <div className="rounded-xl border border-white/10 bg-[#12141A] p-3">
+                      <p className="text-white/50">Service Role Key</p>
+                      <p className="font-mono font-bold text-white mt-0.5">
+                        {overview.persistence.hasSupabaseServiceRoleKey ? 'Configured' : 'Missing'}
+                      </p>
+                    </div>
+                    <div className="rounded-xl border border-white/10 bg-[#12141A] p-3">
+                      <p className="text-white/50">Schema Readiness</p>
+                      <p className="font-mono font-bold text-white mt-0.5">
+                        {overview.persistence.supabaseSchemaReady ? 'Ready (21 tables)' : overview.persistence.diagnosticReason || 'Check SQL'}
+                      </p>
+                    </div>
+                    <div className="rounded-xl border border-white/10 bg-[#12141A] p-3">
+                      <p className="text-white/50">Media Bucket</p>
+                      <p className="font-mono font-bold text-white mt-0.5">
+                        {overview.persistence.mediaBucket}
+                      </p>
+                    </div>
+                  </div>
                 </div>
               )}
+
+              {/* Full Platform Data Inspector (All 17 Datasets) */}
+              <div className="rounded-2xl border border-[#25F4EE]/30 bg-[#0B0C10] p-6 space-y-4 text-xs">
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                  <div>
+                    <p className="font-bold text-[#25F4EE]">Full Platform Data Inspector</p>
+                    <h2 className="mt-1 font-display text-xl font-bold text-white">
+                      Inspect Every Record Across All 17 Platform Collections
+                    </h2>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      value={inspectorCollection}
+                      onChange={(e) => {
+                        setInspectorCollection(e.target.value as InspectorCollectionKey);
+                        setExpandedInspectorId(null);
+                      }}
+                      className="rounded-lg border border-white/15 bg-[#12141A] px-3 py-2 text-white font-semibold"
+                    >
+                      {inspectorCollections.map((c) => (
+                        <option key={c.key} value={c.key}>
+                          {c.label}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      type="search"
+                      value={inspectorSearch}
+                      onChange={(e) => setInspectorSearch(e.target.value)}
+                      placeholder="Filter records (ID, name, email, URL)..."
+                      className="rounded-lg border border-white/15 bg-[#12141A] px-3 py-2 text-white w-56"
+                    />
+                    {selectedCollection.jumpTab && (
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab(selectedCollection.jumpTab!)}
+                        className="rounded-lg bg-[#25F4EE] px-3 py-2 font-extrabold text-black hover:bg-[#52F7F2]"
+                      >
+                        Open Editor Tab
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {filteredInspectorRows.length === 0 ? (
+                  <p className="text-white/55 py-6 text-center">No matching records in {selectedCollection.label}.</p>
+                ) : (
+                  <div className="divide-y divide-white/10 max-h-[460px] overflow-y-auto pr-1">
+                    {filteredInspectorRows.map((row, idx) => {
+                      const rowId = String(row.id || row.referenceId || idx);
+                      const titleLabel = String(
+                        row.stageName ||
+                          row.songTitle ||
+                          row.title ||
+                          row.name ||
+                          row.companyName ||
+                          row.organizationName ||
+                          row.fullName ||
+                          row.email ||
+                          row.eventType ||
+                          row.originalFilename ||
+                          rowId,
+                      );
+                      const statusLabel = row.status ? String(row.status) : '';
+                      const isExpanded = expandedInspectorId === rowId;
+                      return (
+                        <div key={rowId} className="py-3 space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-2 min-w-0">
+                              <span className="font-mono text-white/45">{String(row.referenceId || rowId)}</span>
+                              <span className="font-bold text-white truncate">{titleLabel}</span>
+                              {statusLabel && (
+                                <span className="rounded bg-white/10 px-2 py-0.5 font-mono text-[11px] text-[#25F4EE]">
+                                  {statusLabel}
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => copyToClipboard(JSON.stringify(row, null, 2), 'record JSON')}
+                                className="inline-flex items-center gap-1 rounded border border-white/15 px-2.5 py-1 text-[11px] text-white/80 hover:border-[#25F4EE]"
+                              >
+                                <Copy className="w-3 h-3" aria-hidden="true" />
+                                <span>Copy JSON</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setExpandedInspectorId(isExpanded ? null : rowId)}
+                                className="rounded border border-white/15 px-2.5 py-1 text-[11px] font-bold text-[#25F4EE] hover:bg-[#25F4EE]/10"
+                              >
+                                {isExpanded ? 'Hide Fields' : 'Inspect All Fields'}
+                              </button>
+                            </div>
+                          </div>
+                          {isExpanded && (
+                            <pre className="rounded-xl border border-white/10 bg-[#050608] p-3 text-[11px] font-mono text-white/80 overflow-x-auto max-h-72">
+                              {JSON.stringify(row, null, 2)}
+                            </pre>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+                <div className="lg:col-span-5 rounded-2xl border border-white/10 bg-[#0B0C10] p-6 sm:p-8 space-y-6">
+                  <div>
+                    <div className="flex items-center gap-2 text-xs font-bold text-[#25F4EE]">
+                      <KeyRound className="w-4 h-4" aria-hidden="true" />
+                      <span>Admin Security</span>
+                    </div>
+                    <h2 className="mt-1.5 font-display text-xl font-bold text-white">
+                      Change VYBZ Admin Password
+                    </h2>
+                    <p className="mt-1 text-xs text-white/65 leading-relaxed">
+                      Update your Admin login password anytime. Your active session refreshes
+                      automatically and invalidates older sessions.
+                    </p>
+                  </div>
+
+                  <form onSubmit={handleChangePassword} className="space-y-4 text-xs">
+                    <div>
+                      <label htmlFor="currentAdminPassword" className="block font-semibold text-white/80 mb-1.5">
+                        Current Password *
+                      </label>
+                      <input
+                        id="currentAdminPassword"
+                        type="password"
+                        required
+                        value={passwordForm.currentPassword}
+                        onChange={(e) =>
+                          setPasswordForm({ ...passwordForm, currentPassword: e.target.value })
+                        }
+                        placeholder="Enter current password"
+                        className="w-full rounded-lg border border-white/15 bg-[#12141A] px-3.5 py-2.5 text-sm text-white focus:border-[#25F4EE] focus:outline-none"
+                      />
+                    </div>
+
+                    <div>
+                      <label htmlFor="newAdminPassword" className="block font-semibold text-white/80 mb-1.5">
+                        New Password (min 8 chars) *
+                      </label>
+                      <input
+                        id="newAdminPassword"
+                        type="password"
+                        required
+                        minLength={8}
+                        value={passwordForm.newPassword}
+                        onChange={(e) =>
+                          setPasswordForm({ ...passwordForm, newPassword: e.target.value })
+                        }
+                        placeholder="Enter new password"
+                        className="w-full rounded-lg border border-white/15 bg-[#12141A] px-3.5 py-2.5 text-sm text-white focus:border-[#25F4EE] focus:outline-none"
+                      />
+                    </div>
+
+                    <div>
+                      <label htmlFor="confirmAdminPassword" className="block font-semibold text-white/80 mb-1.5">
+                        Confirm New Password *
+                      </label>
+                      <input
+                        id="confirmAdminPassword"
+                        type="password"
+                        required
+                        minLength={8}
+                        value={passwordForm.confirmPassword}
+                        onChange={(e) =>
+                          setPasswordForm({ ...passwordForm, confirmPassword: e.target.value })
+                        }
+                        placeholder="Re-type new password"
+                        className="w-full rounded-lg border border-white/15 bg-[#12141A] px-3.5 py-2.5 text-sm text-white focus:border-[#25F4EE] focus:outline-none"
+                      />
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={changingPassword}
+                      className="inline-flex items-center gap-2 rounded-lg bg-[#25F4EE] px-5 py-2.5 text-xs font-extrabold text-black hover:bg-[#52F7F2] disabled:opacity-50 transition-colors"
+                    >
+                      <KeyRound className="w-4 h-4" aria-hidden="true" />
+                      <span>{changingPassword ? 'Updating...' : 'Update Admin Password'}</span>
+                    </button>
+                  </form>
+                </div>
+
+                <div className="lg:col-span-7 rounded-2xl border border-white/10 bg-[#0B0C10] p-6 sm:p-8 space-y-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                      <p className="text-xs font-bold text-[#FE2C55]">Security &amp; Content Audit Trail</p>
+                      <h2 className="mt-1 font-display text-xl font-bold text-white">
+                        Recent Admin &amp; Upload Events ({filteredAuditLogs.length} / {securityLogsList.length})
+                      </h2>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <select
+                        value={auditEventFilter}
+                        onChange={(e) => setAuditEventFilter(e.target.value)}
+                        className="rounded-lg border border-white/15 bg-[#12141A] px-2.5 py-1.5 text-white"
+                      >
+                        <option value="all">All Events</option>
+                        {eventTypes.map((ev) => (
+                          <option key={ev} value={ev}>
+                            {ev}
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        type="search"
+                        value={auditSearch}
+                        onChange={(e) => setAuditSearch(e.target.value)}
+                        placeholder="Search logs..."
+                        className="rounded-lg border border-white/15 bg-[#12141A] px-2.5 py-1.5 text-white w-40"
+                      />
+                    </div>
+                  </div>
+
+                  {filteredAuditLogs.length === 0 ? (
+                    <p className="text-xs text-white/55 py-6">No matching audit events recorded yet.</p>
+                  ) : (
+                    <div className="divide-y divide-white/10 max-h-[420px] overflow-y-auto pr-1 text-xs">
+                      {filteredAuditLogs.map((log) => {
+                        const isLogOpen = expandedAuditId === log.id;
+                        return (
+                          <div key={log.id} className="py-2.5 space-y-1.5">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div>
+                                <span className="font-mono font-bold text-[#25F4EE]">{log.eventType}</span>
+                                {log.path && <span className="text-white/55 ml-2">{log.path}</span>}
+                                {log.ipAddress && (
+                                  <span className="text-white/40 ml-2 font-mono">{log.ipAddress}</span>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-2">
+                                {log.details && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setExpandedAuditId(isLogOpen ? null : log.id)}
+                                    className="rounded border border-white/15 px-2 py-0.5 text-[11px] text-white/75 hover:border-[#25F4EE]"
+                                  >
+                                    {isLogOpen ? 'Hide Details' : 'Details'}
+                                  </button>
+                                )}
+                                <span className="text-white/45 font-mono">
+                                  {new Date(log.createdAt).toLocaleString()}
+                                </span>
+                              </div>
+                            </div>
+                            {isLogOpen && log.details && (
+                              <pre className="rounded-lg border border-white/10 bg-[#050608] p-2.5 text-[11px] font-mono text-white/75 overflow-x-auto">
+                                {JSON.stringify(log.details, null, 2)}
+                              </pre>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
       </div>
     </div>
   );

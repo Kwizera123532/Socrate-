@@ -33,6 +33,7 @@ import {
   isValidMediaUrl,
   makeSlug,
 } from './server/security';
+import { fetchVideoLinkMetrics } from './server/linkMetrics';
 import { SupabaseRepo } from './server/supabaseRepo';
 
 interface FetcherLike {
@@ -50,6 +51,7 @@ export interface Env {
   APP_URL?: string;
   ALLOWED_ORIGINS?: string;
   GEMINI_API_KEY?: string;
+  YOUTUBE_API_KEY?: string;
 }
 
 type SessionRole = 'creator' | 'artist' | 'admin';
@@ -2014,12 +2016,40 @@ export default {
         return json({ assets }, 200, secHeaders);
       }
 
-      if (method === 'DELETE' && pathname.startsWith('/api/admin/media/')) {
+      if (
+        (method === 'PATCH' || method === 'DELETE') &&
+        pathname.startsWith('/api/admin/media/')
+      ) {
         const auth = await authenticateRequest(request, env, repo, ['admin'], secHeaders);
         if (auth instanceof Response) return auth;
         const id = pathname.slice('/api/admin/media/'.length);
-        const force = url.searchParams.get('force') === 'true';
 
+        if (method === 'PATCH') {
+          const body = await readJsonBody(request);
+          if (!body) return json({ error: 'Invalid JSON request.' }, 400, secHeaders);
+          const updates: { originalFilename?: string; altText?: string } = {};
+          if (typeof body.originalFilename === 'string') {
+            updates.originalFilename = cleanText(body.originalFilename, 160);
+          }
+          if (typeof body.altText === 'string') {
+            updates.altText = cleanText(body.altText, 240);
+          }
+          const updated = await repo.updateMediaAsset(id, updates);
+          if (!updated) return json({ error: 'Media asset not found.' }, 404, secHeaders);
+          await repo
+            .insertSecurityLog({
+              eventType: 'media_updated',
+              actorRole: 'admin',
+              actorId: auth.sub,
+              ipAddress: clientIp,
+              path: pathname,
+              details: { assetId: id },
+            })
+            .catch(() => undefined);
+          return json({ ok: true, mediaAsset: updated }, 200, secHeaders);
+        }
+
+        const force = url.searchParams.get('force') === 'true';
         const db = await repo.readFullDatabase();
         const asset = db.media_assets.find((m) => m.id === id);
         if (!asset) {
@@ -2145,7 +2175,7 @@ export default {
             sectionPosts: db.section_posts
               .slice()
               .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)),
-            securityLogs: db.security_audit_logs.slice(0, 50),
+            securityLogs: db.security_audit_logs.slice(0, 150),
             payoutSchedule: getNext26thPayoutInfo(),
             summary: {
               totalCreators: creators.length,
@@ -2180,6 +2210,271 @@ export default {
         );
       }
 
+      if (method === 'POST' && pathname === '/api/admin/fetch-link-metrics') {
+        const auth = await authenticateRequest(request, env, repo, ['admin'], secHeaders);
+        if (auth instanceof Response) return auth;
+        const body = await readJsonBody(request);
+        if (!body) return json({ error: 'Invalid JSON request.' }, 400, secHeaders);
+        const rawUrl = cleanText(body.url, 600);
+        if (!rawUrl) return json({ error: 'Video URL is required.' }, 400, secHeaders);
+        try {
+          const metrics = await fetchVideoLinkMetrics(rawUrl, env.YOUTUBE_API_KEY);
+          await repo
+            .insertSecurityLog({
+              eventType: 'link_metrics_checked',
+              actorRole: 'admin',
+              actorId: auth.sub,
+              ipAddress: clientIp,
+              path: pathname,
+              details: {
+                platform: metrics.platform,
+                viewsAvailable: metrics.viewsAvailable,
+                source: metrics.source,
+              },
+            })
+            .catch(() => undefined);
+          return json({ ok: true, metrics }, 200, secHeaders);
+        } catch (err) {
+          return json(
+            { error: err instanceof Error ? err.message : 'Unable to check video link.' },
+            400,
+            secHeaders,
+          );
+        }
+      }
+
+      if (method === 'POST' && pathname === '/api/admin/sync-link-views') {
+        const auth = await authenticateRequest(request, env, repo, ['admin'], secHeaders);
+        if (auth instanceof Response) return auth;
+        const body = await readJsonBody(request);
+        if (!body) return json({ error: 'Invalid JSON request.' }, 400, secHeaders);
+
+        const targetType = cleanText(body.targetType, 40);
+        const id = cleanText(body.id, 80);
+        const keepLiveRate = Boolean(body.keepLiveRate);
+        const approveIfPending = Boolean(body.approveIfPending);
+
+        if (!['artist_submission', 'creator_post', 'all'].includes(targetType)) {
+          return json({ error: 'Invalid sync targetType.' }, 400, secHeaders);
+        }
+
+        const db = await repo.readFullDatabase();
+        const nowIso = new Date().toISOString();
+
+        try {
+          if (targetType === 'artist_submission') {
+            const sub = db.artist_submissions.find((s) => s.id === id);
+            if (!sub) return json({ error: 'Artist submission not found.' }, 404, secHeaders);
+            const metrics = await fetchVideoLinkMetrics(sub.contentLink, env.YOUTUBE_API_KEY);
+            if (!metrics.viewsAvailable || metrics.viewCount === null) {
+              return json({ ok: false, synced: false, metrics, error: metrics.message }, 200, secHeaders);
+            }
+            if (sub.status === 'rejected') {
+              return json(
+                { error: 'Declined links cannot be synced until moved to Pending or Approved.' },
+                400,
+                secHeaders,
+              );
+            }
+            if (sub.status !== 'approved' && !approveIfPending) {
+              return json(
+                {
+                  ok: false,
+                  synced: false,
+                  metrics,
+                  error: `Fetched ${metrics.viewCount.toLocaleString()} live views. Approve this link first (or click Approve & Sync) to activate live tracking.`,
+                },
+                200,
+                secHeaders,
+              );
+            }
+            const updated = await repo.updateArtistSubmission(sub.id, {
+              status: 'approved',
+              approved_at: nowIso,
+              base_views: metrics.viewCount,
+              live_rate_per_sec: keepLiveRate ? sub.liveRatePerSec : 0,
+            });
+            await repo
+              .insertSecurityLog({
+                eventType: 'link_views_synced',
+                actorRole: 'admin',
+                actorId: auth.sub,
+                ipAddress: clientIp,
+                path: pathname,
+                details: { targetType, id: sub.id, viewCount: metrics.viewCount, platform: metrics.platform },
+              })
+              .catch(() => undefined);
+            return json(
+              {
+                ok: true,
+                synced: true,
+                metrics,
+                record: updated ? { ...updated, liveViews: computeLiveViews(updated) } : null,
+              },
+              200,
+              secHeaders,
+            );
+          }
+
+          if (targetType === 'creator_post') {
+            const post = db.creator_posts.find((p) => p.id === id);
+            if (!post) return json({ error: 'Creator post not found.' }, 404, secHeaders);
+            const metrics = await fetchVideoLinkMetrics(post.contentUrl, env.YOUTUBE_API_KEY);
+            if (!metrics.viewsAvailable || metrics.viewCount === null) {
+              return json({ ok: false, synced: false, metrics, error: metrics.message }, 200, secHeaders);
+            }
+            if (post.status === 'rejected') {
+              return json(
+                { error: 'Declined posts cannot be synced until moved to Pending or Approved.' },
+                400,
+                secHeaders,
+              );
+            }
+            if (post.status !== 'approved' && !approveIfPending) {
+              return json(
+                {
+                  ok: false,
+                  synced: false,
+                  metrics,
+                  error: `Fetched ${metrics.viewCount.toLocaleString()} live views. Approve this post first (or click Approve & Sync) to activate live tracking.`,
+                },
+                200,
+                secHeaders,
+              );
+            }
+            const updated = await repo.updateCreatorPost(post.id, {
+              status: 'approved',
+              approved_at: nowIso,
+              base_views: metrics.viewCount,
+              live_rate_per_sec: keepLiveRate ? post.liveRatePerSec : 0,
+              bonus_earnings_usd: post.bonusEarningsUsd === 0 ? 3.0 : post.bonusEarningsUsd,
+            });
+            await repo
+              .insertSecurityLog({
+                eventType: 'link_views_synced',
+                actorRole: 'admin',
+                actorId: auth.sub,
+                ipAddress: clientIp,
+                path: pathname,
+                details: { targetType, id: post.id, viewCount: metrics.viewCount, platform: metrics.platform },
+              })
+              .catch(() => undefined);
+            return json(
+              {
+                ok: true,
+                synced: true,
+                metrics,
+                record: updated
+                  ? {
+                      ...updated,
+                      liveViews: computeLiveViews(updated),
+                      earningsUsd: computePostEarningsUsd(updated),
+                    }
+                  : null,
+              },
+              200,
+              secHeaders,
+            );
+          }
+
+          const results: Array<{
+            targetType: 'artist_submission' | 'creator_post';
+            id: string;
+            title: string;
+            platform: string;
+            status: 'synced' | 'skipped' | 'failed';
+            viewCount: number | null;
+            message: string;
+          }> = [];
+          let syncedCount = 0;
+          let skippedCount = 0;
+          let failedCount = 0;
+
+          const targets = [
+            ...db.artist_submissions
+              .filter((s) => s.status === 'approved')
+              .map((s) => ({ type: 'artist_submission' as const, item: s, url: s.contentLink, title: s.songTitle })),
+            ...db.creator_posts
+              .filter((p) => p.status === 'approved')
+              .map((p) => ({ type: 'creator_post' as const, item: p, url: p.contentUrl, title: p.title })),
+          ].slice(0, 25);
+
+          for (const entry of targets) {
+            try {
+              const metrics = await fetchVideoLinkMetrics(entry.url, env.YOUTUBE_API_KEY);
+              if (!metrics.viewsAvailable || metrics.viewCount === null) {
+                skippedCount += 1;
+                results.push({
+                  targetType: entry.type,
+                  id: entry.item.id,
+                  title: entry.title,
+                  platform: metrics.platform,
+                  status: 'skipped',
+                  viewCount: null,
+                  message: metrics.message,
+                });
+                continue;
+              }
+              if (entry.type === 'artist_submission') {
+                await repo.updateArtistSubmission(entry.item.id, {
+                  status: 'approved',
+                  approved_at: nowIso,
+                  base_views: metrics.viewCount,
+                  live_rate_per_sec: keepLiveRate ? entry.item.liveRatePerSec : 0,
+                });
+              } else {
+                await repo.updateCreatorPost(entry.item.id, {
+                  status: 'approved',
+                  approved_at: nowIso,
+                  base_views: metrics.viewCount,
+                  live_rate_per_sec: keepLiveRate ? entry.item.liveRatePerSec : 0,
+                });
+              }
+              syncedCount += 1;
+              results.push({
+                targetType: entry.type,
+                id: entry.item.id,
+                title: entry.title,
+                platform: metrics.platform,
+                status: 'synced',
+                viewCount: metrics.viewCount,
+                message: metrics.message,
+              });
+            } catch (err) {
+              failedCount += 1;
+              results.push({
+                targetType: entry.type,
+                id: entry.item.id,
+                title: entry.title,
+                platform: 'Unknown',
+                status: 'failed',
+                viewCount: null,
+                message: err instanceof Error ? err.message : 'Unable to fetch link.',
+              });
+            }
+          }
+
+          await repo
+            .insertSecurityLog({
+              eventType: 'link_views_batch_synced',
+              actorRole: 'admin',
+              actorId: auth.sub,
+              ipAddress: clientIp,
+              path: pathname,
+              details: { syncedCount, skippedCount, failedCount, totalChecked: targets.length },
+            })
+            .catch(() => undefined);
+
+          return json({ ok: true, syncedCount, skippedCount, failedCount, results }, 200, secHeaders);
+        } catch (err) {
+          return json(
+            { error: err instanceof Error ? err.message : 'Unable to sync link views.' },
+            400,
+            secHeaders,
+          );
+        }
+      }
+
       if (method === 'POST' && pathname === '/api/admin/categories') {
         const auth = await authenticateRequest(request, env, repo, ['admin'], secHeaders);
         if (auth instanceof Response) return auth;
@@ -2202,13 +2497,47 @@ export default {
         return json({ ok: true, category }, 201, secHeaders);
       }
 
-      if (method === 'DELETE' && pathname.startsWith('/api/admin/categories/')) {
+      if (
+        (method === 'PATCH' || method === 'DELETE') &&
+        pathname.startsWith('/api/admin/categories/')
+      ) {
         const auth = await authenticateRequest(request, env, repo, ['admin'], secHeaders);
         if (auth instanceof Response) return auth;
         const id = pathname.slice('/api/admin/categories/'.length);
-        const ok = await repo.deleteCategory(id);
-        if (!ok) return json({ error: 'Category not found.' }, 404, secHeaders);
-        return json({ ok: true }, 200, secHeaders);
+
+        if (method === 'DELETE') {
+          const ok = await repo.deleteCategory(id);
+          if (!ok) return json({ error: 'Category not found.' }, 404, secHeaders);
+          return json({ ok: true }, 200, secHeaders);
+        }
+
+        const body = await readJsonBody(request);
+        if (!body) return json({ error: 'Invalid JSON request.' }, 400, secHeaders);
+        const db = await repo.readFullDatabase();
+        const existing = db.categories.find((c) => c.id === id);
+        if (!existing) return json({ error: 'Category not found.' }, 404, secHeaders);
+
+        const updates: { name?: string; slug?: string; description?: string; sortOrder?: number } = {};
+        if (typeof body.name === 'string') {
+          const nextName = cleanText(body.name, 80);
+          if (!nextName) return json({ error: 'Category name cannot be empty.' }, 400, secHeaders);
+          const nextSlug = makeSlug(nextName, 'category');
+          if (db.categories.some((c) => c.id !== id && c.slug === nextSlug)) {
+            return json({ error: `Category "${nextName}" already exists.` }, 400, secHeaders);
+          }
+          updates.name = nextName;
+          updates.slug = nextSlug;
+        }
+        if (typeof body.description === 'string') {
+          updates.description = cleanText(body.description, 240);
+        }
+        if (typeof body.sortOrder === 'number' && Number.isFinite(body.sortOrder)) {
+          updates.sortOrder = Math.round(body.sortOrder);
+        }
+
+        const category = await repo.updateCategory(id, updates);
+        if (!category) return json({ error: 'Category not found.' }, 404, secHeaders);
+        return json({ ok: true, category }, 200, secHeaders);
       }
 
       if (method === 'POST' && pathname === '/api/admin/banners') {
@@ -2523,10 +2852,27 @@ export default {
           const cats = cleanTextArray(body.categories, 8, 60);
           if (cats.length > 0) updates.categories = cats;
         }
+        if (typeof body.mediaAssetId === 'string') {
+          updates.mediaAssetId = cleanText(body.mediaAssetId, 80) || undefined;
+        }
         if (typeof body.imageUrl === 'string') {
           const img = cleanText(body.imageUrl, 500);
           if (img && !isValidMediaUrl(img)) return json({ error: 'Invalid permanent image URL.' }, 400, secHeaders);
           updates.imageUrl = img || undefined;
+        }
+        if (
+          typeof body.portraitTone === 'string' &&
+          ['gold', 'cobalt', 'ember', 'stone'].includes(body.portraitTone)
+        ) {
+          updates.portraitTone = body.portraitTone as PublicCreatorProfile['portraitTone'];
+        }
+        if (typeof body.countryLabel === 'string') updates.countryLabel = cleanText(body.countryLabel, 160);
+        if (typeof body.audienceStatsLabel === 'string') {
+          updates.audienceStatsLabel = cleanText(body.audienceStatsLabel, 200);
+        }
+        if (typeof body.languagesLabel === 'string') updates.languagesLabel = cleanText(body.languagesLabel, 160);
+        if (typeof body.previousCampaignsLabel === 'string') {
+          updates.previousCampaignsLabel = cleanText(body.previousCampaignsLabel, 200);
         }
         if (typeof body.portfolioSummary === 'string') {
           updates.portfolioSummary = cleanText(body.portfolioSummary, 800);
@@ -2534,6 +2880,12 @@ export default {
         if (Array.isArray(body.availableFormats)) {
           const fmts = cleanTextArray(body.availableFormats, 8, 120);
           if (fmts.length > 0) updates.availableFormats = fmts;
+        }
+        if (typeof body.safeguardingNote === 'string') {
+          updates.safeguardingNote = cleanText(body.safeguardingNote, 400);
+        }
+        if (typeof body.disclaimer === 'string' && cleanText(body.disclaimer, 400)) {
+          updates.disclaimer = cleanText(body.disclaimer, 400);
         }
         const updated = await repo.updateFeaturedCreator(id, updates);
         if (!updated) return json({ error: 'Featured creator not found.' }, 404, secHeaders);
@@ -2781,7 +3133,11 @@ export default {
         }
 
         const approvedAt =
-          status === 'approved' ? existing.approvedAt || new Date().toISOString() : undefined;
+          status === 'approved'
+            ? typeof body.baseViews === 'number'
+              ? new Date().toISOString()
+              : existing.approvedAt || new Date().toISOString()
+            : undefined;
         const baseViews =
           status === 'approved'
             ? typeof body.baseViews === 'number' && body.baseViews >= 0
@@ -2814,6 +3170,14 @@ export default {
               ? cleanText(body.platform, 80)
               : existing.platform,
           content_link: contentLink || existing.contentLink,
+          objective:
+            typeof body.objective === 'string'
+              ? cleanText(body.objective, 180)
+              : existing.objective,
+          notes:
+            typeof body.notes === 'string'
+              ? cleanText(body.notes, 600)
+              : existing.notes,
           approved_at: approvedAt || null,
           base_views: baseViews,
           live_rate_per_sec: liveRatePerSec,
@@ -2857,7 +3221,11 @@ export default {
         }
 
         const approvedAt =
-          status === 'approved' ? existing.approvedAt || new Date().toISOString() : undefined;
+          status === 'approved'
+            ? typeof body.baseViews === 'number'
+              ? new Date().toISOString()
+              : existing.approvedAt || new Date().toISOString()
+            : undefined;
         const baseViews =
           status === 'approved'
             ? typeof body.baseViews === 'number' && body.baseViews >= 0
@@ -2904,6 +3272,14 @@ export default {
               ? cleanText(body.platform, 60)
               : existing.platform,
           content_url: contentUrl || existing.contentUrl,
+          song_or_campaign:
+            typeof body.songOrCampaign === 'string'
+              ? cleanText(body.songOrCampaign, 180)
+              : existing.songOrCampaign,
+          notes:
+            typeof body.notes === 'string'
+              ? cleanText(body.notes, 600)
+              : existing.notes,
           approved_at: approvedAt || null,
           base_views: baseViews,
           live_rate_per_sec: liveRatePerSec,
@@ -2954,6 +3330,28 @@ export default {
         if (typeof body.stageName === 'string' && cleanText(body.stageName, 120)) {
           patch.stage_name = cleanText(body.stageName, 120);
         }
+        if (typeof body.fullName === 'string' && cleanText(body.fullName, 120)) {
+          patch.full_name = cleanText(body.fullName, 120);
+        }
+        if (typeof body.email === 'string') {
+          const nextEmail = cleanText(body.email, 160).toLowerCase();
+          if (!EMAIL_REGEX.test(nextEmail)) {
+            return json({ error: 'Please enter a valid creator email address.' }, 400, secHeaders);
+          }
+          const db = await repo.readFullDatabase();
+          if (db.creator_accounts.some((c) => c.id !== id && c.email.toLowerCase() === nextEmail)) {
+            return json({ error: 'Another creator account already uses that email.' }, 400, secHeaders);
+          }
+          patch.email = nextEmail;
+        }
+        if (typeof body.country === 'string') patch.country = cleanText(body.country, 80);
+        if (typeof body.city === 'string') patch.city = cleanText(body.city, 80);
+        if (typeof body.whatsapp === 'string') patch.whatsapp = cleanText(body.whatsapp, 60);
+        if (typeof body.bio === 'string') patch.bio = cleanText(body.bio, 800);
+        if (Array.isArray(body.platforms)) patch.platforms = cleanTextArray(body.platforms, 10, 60);
+        if (Array.isArray(body.categories)) patch.categories = cleanTextArray(body.categories, 10, 60);
+        if (typeof body.languages === 'string') patch.languages = cleanText(body.languages, 160);
+        if (typeof body.profileLinks === 'string') patch.profile_links = cleanText(body.profileLinks, 500);
         if (typeof body.payoutMethod === 'string') patch.payout_method = cleanText(body.payoutMethod, 80);
         if (typeof body.payoutDetails === 'string') patch.payout_details = cleanText(body.payoutDetails, 160);
 
@@ -2988,6 +3386,25 @@ export default {
         if (typeof body.stageName === 'string' && cleanText(body.stageName, 120)) {
           patch.stage_name = cleanText(body.stageName, 120);
         }
+        if (typeof body.artistName === 'string' && cleanText(body.artistName, 120)) {
+          patch.artist_name = cleanText(body.artistName, 120);
+        }
+        if (typeof body.email === 'string') {
+          const nextEmail = cleanText(body.email, 160).toLowerCase();
+          if (!EMAIL_REGEX.test(nextEmail)) {
+            return json({ error: 'Please enter a valid artist email address.' }, 400, secHeaders);
+          }
+          const db = await repo.readFullDatabase();
+          if (db.artist_accounts.some((a) => a.id !== id && a.email.toLowerCase() === nextEmail)) {
+            return json({ error: 'Another artist account already uses that email.' }, 400, secHeaders);
+          }
+          patch.email = nextEmail;
+        }
+        if (typeof body.country === 'string') patch.country = cleanText(body.country, 80);
+        if (typeof body.phoneOrWhatsapp === 'string') {
+          patch.phone_or_whatsapp = cleanText(body.phoneOrWhatsapp, 60);
+        }
+        if (typeof body.socialLinks === 'string') patch.social_links = cleanText(body.socialLinks, 500);
 
         const updated = await repo.updateArtistAccount(id, patch);
         if (!updated) return json({ error: 'Artist account not found.' }, 404, secHeaders);
