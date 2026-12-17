@@ -1053,6 +1053,7 @@ export default {
     // Live health check verifying real Supabase DB, schema & vybz-media Storage
     if (method === 'GET' && pathname === '/api/health') {
       const probe = await probeSupabaseHealth(env);
+      const rawSecret = (env.SESSION_SECRET || '').trim();
       const sessionSecret = getConfiguredSessionSecret(env);
       const status = probe.ok ? 200 : 503;
       return json(
@@ -1067,10 +1068,14 @@ export default {
             storageBucket: probe.storageBucket,
             storageReady: probe.storageReady,
             diagnosticReason: probe.diagnosticReason,
+            hasSupabaseUrl: Boolean((env.SUPABASE_URL || '').trim()),
+            hasServiceRoleKey: Boolean((env.SUPABASE_SERVICE_ROLE_KEY || '').trim()),
           },
           security: {
+            sessionSecretPresent: Boolean(rawSecret),
             sessionSecretConfigured: Boolean(sessionSecret),
             sessionSecretStrongLength: Boolean(sessionSecret && sessionSecret.length >= 32),
+            hasAdminPasscodeEnv: Boolean((env.ADMIN_PASSCODE || '').trim()),
           },
         },
         status,
