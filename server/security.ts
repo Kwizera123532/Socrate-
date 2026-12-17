@@ -13,16 +13,23 @@ interface RateBucket {
 }
 
 const rateBuckets = new Map<string, RateBucket>();
+let rateCleanupStarted = false;
 
-// Periodic cleanup of expired rate-limit buckets to avoid unbounded memory growth
-setInterval(() => {
-  const now = Date.now();
-  for (const [key, bucket] of rateBuckets.entries()) {
-    if (bucket.resetAt <= now) {
-      rateBuckets.delete(key);
+function ensureRateBucketCleanup() {
+  if (rateCleanupStarted) return;
+  rateCleanupStarted = true;
+  const timer = setInterval(() => {
+    const now = Date.now();
+    for (const [key, bucket] of rateBuckets.entries()) {
+      if (bucket.resetAt <= now) {
+        rateBuckets.delete(key);
+      }
     }
+  }, 60_000);
+  if (typeof timer.unref === 'function') {
+    timer.unref();
   }
-}, 60_000).unref();
+}
 
 export function getClientIp(req: Request): string {
   const forwarded = req.headers['x-forwarded-for'];
@@ -33,6 +40,7 @@ export function getClientIp(req: Request): string {
 }
 
 export function createRateLimiter(options: RateLimitOptions) {
+  ensureRateBucketCleanup();
   return (req: Request, res: Response, next: NextFunction) => {
     const ip = getClientIp(req);
     const key = `${options.keyPrefix}:${ip}`;

@@ -1,4 +1,3 @@
-import crypto from 'node:crypto';
 import { SupabaseClient } from '@supabase/supabase-js';
 import {
   AdminCredentialRecord,
@@ -778,7 +777,7 @@ export class SupabaseRepo {
 
   async insertSecurityLog(entry: Omit<SecurityAuditLogRecord, 'id' | 'createdAt'>): Promise<void> {
     await this.client.from('security_audit_logs').insert({
-      id: crypto.randomUUID(),
+      id: globalThis.crypto.randomUUID(),
       event_type: entry.eventType,
       actor_role: entry.actorRole || null,
       actor_id: entry.actorId || null,
