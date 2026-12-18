@@ -5,10 +5,11 @@
   "compatibility_flags": ["nodejs_compat"],
   "keep_vars": true,
   "vars": {
-    "SUPABASE_URL": "https://xpulusnaapqjuscwipgo.supabase.co",
-    "SUPABASE_MEDIA_BUCKET": "vybz-media",
+    "ALLOWED_ORIGINS": "https://vybznetwork.com,https://www.vybznetwork.com",
     "APP_URL": "https://vybznetwork.com",
-    "ALLOWED_ORIGINS": "https://vybznetwork.com,https://www.vybznetwork.com"
+    "EMAIL_FROM": "VYBZNETWORK <no-reply@vybznetwork.com>",
+    "SUPABASE_MEDIA_BUCKET": "vybz-media",
+    "SUPABASE_URL": "https://xpulusnaapqjuscwipgo.supabase.co"
   },
   "assets": {
     "directory": "./dist",
