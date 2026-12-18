@@ -482,6 +482,8 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
     availableFormatsText: '',
   });
   const [creatingFeatured, setCreatingFeatured] = useState(false);
+  const [savingFeaturedId, setSavingFeaturedId] = useState<string | null>(null);
+  const [removingAllSamples, setRemovingAllSamples] = useState(false);
   const [expandedFeaturedId, setExpandedFeaturedId] = useState<string | null>(null);
   const [featuredDrafts, setFeaturedDrafts] = useState<
     Record<
@@ -491,6 +493,7 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
         primaryRole: string;
         portraitTone: 'gold' | 'cobalt' | 'ember' | 'stone';
         imageUrl: string;
+        isIllustrativeSample: boolean;
         portfolioSummary: string;
         categoriesText: string;
         availableFormatsText: string;
@@ -600,6 +603,7 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
     try {
       const res = await fetch('/api/admin/overview', {
         headers: { Authorization: `Bearer ${token}` },
+        cache: 'no-store',
       });
       if (res.status === 401 || res.status === 403) {
         onAuthToken(null);
@@ -639,14 +643,27 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
   const uploadAdminMedia = async (
     file: File | undefined,
     uploadKey: string,
-    onUrlReady: (url: string) => void,
+    onUrlReady: (url: string) => Promise<void> | void,
     kind: 'image' | 'video' = 'image',
+    options?: { skipDefaultToast?: boolean },
   ) => {
     if (!file || !token) return;
+    const rawType = (file.type || '').toLowerCase().trim();
+    const normalizedType =
+      rawType === 'image/jpg' || rawType === 'image/pjpeg'
+        ? 'image/jpeg'
+        : rawType === 'image/x-png'
+          ? 'image/png'
+          : rawType;
     const allowedImages = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
     const allowedVideos = ['video/mp4', 'video/webm', 'video/quicktime'];
     const allowed = kind === 'video' ? allowedVideos : allowedImages;
-    if (!allowed.includes(file.type)) {
+    const extAllowed =
+      kind === 'video'
+        ? /\.(mp4|webm|mov)$/i.test(file.name)
+        : /\.(jpe?g|png|webp|gif|jfif)$/i.test(file.name);
+
+    if (normalizedType ? !allowed.includes(normalizedType) && !extAllowed : !extAllowed) {
       showError(
         kind === 'video'
           ? 'Please select an MP4, WebM, or MOV video file.'
@@ -707,12 +724,14 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
       if (!resolvedUrl) {
         throw new Error(data.error || 'Upload did not return a permanent URL.');
       }
-      onUrlReady(resolvedUrl);
-      const storageLabel =
-        data.storageProvider === 'supabase' ? 'Supabase Storage' : 'persistent server storage';
-      showSuccess(
-        `Success: ${kind === 'video' ? 'Video' : 'Photo'} uploaded to ${storageLabel}! Save or publish to apply live.`,
-      );
+      await onUrlReady(resolvedUrl);
+      if (!options?.skipDefaultToast) {
+        const storageLabel =
+          data.storageProvider === 'supabase' ? 'Supabase Storage' : 'persistent server storage';
+        showSuccess(
+          `Success: ${kind === 'video' ? 'Video' : 'Photo'} uploaded to ${storageLabel}!`,
+        );
+      }
       fetchOverview();
     } catch (err) {
       showError(err instanceof Error ? err.message : 'Unable to upload media file.');
@@ -725,8 +744,32 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
   const uploadAdminImage = (
     file: File | undefined,
     uploadKey: string,
-    onUrlReady: (url: string) => void,
-  ) => uploadAdminMedia(file, uploadKey, onUrlReady, 'image');
+    onUrlReady: (url: string) => Promise<void> | void,
+    options?: { skipDefaultToast?: boolean },
+  ) => uploadAdminMedia(file, uploadKey, onUrlReady, 'image', options);
+
+  const persistSiteImagePatch = async (patch: Record<string, unknown>, label: string) => {
+    if (!token) return;
+    try {
+      const res = await fetch('/api/admin/site-config', {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(patch),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error((data as { error?: string }).error || `Unable to save ${label}.`);
+      }
+      showSuccess(`Success: ${label} uploaded and saved live!`);
+      onSiteContentUpdated?.();
+      fetchOverview();
+    } catch (err) {
+      showError(err instanceof Error ? err.message : `Uploaded, but failed to save ${label}.`);
+    }
+  };
 
   const handleClaimAdmin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1576,13 +1619,31 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
     }
   };
 
-  const handleSaveFeaturedCreator = async (creator: PublicCreatorProfile) => {
+  const handleSaveFeaturedCreator = async (
+    creator: PublicCreatorProfile,
+    overrideDraft?: {
+      name: string;
+      primaryRole: string;
+      portraitTone: 'gold' | 'cobalt' | 'ember' | 'stone';
+      imageUrl: string;
+      isIllustrativeSample?: boolean;
+      portfolioSummary: string;
+      categoriesText: string;
+      availableFormatsText: string;
+      countryLabel: string;
+      audienceStatsLabel: string;
+      languagesLabel: string;
+      previousCampaignsLabel: string;
+      safeguardingNote: string;
+    },
+  ) => {
     if (!token) return;
-    const draft = featuredDrafts[creator.id] || {
+    const draft = overrideDraft || featuredDrafts[creator.id] || {
       name: creator.name,
       primaryRole: creator.primaryRole,
       portraitTone: creator.portraitTone || 'gold',
       imageUrl: creator.imageUrl || '',
+      isIllustrativeSample: false,
       portfolioSummary: creator.portfolioSummary,
       categoriesText: (creator.categories || []).join(', '),
       availableFormatsText: (creator.availableFormats || []).join(', '),
@@ -1601,34 +1662,46 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
       .map((s) => s.trim())
       .filter(Boolean);
 
-    const res = await fetch(`/api/admin/featured-creators/${creator.id}`, {
-      method: 'PATCH',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify({
-        name: draft.name,
-        primaryRole: draft.primaryRole,
-        portraitTone: draft.portraitTone,
-        imageUrl: draft.imageUrl,
-        portfolioSummary: draft.portfolioSummary,
-        categories,
-        availableFormats,
-        countryLabel: draft.countryLabel,
-        audienceStatsLabel: draft.audienceStatsLabel,
-        languagesLabel: draft.languagesLabel,
-        previousCampaignsLabel: draft.previousCampaignsLabel,
-        safeguardingNote: draft.safeguardingNote,
-      }),
-    });
-    const data = await res.json();
-    if (res.ok) {
-      showSuccess(`Success: Updated "${draft.name}" profile & photo live.`);
+    setSavingFeaturedId(creator.id);
+    try {
+      const res = await fetch(`/api/admin/featured-creators/${creator.id}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          name: draft.name,
+          primaryRole: draft.primaryRole,
+          portraitTone: draft.portraitTone,
+          imageUrl: draft.imageUrl,
+          isIllustrativeSample: Boolean(draft.isIllustrativeSample),
+          portfolioSummary: draft.portfolioSummary,
+          categories,
+          availableFormats,
+          countryLabel: draft.countryLabel,
+          audienceStatsLabel: draft.audienceStatsLabel,
+          languagesLabel: draft.languagesLabel,
+          previousCampaignsLabel: draft.previousCampaignsLabel,
+          safeguardingNote: draft.safeguardingNote,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error((data as { error?: string }).error || 'Unable to update featured creator.');
+      }
+      setFeaturedDrafts((prev) => {
+        const next = { ...prev };
+        delete next[creator.id];
+        return next;
+      });
+      showSuccess(`Success: "${draft.name}" saved & live on Homepage Slider and Featured Creators!`);
       onSiteContentUpdated?.();
       fetchOverview();
-    } else {
-      showError(data.error || 'Unable to update featured creator.');
+    } catch (err) {
+      showError(err instanceof Error ? err.message : 'Unable to update featured creator.');
+    } finally {
+      setSavingFeaturedId(null);
     }
   };
 
@@ -1639,11 +1712,39 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
       headers: { Authorization: `Bearer ${token}` },
     });
     if (res.ok) {
+      setFeaturedDrafts((prev) => {
+        const next = { ...prev };
+        delete next[creator.id];
+        return next;
+      });
       showSuccess(`Success: Removed ${creator.name} from Featured Creators.`);
       onSiteContentUpdated?.();
       fetchOverview();
     } else {
       showError('Unable to remove featured creator.');
+    }
+  };
+
+  const handleRemoveAllSampleCreators = async () => {
+    if (!token) return;
+    const samples = featuredCreatorsList.filter((c) => c.isIllustrativeSample);
+    if (samples.length === 0) return;
+    setRemovingAllSamples(true);
+    try {
+      for (const s of samples) {
+        await fetch(`/api/admin/featured-creators/${s.id}`, {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${token}` },
+        });
+      }
+      setFeaturedDrafts({});
+      showSuccess(`Success: Removed ${samples.length} AI sample profile(s).`);
+      onSiteContentUpdated?.();
+      fetchOverview();
+    } catch {
+      showError('Unable to remove all AI sample profiles.');
+    } finally {
+      setRemovingAllSamples(false);
     }
   };
 
@@ -4474,23 +4575,40 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
 
             {/* 2. FEATURED CREATORS SLIDER & PROFILES MANAGER (REPLACE PHOTOS + ADD NEW WITH DESCRIPTIONS) */}
             <div className="rounded-2xl border border-white/10 bg-[#0B0C10] p-6 space-y-6 text-xs">
-              <div>
-                <p className="text-xs font-bold text-[#FE2C55]">Featured Creators Showcase &amp; Slider</p>
-                <h2 className="mt-1 font-display text-xl font-bold text-white">
-                  Replace Photos, Edit Descriptions &amp; Add Creators
-                </h2>
-                <p className="text-white/60 mt-1">
-                  Changes here update both the Home glowing slider and the Featured Creators page immediately.
-                </p>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <p className="text-xs font-bold text-[#FE2C55]">Featured Creators Showcase &amp; Slider</p>
+                  <h2 className="mt-1 font-display text-xl font-bold text-white">
+                    Replace Photos, Edit Descriptions &amp; Add Creators
+                  </h2>
+                  <p className="text-white/60 mt-1">
+                    Uploading a photo or clicking Save Creator updates both the Home glowing slider and the Featured Creators page immediately and removes AI sample labels.
+                  </p>
+                </div>
+                {featuredCreatorsList.some((c) => c.isIllustrativeSample) && (
+                  <button
+                    type="button"
+                    disabled={removingAllSamples}
+                    onClick={handleRemoveAllSampleCreators}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#FE2C55]/50 bg-[#FE2C55]/10 px-3.5 py-2 font-bold text-[#FE2C55] hover:bg-[#FE2C55]/20 disabled:opacity-50 shrink-0"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>
+                      {removingAllSamples ? 'Removing Samples...' : 'Remove All AI Sample Profiles'}
+                    </span>
+                  </button>
+                )}
               </div>
 
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                 {featuredCreatorsList.map((fc) => {
+                  const hasPendingDraft = Boolean(featuredDrafts[fc.id]);
                   const draft = featuredDrafts[fc.id] || {
                     name: fc.name,
                     primaryRole: fc.primaryRole,
                     portraitTone: fc.portraitTone || 'gold',
                     imageUrl: fc.imageUrl || '',
+                    isIllustrativeSample: false,
                     portfolioSummary: fc.portfolioSummary,
                     categoriesText: (fc.categories || []).join(', '),
                     availableFormatsText: (fc.availableFormats || []).join(', '),
@@ -4506,9 +4624,27 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                       [fc.id]: { ...draft, ...patch },
                     }));
                   const showMore = expandedFeaturedId === fc.id;
+                  const libraryImages = mediaAssetsList.filter((m) => m.mediaType === 'image');
 
                   return (
                     <div key={fc.id} className="rounded-xl border border-white/15 bg-[#12141A] p-4 space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <span
+                          className={`inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-bold ${
+                            fc.isIllustrativeSample
+                              ? 'bg-amber-500/15 text-amber-300 border border-amber-400/30'
+                              : 'bg-[#25F4EE]/15 text-[#25F4EE] border border-[#25F4EE]/30'
+                          }`}
+                        >
+                          {fc.isIllustrativeSample ? 'AI Sample (edit or upload photo to replace)' : 'Live Creator'}
+                        </span>
+                        {hasPendingDraft && (
+                          <span className="text-[11px] font-semibold text-amber-300">
+                            Unsaved text edits
+                          </span>
+                        )}
+                      </div>
+
                       <div className="flex items-start gap-3">
                         <div className="w-20 h-24 rounded-lg overflow-hidden bg-black border border-white/15 shrink-0 flex items-center justify-center">
                           {draft.imageUrl ? (
@@ -4544,19 +4680,41 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                             <label className="inline-flex items-center gap-1.5 rounded-lg bg-white/10 hover:bg-white/15 px-3 py-1.5 font-semibold text-white cursor-pointer">
                               <Upload className="w-3.5 h-3.5 text-[#25F4EE]" aria-hidden="true" />
                               <span>
-                                {uploadingKey === `fc-${fc.id}` ? 'Uploading...' : 'Change Photo'}
+                                {uploadingKey === `fc-${fc.id}` ? `Uploading ${uploadProgress}%` : 'Change Photo'}
                               </span>
                               <input
                                 type="file"
-                                accept="image/jpeg,image/png,image/webp,image/gif"
+                                accept="image/*"
                                 className="sr-only"
-                                onChange={(e) =>
-                                  uploadAdminImage(e.target.files?.[0], `fc-${fc.id}`, (url) =>
-                                    setDraft({ imageUrl: url }),
-                                  )
-                                }
+                                onChange={(e) => {
+                                  const file = e.target.files?.[0];
+                                  e.target.value = '';
+                                  uploadAdminImage(
+                                    file,
+                                    `fc-${fc.id}`,
+                                    async (url) => {
+                                      const nextDraft = {
+                                        ...draft,
+                                        imageUrl: url,
+                                        isIllustrativeSample: false,
+                                      };
+                                      setDraft({ imageUrl: url, isIllustrativeSample: false });
+                                      await handleSaveFeaturedCreator(fc, nextDraft);
+                                    },
+                                    { skipDefaultToast: true },
+                                  );
+                                }}
                               />
                             </label>
+                            {draft.imageUrl && (
+                              <button
+                                type="button"
+                                onClick={() => setDraft({ imageUrl: '' })}
+                                className="rounded-lg border border-white/15 px-2.5 py-1.5 text-white/75 hover:bg-white/10"
+                              >
+                                Clear Photo
+                              </button>
+                            )}
                             <input
                               type="text"
                               value={draft.imageUrl}
@@ -4565,6 +4723,24 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                               className="flex-1 min-w-[140px] rounded-lg border border-white/15 bg-black px-2.5 py-1.5 text-white"
                             />
                           </div>
+                          {libraryImages.length > 0 && (
+                            <select
+                              value=""
+                              onChange={(e) => {
+                                if (e.target.value) {
+                                  setDraft({ imageUrl: e.target.value, isIllustrativeSample: false });
+                                }
+                              }}
+                              className="w-full rounded-lg border border-white/15 bg-black px-2.5 py-1.5 text-white/80"
+                            >
+                              <option value="">Or choose from Media Library ({libraryImages.length})...</option>
+                              {libraryImages.map((asset) => (
+                                <option key={asset.id} value={asset.publicUrl}>
+                                  {asset.originalFilename || asset.storagePath}
+                                </option>
+                              ))}
+                            </select>
+                          )}
                         </div>
                       </div>
 
@@ -4664,11 +4840,12 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                         </div>
                         <button
                           type="button"
+                          disabled={savingFeaturedId === fc.id}
                           onClick={() => handleSaveFeaturedCreator(fc)}
-                          className="inline-flex items-center gap-1.5 rounded-lg bg-[#25F4EE] px-4 py-1.5 font-extrabold text-black hover:bg-[#52F7F2]"
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-[#25F4EE] px-4 py-1.5 font-extrabold text-black hover:bg-[#52F7F2] disabled:opacity-50"
                         >
                           <Save className="w-3.5 h-3.5" aria-hidden="true" />
-                          <span>Save Creator</span>
+                          <span>{savingFeaturedId === fc.id ? 'Saving...' : 'Save Creator'}</span>
                         </button>
                       </div>
                     </div>
@@ -4695,12 +4872,11 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                   />
                   <input
                     type="text"
-                    required
                     value={newFeaturedCreator.primaryRole}
                     onChange={(e) =>
                       setNewFeaturedCreator({ ...newFeaturedCreator, primaryRole: e.target.value })
                     }
-                    placeholder="Role (e.g. Dance / Comedy) *"
+                    placeholder="Role (e.g. Dance / Comedy)"
                     className="rounded-lg border border-white/15 bg-[#12141A] px-3 py-2 text-white"
                   />
                   <select
@@ -4755,17 +4931,19 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                   <label className="inline-flex items-center gap-1.5 rounded-lg bg-white/10 hover:bg-white/15 px-3 py-2 font-semibold text-white cursor-pointer">
                     <Upload className="w-3.5 h-3.5 text-[#25F4EE]" aria-hidden="true" />
                     <span>
-                      {uploadingKey === 'new-fc' ? 'Uploading...' : 'Upload Creator Photo'}
+                      {uploadingKey === 'new-fc' ? `Uploading ${uploadProgress}%` : 'Upload Creator Photo'}
                     </span>
                     <input
                       type="file"
-                      accept="image/jpeg,image/png,image/webp,image/gif"
+                      accept="image/*"
                       className="sr-only"
-                      onChange={(e) =>
-                        uploadAdminImage(e.target.files?.[0], 'new-fc', (url) =>
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = '';
+                        uploadAdminImage(file, 'new-fc', (url) =>
                           setNewFeaturedCreator((prev) => ({ ...prev, imageUrl: url })),
-                        )
-                      }
+                        );
+                      }}
                     />
                   </label>
                   <input
@@ -4781,7 +4959,6 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
 
                 <textarea
                   rows={2}
-                  required
                   value={newFeaturedCreator.portfolioSummary}
                   onChange={(e) =>
                     setNewFeaturedCreator({
@@ -4789,7 +4966,7 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                       portfolioSummary: e.target.value,
                     })
                   }
-                  placeholder="Creator bio & collaboration description *"
+                  placeholder="Creator bio & collaboration description (optional)"
                   className="w-full rounded-lg border border-white/15 bg-[#12141A] px-3 py-2 text-white"
                 />
 
@@ -4829,17 +5006,26 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                   <span className="font-bold text-white">Homepage Hero Main Photo</span>
                   <label className="inline-flex items-center gap-1.5 rounded-lg bg-white/10 hover:bg-white/15 px-3 py-1.5 font-semibold text-white cursor-pointer">
                     <Upload className="w-3.5 h-3.5 text-[#25F4EE]" aria-hidden="true" />
-                    <span>{uploadingKey === 'hero-img' ? 'Uploading...' : 'Change Hero Photo'}</span>
+                    <span>{uploadingKey === 'hero-img' ? `Uploading ${uploadProgress}%` : 'Change Hero Photo'}</span>
                     <input
                       type="file"
-                      accept="image/jpeg,image/png,image/webp,image/gif"
+                      accept="image/*"
                       className="sr-only"
-                      onChange={(e) =>
-                        uploadAdminImage(e.target.files?.[0], 'hero-img', (url) => {
-                          setSiteConfigDirty(true);
-                          setSiteForm((prev) => ({ ...prev, heroImageUrl: url }));
-                        })
-                      }
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = '';
+                        if (!file) return;
+                        setSiteConfigDirty(true);
+                        uploadAdminImage(
+                          file,
+                          'hero-img',
+                          async (url) => {
+                            setSiteForm((prev) => ({ ...prev, heroImageUrl: url }));
+                            await persistSiteImagePatch({ heroImageUrl: url }, 'Hero photo');
+                          },
+                          { skipDefaultToast: true },
+                        );
+                      }}
                     />
                   </label>
                 </div>
@@ -4874,22 +5060,34 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                     <Upload className="w-3.5 h-3.5 text-[#25F4EE]" aria-hidden="true" />
                     <span>
                       {uploadingKey === 'official-showcase'
-                        ? 'Uploading...'
+                        ? `Uploading ${uploadProgress}%`
                         : 'Upload Official Photo'}
                     </span>
                     <input
                       type="file"
-                      accept="image/jpeg,image/png,image/webp,image/gif"
+                      accept="image/*"
                       className="sr-only"
-                      onChange={(e) =>
-                        uploadAdminImage(e.target.files?.[0], 'official-showcase', (url) => {
-                          setSiteConfigDirty(true);
-                          setSiteForm((prev) => ({
-                            ...prev,
-                            officialShowcaseImageUrl: url,
-                          }));
-                        })
-                      }
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = '';
+                        if (!file) return;
+                        setSiteConfigDirty(true);
+                        uploadAdminImage(
+                          file,
+                          'official-showcase',
+                          async (url) => {
+                            setSiteForm((prev) => ({
+                              ...prev,
+                              officialShowcaseImageUrl: url,
+                            }));
+                            await persistSiteImagePatch(
+                              { officialShowcaseImageUrl: url },
+                              'Official Brand photo',
+                            );
+                          },
+                          { skipDefaultToast: true },
+                        );
+                      }}
                     />
                   </label>
                 </div>
@@ -5264,13 +5462,30 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                             </span>
                             <input
                               type="file"
-                              accept="image/jpeg,image/png,image/webp,image/gif"
+                              accept="image/*"
                               className="sr-only"
-                              onChange={(e) =>
-                                uploadAdminImage(e.target.files?.[0], `page-${activePageKey}`, (url) =>
-                                  updatePageField('imageUrl', url),
-                                )
-                              }
+                              onChange={(e) => {
+                                const file = e.target.files?.[0];
+                                e.target.value = '';
+                                if (!file) return;
+                                const pageKey = activePageKey;
+                                setSiteConfigDirty(true);
+                                uploadAdminImage(
+                                  file,
+                                  `page-${pageKey}`,
+                                  async (url) => {
+                                    updatePageField('imageUrl', url);
+                                    await persistSiteImagePatch(
+                                      {
+                                        ...(pageKey === 'sponsorship' ? { sponsorshipHeroImageUrl: url } : {}),
+                                        pages: { [pageKey]: { imageUrl: url } },
+                                      },
+                                      `${pageKey} page photo`,
+                                    );
+                                  },
+                                  { skipDefaultToast: true },
+                                );
+                              }}
                             />
                           </label>
                           <input

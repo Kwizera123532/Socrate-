@@ -229,6 +229,7 @@ async function createServer() {
   // Public catalog of featured creator showcase profiles
   app.get('/api/creators/public', async (req: Request, res: Response, next: NextFunction) => {
     try {
+      res.setHeader('Cache-Control', 'no-store');
       const q = cleanText(req.query.q, 100).toLowerCase();
       const category = cleanText(req.query.category, 60).toLowerCase();
       const allCreators = await getPublicFeaturedCreators();
@@ -247,10 +248,12 @@ async function createServer() {
         return matchesCategory && matchesQuery;
       });
 
+      const hasSamples = filtered.some((p) => p.isIllustrativeSample);
       res.json({
         profiles: filtered,
-        notice:
-          'Illustrative sample profiles only. No confirmed membership, follower statistics, availability, or pricing are claimed.',
+        notice: hasSamples
+          ? 'Includes illustrative sample profiles. Edit or replace them anytime in the Admin Dashboard.'
+          : 'Curated featured creator profiles managed by VYBZ NETWORK.',
       });
     } catch (err) {
       next(err);
@@ -273,7 +276,7 @@ async function createServer() {
 
   app.get('/api/site-content', async (_req: Request, res: Response, next: NextFunction) => {
     try {
-      res.setHeader('Cache-Control', 'no-cache');
+      res.setHeader('Cache-Control', 'no-store');
       const content = await getPublicSiteContent();
       res.json(content);
     } catch (err) {
@@ -1746,13 +1749,12 @@ async function createServer() {
       ];
       for (const key of stringFields) {
         if (typeof body[key] === 'string') {
-          const val = cleanText(body[key], 500);
-          if (
-            (key === 'heroImageUrl' ||
-              key === 'sponsorshipHeroImageUrl' ||
-              key === 'officialShowcaseImageUrl') &&
-            !isValidMediaUrl(val)
-          ) {
+          const isImageKey =
+            key === 'heroImageUrl' ||
+            key === 'sponsorshipHeroImageUrl' ||
+            key === 'officialShowcaseImageUrl';
+          const val = cleanText(body[key], isImageKey ? 2000 : 500);
+          if (isImageKey && !isValidMediaUrl(val)) {
             res.status(400).json({
               error: 'Image URL must be a permanent uploaded path, asset path, or non-expiring http(s) URL.',
             });
@@ -1794,7 +1796,7 @@ async function createServer() {
             if (typeof p[pk].title === 'string') entry.title = cleanText(p[pk].title, 260);
             if (typeof p[pk].subtitle === 'string') entry.subtitle = cleanText(p[pk].subtitle, 800);
             if (typeof p[pk].imageUrl === 'string') {
-              const img = cleanText(p[pk].imageUrl, 500);
+              const img = cleanText(p[pk].imageUrl, 2000);
               if (img && !isValidMediaUrl(img)) {
                 res.status(400).json({ error: `Invalid or expiring image URL for ${pk}.` });
                 return;
@@ -1832,16 +1834,23 @@ async function createServer() {
   app.post('/api/admin/featured-creators', requireAuth(['admin']), async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
     try {
       const name = cleanText(req.body?.name, 120);
-      const primaryRole = cleanText(req.body?.primaryRole, 120);
+      const primaryRole = cleanText(req.body?.primaryRole, 120) || 'Featured Creator';
       const categories = cleanTextArray(req.body?.categories, 8, 60);
-      const imageUrl = cleanText(req.body?.imageUrl, 500);
+      const imageUrl = cleanText(req.body?.imageUrl, 2000);
       const mediaAssetId = cleanText(req.body?.mediaAssetId, 80) || undefined;
       const portraitTone = (cleanText(req.body?.portraitTone, 20) || 'gold') as 'gold' | 'cobalt' | 'ember' | 'stone';
-      const portfolioSummary = cleanText(req.body?.portfolioSummary, 800);
+      const portfolioSummary =
+        cleanText(req.body?.portfolioSummary, 800) ||
+        `${name || 'Creator'} showcase profile on VYBZ NETWORK.`;
       const availableFormats = cleanTextArray(req.body?.availableFormats, 8, 120);
+      const isIllustrativeSample = Boolean(req.body?.isIllustrativeSample);
+      const countryLabel = cleanText(req.body?.countryLabel, 160) || undefined;
+      const audienceStatsLabel = cleanText(req.body?.audienceStatsLabel, 200) || undefined;
+      const languagesLabel = cleanText(req.body?.languagesLabel, 160) || undefined;
+      const previousCampaignsLabel = cleanText(req.body?.previousCampaignsLabel, 200) || undefined;
 
-      if (!name || !primaryRole || !portfolioSummary) {
-        res.status(400).json({ error: 'Name, primary role, and profile description are required.' });
+      if (!name) {
+        res.status(400).json({ error: 'Creator name is required.' });
         return;
       }
       if (imageUrl && !isValidMediaUrl(imageUrl)) {
@@ -1852,9 +1861,14 @@ async function createServer() {
         name,
         primaryRole,
         categories: categories.length > 0 ? categories : [primaryRole.split('/')[0].trim() || 'Entertainment'],
+        isIllustrativeSample,
         mediaAssetId,
         imageUrl: imageUrl || undefined,
         portraitTone: ['gold', 'cobalt', 'ember', 'stone'].includes(portraitTone) ? portraitTone : 'gold',
+        countryLabel,
+        audienceStatsLabel,
+        languagesLabel,
+        previousCampaignsLabel,
         portfolioSummary,
         availableFormats,
       });
@@ -1876,9 +1890,11 @@ async function createServer() {
         const cats = cleanTextArray(req.body.categories, 8, 60);
         if (cats.length > 0) updates.categories = cats;
       }
+      updates.isIllustrativeSample =
+        typeof req.body?.isIllustrativeSample === 'boolean' ? req.body.isIllustrativeSample : false;
       if (typeof req.body?.mediaAssetId === 'string') updates.mediaAssetId = cleanText(req.body.mediaAssetId, 80);
       if (typeof req.body?.imageUrl === 'string') {
-        const imageUrl = cleanText(req.body.imageUrl, 500);
+        const imageUrl = cleanText(req.body.imageUrl, 2000);
         if (imageUrl && !isValidMediaUrl(imageUrl)) {
           res.status(400).json({ error: 'Invalid or expiring image URL.' });
           return;
@@ -2786,7 +2802,7 @@ async function createServer() {
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true, hmr: false, ws: false, watch: null },
+      server: { middlewareMode: true, allowedHosts: true, hmr: false, ws: false, watch: null },
       appType: 'spa',
     });
 

@@ -291,7 +291,11 @@ export function HomePage({
                 />
               </div>
               <h2 className="mt-1.5 font-display text-2xl sm:text-3xl font-bold text-white">
-                {siteConfig.featuredSectionTitle}
+                {siteConfig.featuredSectionTitle === 'Sample Creator Showcase' &&
+                sampleCreators.length > 0 &&
+                !sampleCreators.some((c) => c.isIllustrativeSample)
+                  ? 'Featured Creator Showcase'
+                  : siteConfig.featuredSectionTitle}
               </h2>
             </div>
 
@@ -381,10 +385,11 @@ export function HomePage({
                         <div className="relative aspect-[3/4] w-full overflow-hidden bg-[#07080C]">
                           <EditorialImage
                             src={creator.imageUrl}
-                            alt={`${creator.name} — Illustrative sample profile (${creator.primaryRole})`}
+                            alt={`${creator.name} — ${creator.primaryRole}`}
                             className="w-full h-full object-cover group-hover:scale-[1.04] transition-transform duration-500"
                             fallbackTitle={creator.name}
                             fallbackSubtitle={creator.primaryRole}
+                            badgeLabel={creator.isIllustrativeSample ? 'ILLUSTRATIVE SAMPLE' : 'FEATURED CREATOR'}
                             tone={creator.portraitTone}
                           />
                           <div
@@ -395,7 +400,9 @@ export function HomePage({
 
                         <div className="relative px-4 pb-4 pt-3 bg-gradient-to-b from-[#0B0D13] to-[#080A0F]">
                           <p className={`text-xs font-semibold tracking-wide ${accentText}`}>
-                            Sample Profile
+                            {creator.isIllustrativeSample
+                              ? 'Sample Profile'
+                              : creator.categories?.[0] || 'Featured Creator'}
                           </p>
                           <h3 className="mt-1 font-display text-lg font-bold text-white group-hover:text-[#25F4EE] transition-colors">
                             {creator.name}

@@ -111,7 +111,13 @@ export function validateMediaBuffer(
   declaredMime?: string,
   allowedKind?: MediaKind,
 ): DetectedMediaSpec {
-  const normalizedDeclared = (declaredMime || '').toLowerCase().trim();
+  const rawDeclared = (declaredMime || '').toLowerCase().trim();
+  const normalizedDeclared =
+    rawDeclared === 'image/jpg' || rawDeclared === 'image/pjpeg'
+      ? 'image/jpeg'
+      : rawDeclared === 'image/x-png'
+        ? 'image/png'
+        : rawDeclared;
   if (normalizedDeclared && !ALLOWED_MIME_SPECS[normalizedDeclared]) {
     throw new Error(
       'Unsupported file type. Allowed formats: JPEG, PNG, WebP, GIF, MP4, WebM, MOV.',

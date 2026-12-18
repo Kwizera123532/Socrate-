@@ -7,6 +7,7 @@ interface EditorialImageProps {
   className?: string;
   fallbackTitle?: string;
   fallbackSubtitle?: string;
+  badgeLabel?: string;
   tone?: 'gold' | 'cobalt' | 'ember' | 'stone';
 }
 
@@ -23,6 +24,7 @@ export function EditorialImage({
   className = '',
   fallbackTitle = 'VYBZ NETWORK',
   fallbackSubtitle = 'Editorial visual showcase',
+  badgeLabel = 'VYBZ SHOWCASE',
   tone = 'gold',
 }: EditorialImageProps) {
   const [failed, setFailed] = useState(false);
@@ -50,7 +52,7 @@ export function EditorialImage({
           <path d="M40 315 Q150 255 260 315" stroke="#FE2C55" strokeWidth="0.75" />
         </svg>
         <div className="relative z-10 flex items-center justify-between text-xs text-white/60 font-mono">
-          <span>ILLUSTRATIVE PROFILE</span>
+          <span>{badgeLabel}</span>
           <Music2 className="w-4 h-4 text-[#25F4EE]" aria-hidden="true" />
         </div>
         <div className="relative z-10 mt-auto">

@@ -46,6 +46,12 @@ export function FeaturedCreatorsPage({
   const [submitError, setSubmitError] = useState<string | null>(null);
 
   useEffect(() => {
+    if (!query.trim() && category === 'All') {
+      setCreators(initialCreators);
+    }
+  }, [initialCreators, query, category]);
+
+  useEffect(() => {
     let active = true;
     const controller = new AbortController();
     const fetchProfiles = async () => {
@@ -56,6 +62,7 @@ export function FeaturedCreatorsPage({
         if (category !== 'All') params.set('category', category);
         const res = await fetch(`/api/creators/public?${params.toString()}`, {
           signal: controller.signal,
+          cache: 'no-store',
         });
         if (!res.ok) return;
         const data = await res.json();
@@ -74,6 +81,14 @@ export function FeaturedCreatorsPage({
       controller.abort();
     };
   }, [query, category]);
+
+  const hasIllustrativeSamples = creators.some((c) => c.isIllustrativeSample);
+  const dynamicCategories = Array.from(
+    new Set([
+      ...FILTER_CATEGORIES,
+      ...initialCreators.flatMap((c) => c.categories || []),
+    ]),
+  );
 
   const openBookingModal = (creator: PublicCreatorProfile) => {
     setSelectedProfile(null);
@@ -196,23 +211,20 @@ export function FeaturedCreatorsPage({
         </div>
       </section>
 
-      {/* Illustrative Sample Notice + Search & Filter */}
+      {/* Optional Illustrative Sample Notice + Search & Filter */}
       <section className="bg-[#F7F7F8] text-[#111215] py-12 lg:py-16">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          {/* Mandatory truthfulness notice */}
-          <div className="rounded-xl border border-amber-700/25 bg-amber-50 p-5 text-xs sm:text-sm text-amber-950 mb-8 flex items-start gap-3">
-            <ShieldAlert className="w-5 h-5 text-amber-800 shrink-0 mt-0.5" aria-hidden="true" />
-            <div>
-              <p className="font-semibold">Illustrative Sample Profiles Notice</p>
-              <p className="mt-1 leading-relaxed text-amber-900">
-                The profiles displayed below are illustrative sample profiles only to demonstrate
-                marketplace structure. They do not claim that any listed creator has officially
-                joined VYBZ NETWORK, endorsed the platform, or agreed to bookings. Follower counts,
-                statistics, countries, campaign history, availability, and booking prices are
-                intentionally omitted until verified creator consent and data are provided.
-              </p>
+          {hasIllustrativeSamples && (
+            <div className="rounded-xl border border-amber-700/25 bg-amber-50 p-5 text-xs sm:text-sm text-amber-950 mb-8 flex items-start gap-3">
+              <ShieldAlert className="w-5 h-5 text-amber-800 shrink-0 mt-0.5" aria-hidden="true" />
+              <div>
+                <p className="font-semibold">Illustrative Sample Profiles Notice</p>
+                <p className="mt-1 leading-relaxed text-amber-900">
+                  Profiles marked as Sample Profile below are illustrative examples demonstrating marketplace structure. Edited or added creators replace sample notices automatically.
+                </p>
+              </div>
             </div>
-          </div>
+          )}
 
           {/* Search and Category Filter Controls */}
           <div className="flex flex-col md:flex-row items-stretch md:items-center justify-between gap-4 pb-8 border-b border-black/10">
@@ -232,7 +244,7 @@ export function FeaturedCreatorsPage({
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5 p-1 bg-black/5 rounded-lg" role="group" aria-label="Filter by creator category">
-              {FILTER_CATEGORIES.map((cat) => (
+              {dynamicCategories.map((cat) => (
                 <button
                   key={cat}
                   type="button"
@@ -257,7 +269,7 @@ export function FeaturedCreatorsPage({
           ) : creators.length === 0 ? (
             <div className="py-16 text-center rounded-2xl border border-black/10 bg-white mt-8 p-8">
               <p className="font-display text-lg font-bold text-[#111215]">
-                No sample profiles match your filter
+                No creators match your filter
               </p>
               <p className="mt-2 text-sm text-[#111215]/70">
                 Try clearing the search query or switching back to All categories.
@@ -284,16 +296,19 @@ export function FeaturedCreatorsPage({
                     <div className="aspect-[3/4] w-full bg-[#121418] overflow-hidden">
                       <EditorialImage
                         src={creator.imageUrl}
-                        alt={`${creator.name} — Illustrative sample creator profile`}
+                        alt={`${creator.name} — ${creator.primaryRole}`}
                         className="w-full h-full object-cover"
                         fallbackTitle={creator.name}
                         fallbackSubtitle={creator.primaryRole}
+                        badgeLabel={creator.isIllustrativeSample ? 'ILLUSTRATIVE SAMPLE' : 'FEATURED CREATOR'}
                         tone={creator.portraitTone}
                       />
                     </div>
                     <div className="p-5">
                       <p className="text-xs font-medium text-[#1447E6]">
-                        Sample Profile · Illustrative Only
+                        {creator.isIllustrativeSample
+                          ? 'Sample Profile · Illustrative Only'
+                          : creator.categories?.[0] || 'Featured Creator'}
                       </p>
                       <h3 className="mt-1.5 font-display text-xl font-bold text-[#111215]">
                         {creator.name}
@@ -346,7 +361,9 @@ export function FeaturedCreatorsPage({
             <div className="flex items-center justify-between px-6 py-4 border-b border-black/10 sticky top-0 bg-white z-10">
               <div>
                 <p className="text-xs font-semibold text-[#1447E6]">
-                  Illustrative Sample Profile
+                  {selectedProfile.isIllustrativeSample
+                    ? 'Illustrative Sample Profile'
+                    : selectedProfile.primaryRole}
                 </p>
                 <h2 id="profile-modal-title" className="font-display text-xl font-bold">
                   {selectedProfile.name}
@@ -363,9 +380,11 @@ export function FeaturedCreatorsPage({
             </div>
 
             <div className="p-6 space-y-5 text-sm">
-              <p className="text-xs text-amber-900 bg-amber-50 border border-amber-700/20 rounded-lg p-3.5">
-                {selectedProfile.disclaimer}
-              </p>
+              {selectedProfile.isIllustrativeSample && selectedProfile.disclaimer && (
+                <p className="text-xs text-amber-900 bg-amber-50 border border-amber-700/20 rounded-lg p-3.5">
+                  {selectedProfile.disclaimer}
+                </p>
+              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
                 <div className="rounded-xl bg-[#F6F6F3] p-4 border border-black/5">

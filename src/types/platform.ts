@@ -19,7 +19,7 @@ export interface PublicCreatorProfile {
   name: string;
   primaryRole: string;
   categories: string[];
-  isIllustrativeSample: true;
+  isIllustrativeSample: boolean;
   imageUrl?: string;
   portraitTone: 'gold' | 'cobalt' | 'ember' | 'stone';
   countryLabel: string;

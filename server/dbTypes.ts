@@ -373,7 +373,7 @@ export interface PublicCreatorProfile {
   name: string;
   primaryRole: string;
   categories: string[];
-  isIllustrativeSample: true;
+  isIllustrativeSample: boolean;
   mediaAssetId?: string;
   imageUrl?: string;
   portraitTone: 'gold' | 'cobalt' | 'ember' | 'stone';

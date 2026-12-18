@@ -98,7 +98,7 @@ export default function App() {
   }, []);
 
   const loadSiteContent = useCallback(() => {
-    fetch('/api/site-content')
+    fetch('/api/site-content', { cache: 'no-store' })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (data?.siteConfig) {
@@ -120,7 +120,7 @@ export default function App() {
   }, []);
 
   const loadPublicCreators = useCallback(() => {
-    fetch('/api/creators/public')
+    fetch('/api/creators/public', { cache: 'no-store' })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (data && Array.isArray(data.profiles)) {

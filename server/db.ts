@@ -188,10 +188,9 @@ function readLocalDb(): DatabaseSchema {
           : DEFAULT_CATEGORIES.map((c) => ({ ...c })),
       media_assets: Array.isArray(parsed.media_assets) ? parsed.media_assets : [],
       homepage_banners: Array.isArray(parsed.homepage_banners) ? parsed.homepage_banners : [],
-      featured_creators:
-        Array.isArray(parsed.featured_creators) && parsed.featured_creators.length > 0
-          ? parsed.featured_creators
-          : PUBLIC_SAMPLE_CREATOR_PROFILES.map((p) => ({ ...p })),
+      featured_creators: Array.isArray(parsed.featured_creators)
+        ? parsed.featured_creators
+        : PUBLIC_SAMPLE_CREATOR_PROFILES.map((p) => ({ ...p })),
       section_posts: Array.isArray(parsed.section_posts)
         ? parsed.section_posts.map(normalizeSectionPost)
         : [],
@@ -1648,34 +1647,43 @@ export async function createFeaturedCreatorProfile(input: {
   name: string;
   primaryRole: string;
   categories: string[];
+  isIllustrativeSample?: boolean;
   mediaAssetId?: string;
   imageUrl?: string;
   portraitTone?: 'gold' | 'cobalt' | 'ember' | 'stone';
+  countryLabel?: string;
+  audienceStatsLabel?: string;
+  languagesLabel?: string;
+  previousCampaignsLabel?: string;
   portfolioSummary: string;
   availableFormats: string[];
+  safeguardingNote?: string;
 }): Promise<PublicCreatorProfile> {
   const slugBase = makeSlug(input.name, 'creator');
+  const isSample = Boolean(input.isIllustrativeSample);
   const baseProfile: Omit<PublicCreatorProfile, 'id'> = {
     slug: `${slugBase}-${crypto.randomBytes(2).toString('hex')}`,
     name: input.name,
     primaryRole: input.primaryRole,
     categories: input.categories.length > 0 ? input.categories : ['Entertainment'],
-    isIllustrativeSample: true,
+    isIllustrativeSample: isSample,
     mediaAssetId: input.mediaAssetId || undefined,
     imageUrl: input.imageUrl || undefined,
     portraitTone: input.portraitTone || 'gold',
-    countryLabel: 'Verified upon official onboarding',
-    audienceStatsLabel: 'Verified analytics pending profile confirmation',
-    languagesLabel: 'Provided upon profile verification',
-    previousCampaignsLabel: 'Curated VYBZ showcase profile',
+    countryLabel: input.countryLabel || 'Verified creator profile',
+    audienceStatsLabel: input.audienceStatsLabel || 'Direct campaign booking available',
+    languagesLabel: input.languagesLabel || 'Multilingual',
+    previousCampaignsLabel: input.previousCampaignsLabel || 'Official VYBZ showcase creator',
     portfolioSummary: input.portfolioSummary,
     availableFormats:
       input.availableFormats.length > 0
         ? input.availableFormats
         : ['Custom Campaign Integration', 'Music Release Spotlight'],
-    safeguardingNote: 'Managed directly through VYBZ NETWORK verification & collaboration team.',
-    disclaimer:
-      'Showcase profile managed by VYBZ NETWORK Admin. Collaboration inquiries reviewed individually.',
+    safeguardingNote:
+      input.safeguardingNote || 'Managed directly through VYBZ NETWORK verification & collaboration team.',
+    disclaimer: isSample
+      ? 'Illustrative sample profile only. Does not indicate confirmed membership, endorsement, availability, or pricing.'
+      : 'Featured creator profile managed by VYBZ NETWORK Admin. Collaboration inquiries reviewed individually.',
   };
 
   const repo = await getRepo();
@@ -1701,6 +1709,7 @@ export async function updateFeaturedCreatorProfile(
     name: string;
     primaryRole: string;
     categories: string[];
+    isIllustrativeSample: boolean;
     mediaAssetId: string;
     imageUrl: string;
     portraitTone: 'gold' | 'cobalt' | 'ember' | 'stone';
@@ -1714,9 +1723,14 @@ export async function updateFeaturedCreatorProfile(
     disclaimer: string;
   }>,
 ): Promise<PublicCreatorProfile | null> {
+  const normalizedIsSample =
+    typeof updates.isIllustrativeSample === 'boolean' ? updates.isIllustrativeSample : false;
   const repo = await getRepo();
   if (repo) {
-    return repo.updateFeaturedCreator(id, updates);
+    return repo.updateFeaturedCreator(id, {
+      ...updates,
+      isIllustrativeSample: normalizedIsSample,
+    });
   }
 
   return enqueueMutation(async () => {
@@ -1726,6 +1740,7 @@ export async function updateFeaturedCreatorProfile(
     if (updates.name) target.name = updates.name;
     if (updates.primaryRole) target.primaryRole = updates.primaryRole;
     if (updates.categories && updates.categories.length > 0) target.categories = updates.categories;
+    target.isIllustrativeSample = normalizedIsSample;
     if (updates.mediaAssetId !== undefined) target.mediaAssetId = updates.mediaAssetId || undefined;
     if (updates.imageUrl !== undefined) target.imageUrl = updates.imageUrl || undefined;
     if (updates.portraitTone) target.portraitTone = updates.portraitTone;
@@ -1740,7 +1755,12 @@ export async function updateFeaturedCreatorProfile(
       target.availableFormats = updates.availableFormats;
     }
     if (updates.safeguardingNote !== undefined) target.safeguardingNote = updates.safeguardingNote || undefined;
-    if (updates.disclaimer !== undefined) target.disclaimer = updates.disclaimer;
+    if (updates.disclaimer !== undefined) {
+      target.disclaimer = updates.disclaimer;
+    } else if (!normalizedIsSample && target.disclaimer.toLowerCase().includes('illustrative sample')) {
+      target.disclaimer =
+        'Featured creator profile managed by VYBZ NETWORK Admin. Collaboration inquiries reviewed individually.';
+    }
     writeLocalDb(db);
     return target;
   });

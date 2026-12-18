@@ -119,7 +119,7 @@ function mapFeaturedCreatorRow(r: Record<string, unknown>): PublicCreatorProfile
     name: String(r.name),
     primaryRole: String(r.primary_role),
     categories: Array.isArray(r.categories) ? r.categories.map(String) : [],
-    isIllustrativeSample: true,
+    isIllustrativeSample: Boolean(r.is_illustrative_sample),
     mediaAssetId: r.media_asset_id ? String(r.media_asset_id) : undefined,
     imageUrl: r.image_url ? String(r.image_url) : undefined,
     portraitTone: (['gold', 'cobalt', 'ember', 'stone'].includes(String(r.portrait_tone))
@@ -274,29 +274,31 @@ export class SupabaseRepo {
       );
     }
 
-    // Seed featured_creators if empty
-    const fcRes = await this.client.from('featured_creators').select('id').limit(1);
-    if (!fcRes.error && (!fcRes.data || fcRes.data.length === 0)) {
-      await this.client.from('featured_creators').upsert(
-        PUBLIC_SAMPLE_CREATOR_PROFILES.map((p) => ({
-          slug: p.slug,
-          name: p.name,
-          primary_role: p.primaryRole,
-          categories: p.categories,
-          is_illustrative_sample: true,
-          image_url: p.imageUrl || null,
-          portrait_tone: p.portraitTone,
-          country_label: p.countryLabel,
-          audience_stats_label: p.audienceStatsLabel,
-          languages_label: p.languagesLabel,
-          previous_campaigns_label: p.previousCampaignsLabel,
-          portfolio_summary: p.portfolioSummary,
-          available_formats: p.availableFormats,
-          safeguarding_note: p.safeguardingNote || null,
-          disclaimer: p.disclaimer,
-        })),
-        { onConflict: 'slug' },
-      );
+    // Seed featured_creators only on initial project bootstrap (when site_settings was absent)
+    if (!settingsRes.data) {
+      const fcRes = await this.client.from('featured_creators').select('id').limit(1);
+      if (!fcRes.error && (!fcRes.data || fcRes.data.length === 0)) {
+        await this.client.from('featured_creators').upsert(
+          PUBLIC_SAMPLE_CREATOR_PROFILES.map((p) => ({
+            slug: p.slug,
+            name: p.name,
+            primary_role: p.primaryRole,
+            categories: p.categories,
+            is_illustrative_sample: true,
+            image_url: p.imageUrl || null,
+            portrait_tone: p.portraitTone,
+            country_label: p.countryLabel,
+            audience_stats_label: p.audienceStatsLabel,
+            languages_label: p.languagesLabel,
+            previous_campaigns_label: p.previousCampaignsLabel,
+            portfolio_summary: p.portfolioSummary,
+            available_formats: p.availableFormats,
+            safeguarding_note: p.safeguardingNote || null,
+            disclaimer: p.disclaimer,
+          })),
+          { onConflict: 'slug' },
+        );
+      }
     }
 
     this.seeded = true;
@@ -767,7 +769,7 @@ export class SupabaseRepo {
         name: profile.name,
         primary_role: profile.primaryRole,
         categories: profile.categories,
-        is_illustrative_sample: true,
+        is_illustrative_sample: Boolean(profile.isIllustrativeSample),
         media_asset_id: profile.mediaAssetId || null,
         image_url: profile.imageUrl || null,
         portrait_tone: profile.portraitTone,
@@ -790,6 +792,9 @@ export class SupabaseRepo {
     if (updates.name !== undefined) patch.name = updates.name;
     if (updates.primaryRole !== undefined) patch.primary_role = updates.primaryRole;
     if (updates.categories !== undefined) patch.categories = updates.categories;
+    if (updates.isIllustrativeSample !== undefined) {
+      patch.is_illustrative_sample = Boolean(updates.isIllustrativeSample);
+    }
     if (updates.mediaAssetId !== undefined) patch.media_asset_id = updates.mediaAssetId || null;
     if (updates.imageUrl !== undefined) patch.image_url = updates.imageUrl || null;
     if (updates.portraitTone !== undefined) patch.portrait_tone = updates.portraitTone;
@@ -800,7 +805,12 @@ export class SupabaseRepo {
     if (updates.portfolioSummary !== undefined) patch.portfolio_summary = updates.portfolioSummary;
     if (updates.availableFormats !== undefined) patch.available_formats = updates.availableFormats;
     if (updates.safeguardingNote !== undefined) patch.safeguarding_note = updates.safeguardingNote || null;
-    if (updates.disclaimer !== undefined) patch.disclaimer = updates.disclaimer;
+    if (updates.disclaimer !== undefined) {
+      patch.disclaimer = updates.disclaimer;
+    } else if (updates.isIllustrativeSample === false) {
+      patch.disclaimer =
+        'Featured creator profile managed by VYBZ NETWORK Admin. Collaboration inquiries reviewed individually.';
+    }
 
     const res = await this.client
       .from('featured_creators')
