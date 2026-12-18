@@ -2,6 +2,8 @@ import {
   AffiliationState,
   AffiliationWithdrawalRecord,
   ArtistAccountRecord,
+  ChatAccessMode,
+  ChatUnlockRequestRecord,
   CommunityState,
   CreatorAccountRecord,
   DatabaseSchema,
@@ -20,10 +22,15 @@ export const SETTING_KEY_PASSWORD_RESETS = 'vybz_password_resets';
 export const AFFILIATION_MILESTONE_SIZE = 5;
 export const AFFILIATION_MILESTONE_USD = 10;
 
+export const DEFAULT_CHAT_PAYMENT_INSTRUCTIONS =
+  'Send the exact Chat Membership Fee (USD equivalent) to the official VYBZ NETWORK Admin Escrow account (M-Pesa / Bank Wire / PayPal — confirm latest account numbers with VYBZ Support or Admin Desk), then submit your transaction reference below. Admin verifies & unlocks 2-way chat immediately.';
+
 export const EMPTY_COMMUNITY_STATE: CommunityState = {
   profilesMeta: {},
   follows: [],
   messages: [],
+  chatUnlockRequests: [],
+  chatPaymentInstructions: DEFAULT_CHAT_PAYMENT_INSTRUCTIONS,
 };
 
 export const EMPTY_AFFILIATION_STATE: AffiliationState = {
@@ -38,13 +45,24 @@ export interface JsonSettingStore {
 
 export function normalizeCommunityState(raw: unknown): CommunityState {
   if (!raw || typeof raw !== 'object') {
-    return { profilesMeta: {}, follows: [], messages: [] };
+    return {
+      profilesMeta: {},
+      follows: [],
+      messages: [],
+      chatUnlockRequests: [],
+      chatPaymentInstructions: DEFAULT_CHAT_PAYMENT_INSTRUCTIONS,
+    };
   }
   const obj = raw as Partial<CommunityState>;
   return {
     profilesMeta: obj.profilesMeta && typeof obj.profilesMeta === 'object' ? { ...obj.profilesMeta } : {},
     follows: Array.isArray(obj.follows) ? obj.follows.slice() : [],
     messages: Array.isArray(obj.messages) ? obj.messages.slice() : [],
+    chatUnlockRequests: Array.isArray(obj.chatUnlockRequests) ? obj.chatUnlockRequests.slice() : [],
+    chatPaymentInstructions:
+      typeof obj.chatPaymentInstructions === 'string' && obj.chatPaymentInstructions.trim()
+        ? obj.chatPaymentInstructions
+        : DEFAULT_CHAT_PAYMENT_INSTRUCTIONS,
   };
 }
 
@@ -99,11 +117,85 @@ export function getReferralCodeForUser(referenceId: string): string {
   return (referenceId || '').trim().toUpperCase();
 }
 
+export function getProfileChatSettings(community: CommunityState, userId: string): {
+  chatAccessMode: ChatAccessMode;
+  chatFeeUsd: number;
+  chatPayoutMethod: string;
+  chatPayoutDetails: string;
+} {
+  const meta = community.profilesMeta[userId] || {};
+  const rawFee = Number(meta.chatFeeUsd || 0);
+  const chatFeeUsd = Number.isFinite(rawFee) && rawFee > 0 ? Number(Math.min(5000, rawFee).toFixed(2)) : 0;
+  const chatAccessMode: ChatAccessMode = meta.chatAccessMode === 'paid' && chatFeeUsd > 0 ? 'paid' : 'free';
+  return {
+    chatAccessMode,
+    chatFeeUsd: chatAccessMode === 'paid' ? chatFeeUsd : 0,
+    chatPayoutMethod: meta.chatPayoutMethod || '',
+    chatPayoutDetails: meta.chatPayoutDetails || '',
+  };
+}
+
+export function getChatPairAccess(
+  community: CommunityState,
+  viewerId: string | undefined,
+  targetUserId: string,
+): {
+  allowed: boolean;
+  status: 'unlocked' | 'payment_required' | 'pending_admin';
+  feeUsd: number;
+  instructions: string;
+} {
+  const instructions = community.chatPaymentInstructions || DEFAULT_CHAT_PAYMENT_INSTRUCTIONS;
+  if (!viewerId || viewerId === targetUserId) {
+    return { allowed: true, status: 'unlocked', feeUsd: 0, instructions };
+  }
+  const targetSettings = getProfileChatSettings(community, targetUserId);
+  const viewerSettings = getProfileChatSettings(community, viewerId);
+
+  const requests = Array.isArray(community.chatUnlockRequests) ? community.chatUnlockRequests : [];
+  const hasApprovedUnlock = requests.some(
+    (r) =>
+      r.status === 'approved' &&
+      ((r.requesterId === viewerId && r.targetUserId === targetUserId) ||
+        (r.requesterId === targetUserId && r.targetUserId === viewerId)),
+  );
+  if (hasApprovedUnlock) {
+    return { allowed: true, status: 'unlocked', feeUsd: targetSettings.chatFeeUsd, instructions };
+  }
+
+  // If viewer already paid or target is free, allow unless target requires paid membership from viewer.
+  // Also allow target to initiate or reply freely if viewer doesn't have paid gate, or if target is free.
+  if (targetSettings.chatAccessMode !== 'paid' || targetSettings.chatFeeUsd <= 0) {
+    return { allowed: true, status: 'unlocked', feeUsd: 0, instructions };
+  }
+
+  const hasPendingFromViewer = requests.some(
+    (r) =>
+      r.status === 'pending_admin' &&
+      r.requesterId === viewerId &&
+      r.targetUserId === targetUserId,
+  );
+  if (hasPendingFromViewer) {
+    return { allowed: false, status: 'pending_admin', feeUsd: targetSettings.chatFeeUsd, instructions };
+  }
+
+  // Edge case: if target already sent a message to viewer first, treat conversation as open unless viewer hasn't unlocked
+  const targetInitiated = community.messages.some(
+    (m) => m.senderId === targetUserId && m.recipientId === viewerId,
+  );
+  if (targetInitiated && viewerSettings.chatAccessMode === 'free') {
+    return { allowed: true, status: 'unlocked', feeUsd: 0, instructions };
+  }
+
+  return { allowed: false, status: 'payment_required', feeUsd: targetSettings.chatFeeUsd, instructions };
+}
+
 export function enrichCreatorProfile(
   creator: CreatorAccountRecord,
   community: CommunityState,
 ) {
   const meta = community.profilesMeta[creator.id] || {};
+  const chat = getProfileChatSettings(community, creator.id);
   const handle = normalizeHandle(meta.handle || '', creator.stageName || creator.fullName, creator.referenceId);
   return {
     id: creator.id,
@@ -126,6 +218,10 @@ export function enrichCreatorProfile(
     photoUrl: meta.photoUrl || creator.photoUrl,
     handle,
     referralCode: getReferralCodeForUser(creator.referenceId),
+    chatAccessMode: chat.chatAccessMode,
+    chatFeeUsd: chat.chatFeeUsd,
+    chatPayoutMethod: chat.chatPayoutMethod,
+    chatPayoutDetails: chat.chatPayoutDetails,
     paidOutUsd: creator.paidOutUsd,
     manualAdjustmentUsd: creator.manualAdjustmentUsd || 0,
     accountStatus: creator.accountStatus || 'active',
@@ -139,6 +235,7 @@ export function enrichArtistProfile(
   community: CommunityState,
 ) {
   const meta = community.profilesMeta[artist.id] || {};
+  const chat = getProfileChatSettings(community, artist.id);
   const handle = normalizeHandle(meta.handle || '', artist.stageName || artist.artistName, artist.referenceId);
   return {
     id: artist.id,
@@ -153,12 +250,17 @@ export function enrichArtistProfile(
     bio: meta.bio || '',
     handle,
     referralCode: getReferralCodeForUser(artist.referenceId),
+    chatAccessMode: chat.chatAccessMode,
+    chatFeeUsd: chat.chatFeeUsd,
+    chatPayoutMethod: chat.chatPayoutMethod,
+    chatPayoutDetails: chat.chatPayoutDetails,
     accountStatus: artist.accountStatus || 'active',
     adminDashboardNote: artist.adminDashboardNote,
     createdAt: artist.createdAt,
   };
 }
 
+// Privacy boundary: CommunityUserSummaryDto MUST NEVER expose private email, phone, whatsapp, or payout details.
 export interface CommunityUserSummaryDto {
   id: string;
   role: 'creator' | 'artist';
@@ -175,6 +277,9 @@ export interface CommunityUserSummaryDto {
   postsCount: number;
   isFollowing: boolean;
   referralCode: string;
+  chatAccessMode: ChatAccessMode;
+  chatFeeUsd: number;
+  chatUnlockStatus?: 'unlocked' | 'payment_required' | 'pending_admin';
   createdAt: string;
 }
 
@@ -204,12 +309,13 @@ export function buildCommunityUsersList(
     const enriched = enrichCreatorProfile(c, community);
     const approvedPosts = db.creator_posts.filter((p) => p.creatorId === c.id && p.status === 'approved');
     const totalViews = approvedPosts.reduce((acc, p) => acc + computeLiveViewsGeneric(p), 0);
+    const pairAccess = getChatPairAccess(community, viewerId, c.id);
     users.push({
       id: c.id,
       role: 'creator',
       referenceId: c.referenceId,
       displayName: enriched.stageName,
-      fullName: enriched.fullName,
+      fullName: enriched.stageName,
       handle: enriched.handle,
       bio: enriched.bio || '',
       photoUrl: enriched.photoUrl,
@@ -220,6 +326,9 @@ export function buildCommunityUsersList(
       postsCount: approvedPosts.length,
       isFollowing: viewerFollowSet.has(c.id),
       referralCode: enriched.referralCode,
+      chatAccessMode: enriched.chatAccessMode,
+      chatFeeUsd: enriched.chatFeeUsd,
+      chatUnlockStatus: viewerId ? pairAccess.status : undefined,
       createdAt: c.createdAt,
     });
   }
@@ -229,12 +338,13 @@ export function buildCommunityUsersList(
     const enriched = enrichArtistProfile(a, community);
     const approvedSubs = db.artist_submissions.filter((s) => s.artistId === a.id && s.status === 'approved');
     const totalViews = approvedSubs.reduce((acc, s) => acc + computeLiveViewsGeneric(s), 0);
+    const pairAccess = getChatPairAccess(community, viewerId, a.id);
     users.push({
       id: a.id,
       role: 'artist',
       referenceId: a.referenceId,
       displayName: enriched.stageName,
-      fullName: enriched.artistName,
+      fullName: enriched.stageName,
       handle: enriched.handle,
       bio: enriched.bio || '',
       photoUrl: enriched.photoUrl,
@@ -245,6 +355,9 @@ export function buildCommunityUsersList(
       postsCount: approvedSubs.length,
       isFollowing: viewerFollowSet.has(a.id),
       referralCode: enriched.referralCode,
+      chatAccessMode: enriched.chatAccessMode,
+      chatFeeUsd: enriched.chatFeeUsd,
+      chatUnlockStatus: viewerId ? pairAccess.status : undefined,
       createdAt: a.createdAt,
     });
   }
@@ -639,3 +752,70 @@ export function createAffWithdrawalRecord(params: {
     createdAt: new Date().toISOString(),
   };
 }
+
+export function createChatUnlockRequestRecord(params: {
+  requesterId: string;
+  requesterRole: 'creator' | 'artist';
+  requesterName: string;
+  targetUserId: string;
+  targetRole: 'creator' | 'artist';
+  targetName: string;
+  amountUsd: number;
+  method: WithdrawalMethod;
+  paymentDetails: WithdrawalPaymentDetails;
+  transactionRef?: string;
+  payerNote?: string;
+}): ChatUnlockRequestRecord {
+  const bytes = new Uint8Array(3);
+  globalThis.crypto.getRandomValues(bytes);
+  const code = Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('')
+    .toUpperCase();
+
+  return {
+    id: globalThis.crypto.randomUUID(),
+    referenceId: `VYBZ-CHAT-${code}`,
+    requesterId: params.requesterId,
+    requesterRole: params.requesterRole,
+    requesterName: params.requesterName,
+    targetUserId: params.targetUserId,
+    targetRole: params.targetRole,
+    targetName: params.targetName,
+    amountUsd: Number(params.amountUsd.toFixed(2)),
+    method: params.method,
+    paymentDetails: params.paymentDetails,
+    transactionRef: params.transactionRef || undefined,
+    payerNote: params.payerNote || undefined,
+    status: 'pending_admin',
+    createdAt: new Date().toISOString(),
+  };
+}
+
+export function deleteMessageFromCommunity(
+  community: CommunityState,
+  actorId: string,
+  messageId: string,
+): { deleted: boolean } {
+  const idx = community.messages.findIndex((m) => m.id === messageId && m.senderId === actorId);
+  if (idx === -1) return { deleted: false };
+  community.messages.splice(idx, 1);
+  return { deleted: true };
+}
+
+export function clearThreadFromCommunity(
+  community: CommunityState,
+  actorId: string,
+  peerId: string,
+): { removedCount: number } {
+  const before = community.messages.length;
+  community.messages = community.messages.filter(
+    (m) =>
+      !(
+        (m.senderId === actorId && m.recipientId === peerId) ||
+        (m.senderId === peerId && m.recipientId === actorId)
+      ),
+  );
+  return { removedCount: before - community.messages.length };
+}
+

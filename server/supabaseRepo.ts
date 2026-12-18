@@ -1130,4 +1130,114 @@ export class SupabaseRepo {
       `Save setting ${key}`,
     );
   }
+
+  async getAuthUserStatus(role: 'creator' | 'artist', id: string): Promise<boolean> {
+    const table = role === 'creator' ? 'creator_accounts' : 'artist_accounts';
+    const res = await this.client
+      .from(table)
+      .select('id, account_status')
+      .eq('id', id)
+      .maybeSingle();
+    if (res.error || !res.data) return false;
+    return res.data.account_status !== 'suspended';
+  }
+
+  private emptyDatabaseShell(): DatabaseSchema {
+    return {
+      adminCredential: null,
+      siteConfig: DEFAULT_SERVER_SITE_CONFIG,
+      categories: [],
+      media_assets: [],
+      homepage_banners: [],
+      featured_creators: [],
+      section_posts: [],
+      creator_accounts: [],
+      creator_posts: [],
+      artist_accounts: [],
+      artist_submissions: [],
+      payouts: [],
+      withdrawal_requests: [],
+      collaboration_requests: [],
+      industry_partners: [],
+      sponsorship_inquiries: [],
+      contact_messages: [],
+      newsletter_subscribers: [],
+      security_audit_logs: [],
+    };
+  }
+
+  async readCommunityTables(): Promise<DatabaseSchema> {
+    const [creatorsRes, creatorPostsRes, artistsRes, artistSubsRes] = await withRetry(() =>
+      Promise.all([
+        this.client.from('creator_accounts').select('*').order('created_at', { ascending: false }),
+        this.client.from('creator_posts').select('*').order('created_at', { ascending: false }),
+        this.client.from('artist_accounts').select('*').order('created_at', { ascending: false }),
+        this.client.from('artist_submissions').select('*').order('created_at', { ascending: false }),
+      ]),
+    );
+    const base = this.emptyDatabaseShell();
+    base.creator_accounts = (assertOk(creatorsRes, 'Load creator_accounts') || []).map(mapCreatorAccountRow);
+    base.creator_posts = (assertOk(creatorPostsRes, 'Load creator_posts') || []).map(mapCreatorPostRow);
+    base.artist_accounts = (assertOk(artistsRes, 'Load artist_accounts') || []).map(mapArtistAccountRow);
+    base.artist_submissions = (assertOk(artistSubsRes, 'Load artist_submissions') || []).map(mapArtistSubmissionRow);
+    return base;
+  }
+
+  async readCreatorDashboardTables(): Promise<DatabaseSchema> {
+    const [creatorsRes, creatorPostsRes, payoutsRes, withdrawalsRes] = await withRetry(() =>
+      Promise.all([
+        this.client.from('creator_accounts').select('*').order('created_at', { ascending: false }),
+        this.client.from('creator_posts').select('*').order('created_at', { ascending: false }),
+        this.client.from('payouts').select('*').order('created_at', { ascending: false }),
+        this.client.from('withdrawal_requests').select('*').order('created_at', { ascending: false }),
+      ]),
+    );
+    const base = this.emptyDatabaseShell();
+    base.creator_accounts = (assertOk(creatorsRes, 'Load creator_accounts') || []).map(mapCreatorAccountRow);
+    base.creator_posts = (assertOk(creatorPostsRes, 'Load creator_posts') || []).map(mapCreatorPostRow);
+    base.payouts = (assertOk(payoutsRes, 'Load payouts') || []).map((r) => ({
+      id: String(r.id),
+      referenceId: String(r.reference_id),
+      creatorId: String(r.creator_id),
+      creatorStageName: String(r.creator_stage_name),
+      amountUsd: Number(r.amount_usd),
+      payoutDateLabel: String(r.payout_date_label),
+      method: String(r.method),
+      status: 'paid' as const,
+      createdAt: String(r.created_at),
+    }));
+    base.withdrawal_requests = (assertOk(withdrawalsRes, 'Load withdrawal_requests') || []).map((r) => ({
+      id: String(r.id),
+      referenceId: String(r.reference_id),
+      creatorId: String(r.creator_id),
+      creatorStageName: String(r.creator_stage_name),
+      creatorEmail: String(r.creator_email),
+      amountUsd: Number(r.amount_usd),
+      method: String(r.method) as WithdrawalRequestRecord['method'],
+      paymentDetails: (r.payment_details || {}) as WithdrawalRequestRecord['paymentDetails'],
+      creatorNote: r.creator_note ? String(r.creator_note) : undefined,
+      status: String(r.status) as WithdrawalRequestRecord['status'],
+      adminNote: r.admin_note ? String(r.admin_note) : undefined,
+      transactionRef: r.transaction_ref ? String(r.transaction_ref) : undefined,
+      payoutCycleLabel: String(r.payout_cycle_label),
+      payoutRecorded: Boolean(r.payout_recorded),
+      createdAt: String(r.created_at),
+      updatedAt: r.updated_at ? String(r.updated_at) : undefined,
+    }));
+    return base;
+  }
+
+  async readArtistDashboardTables(): Promise<DatabaseSchema> {
+    const [artistsRes, artistSubsRes] = await withRetry(() =>
+      Promise.all([
+        this.client.from('artist_accounts').select('*').order('created_at', { ascending: false }),
+        this.client.from('artist_submissions').select('*').order('created_at', { ascending: false }),
+      ]),
+    );
+    const base = this.emptyDatabaseShell();
+    base.artist_accounts = (assertOk(artistsRes, 'Load artist_accounts') || []).map(mapArtistAccountRow);
+    base.artist_submissions = (assertOk(artistSubsRes, 'Load artist_submissions') || []).map(mapArtistSubmissionRow);
+    return base;
+  }
 }
+

@@ -8,6 +8,8 @@ import {
   ArtistAccountRecord,
   ArtistSubmissionRecord,
   CategoryRecord,
+  ChatAccessMode,
+  ChatUnlockStatus,
   CommunityState,
   CreatorAccountRecord,
   CreatorPostRecord,
@@ -42,7 +44,11 @@ import {
   buildAffiliationDashboard,
   buildCommunityUserDetail,
   buildCommunityUsersList,
+  clearThreadFromCommunity,
   createAffWithdrawalRecord,
+  createChatUnlockRequestRecord,
+  DEFAULT_CHAT_PAYMENT_INSTRUCTIONS,
+  deleteMessageFromCommunity,
   EMPTY_AFFILIATION_STATE,
   EMPTY_COMMUNITY_STATE,
   enrichArtistProfile,
@@ -50,6 +56,7 @@ import {
   findCommunityUserAccount,
   findReferrerByCode,
   generateSixDigitCode,
+  getChatPairAccess,
   getDirectMessageThreads,
   hashPasswordResetCode,
   normalizeAffiliationState,
@@ -1120,18 +1127,9 @@ async function authenticateRequest(
     return payload;
   }
 
-  const db = await repo.readFullDatabase();
-  if (payload.role === 'creator') {
-    const acc = db.creator_accounts.find((c) => c.id === payload.sub);
-    if (!acc || (acc.accountStatus || 'active') === 'suspended') {
-      return json({ error: 'Session is no longer valid. Please sign in again.' }, 401, secHeaders);
-    }
-    return payload;
-  }
-
-  if (payload.role === 'artist') {
-    const acc = db.artist_accounts.find((a) => a.id === payload.sub);
-    if (!acc || (acc.accountStatus || 'active') === 'suspended') {
+  if (payload.role === 'creator' || payload.role === 'artist') {
+    const active = await repo.getAuthUserStatus(payload.role, payload.sub);
+    if (!active) {
       return json({ error: 'Session is no longer valid. Please sign in again.' }, 401, secHeaders);
     }
     return payload;
@@ -1528,7 +1526,7 @@ export default {
         const auth = await authenticateRequest(request, env, repo, ['creator'], secHeaders);
         if (auth instanceof Response) return auth;
         const [db, rawComm] = await Promise.all([
-          repo.readFullDatabase(),
+          repo.readCreatorDashboardTables(),
           repo.getSettingJson<CommunityState>(SETTING_KEY_COMMUNITY, EMPTY_COMMUNITY_STATE),
         ]);
         const account = db.creator_accounts.find((c) => c.id === auth.sub);
@@ -1620,6 +1618,22 @@ export default {
           await repo.getSettingJson<CommunityState>(SETTING_KEY_COMMUNITY, EMPTY_COMMUNITY_STATE),
         );
         const prevMeta = community.profilesMeta[auth.sub] || {};
+        const parsedFee =
+          typeof body.chatFeeUsd === 'number' || typeof body.chatFeeUsd === 'string'
+            ? Number(body.chatFeeUsd)
+            : NaN;
+        const nextFee = Number.isFinite(parsedFee)
+          ? Math.max(0, Math.min(5000, Number(parsedFee.toFixed(2))))
+          : prevMeta.chatFeeUsd || 0;
+        const nextMode: ChatAccessMode =
+          body.chatAccessMode !== undefined
+            ? body.chatAccessMode === 'paid' && nextFee > 0
+              ? 'paid'
+              : 'free'
+            : prevMeta.chatAccessMode === 'paid' && nextFee > 0
+              ? 'paid'
+              : 'free';
+
         community.profilesMeta[auth.sub] = {
           ...prevMeta,
           handle:
@@ -1629,6 +1643,16 @@ export default {
           bio: typeof body.bio === 'string' ? cleanText(body.bio, 600) : prevMeta.bio ?? updated.bio,
           photoUrl: uploadedAsset?.publicUrl || prevMeta.photoUrl || updated.photoUrl,
           photoAssetId: uploadedAsset?.id || prevMeta.photoAssetId || updated.photoAssetId,
+          chatAccessMode: nextMode,
+          chatFeeUsd: nextMode === 'paid' ? nextFee : 0,
+          chatPayoutMethod:
+            typeof body.chatPayoutMethod === 'string'
+              ? cleanText(body.chatPayoutMethod, 80)
+              : prevMeta.chatPayoutMethod,
+          chatPayoutDetails:
+            typeof body.chatPayoutDetails === 'string'
+              ? cleanText(body.chatPayoutDetails, 240)
+              : prevMeta.chatPayoutDetails,
         };
         await repo.saveSettingJson(SETTING_KEY_COMMUNITY, community);
 
@@ -1928,7 +1952,7 @@ export default {
         const auth = await authenticateRequest(request, env, repo, ['artist'], secHeaders);
         if (auth instanceof Response) return auth;
         const [db, rawComm] = await Promise.all([
-          repo.readFullDatabase(),
+          repo.readArtistDashboardTables(),
           repo.getSettingJson<CommunityState>(SETTING_KEY_COMMUNITY, EMPTY_COMMUNITY_STATE),
         ]);
         const artist = db.artist_accounts.find((a) => a.id === auth.sub);
@@ -1990,13 +2014,29 @@ export default {
         const updated =
           Object.keys(patch).length > 0
             ? await repo.updateArtistAccount(auth.sub, patch)
-            : (await repo.readFullDatabase()).artist_accounts.find((a) => a.id === auth.sub) || null;
+            : (await repo.readArtistDashboardTables()).artist_accounts.find((a) => a.id === auth.sub) || null;
         if (!updated) return json({ error: 'Artist account not found.' }, 404, secHeaders);
 
         const community = normalizeCommunityState(
           await repo.getSettingJson<CommunityState>(SETTING_KEY_COMMUNITY, EMPTY_COMMUNITY_STATE),
         );
         const prevMeta = community.profilesMeta[auth.sub] || {};
+        const parsedFee =
+          typeof body.chatFeeUsd === 'number' || typeof body.chatFeeUsd === 'string'
+            ? Number(body.chatFeeUsd)
+            : NaN;
+        const nextFee = Number.isFinite(parsedFee)
+          ? Math.max(0, Math.min(5000, Number(parsedFee.toFixed(2))))
+          : prevMeta.chatFeeUsd || 0;
+        const nextMode: ChatAccessMode =
+          body.chatAccessMode !== undefined
+            ? body.chatAccessMode === 'paid' && nextFee > 0
+              ? 'paid'
+              : 'free'
+            : prevMeta.chatAccessMode === 'paid' && nextFee > 0
+              ? 'paid'
+              : 'free';
+
         community.profilesMeta[auth.sub] = {
           ...prevMeta,
           handle:
@@ -2006,6 +2046,16 @@ export default {
           bio: typeof body.bio === 'string' ? cleanText(body.bio, 600) : prevMeta.bio || '',
           photoUrl: uploadedAsset?.publicUrl || prevMeta.photoUrl,
           photoAssetId: uploadedAsset?.id || prevMeta.photoAssetId,
+          chatAccessMode: nextMode,
+          chatFeeUsd: nextMode === 'paid' ? nextFee : 0,
+          chatPayoutMethod:
+            typeof body.chatPayoutMethod === 'string'
+              ? cleanText(body.chatPayoutMethod, 80)
+              : prevMeta.chatPayoutMethod,
+          chatPayoutDetails:
+            typeof body.chatPayoutDetails === 'string'
+              ? cleanText(body.chatPayoutDetails, 240)
+              : prevMeta.chatPayoutDetails,
         };
         await repo.saveSettingJson(SETTING_KEY_COMMUNITY, community);
 
@@ -2203,7 +2253,7 @@ export default {
         }
         const q = cleanText(url.searchParams.get('q'), 80);
         const [db, rawComm] = await Promise.all([
-          repo.readFullDatabase(),
+          repo.readCommunityTables(),
           repo.getSettingJson<CommunityState>(SETTING_KEY_COMMUNITY, EMPTY_COMMUNITY_STATE),
         ]);
         const users = buildCommunityUsersList(db, normalizeCommunityState(rawComm), viewerId, q);
@@ -2219,7 +2269,7 @@ export default {
           viewerId = decoded?.sub;
         }
         const [db, rawComm] = await Promise.all([
-          repo.readFullDatabase(),
+          repo.readCommunityTables(),
           repo.getSettingJson<CommunityState>(SETTING_KEY_COMMUNITY, EMPTY_COMMUNITY_STATE),
         ]);
         const detail = buildCommunityUserDetail(db, normalizeCommunityState(rawComm), targetId, viewerId);
@@ -2235,7 +2285,7 @@ export default {
           return json({ error: 'You cannot follow your own account.' }, 400, secHeaders);
         }
         const [db, rawComm] = await Promise.all([
-          repo.readFullDatabase(),
+          repo.readCommunityTables(),
           repo.getSettingJson<CommunityState>(SETTING_KEY_COMMUNITY, EMPTY_COMMUNITY_STATE),
         ]);
         const target = findCommunityUserAccount(db, targetId);
@@ -2263,15 +2313,145 @@ export default {
         return json({ ok: true, following, followersCount, followingCount }, 200, secHeaders);
       }
 
+      if (method === 'GET' && pathname === '/api/community/chat-payment-info') {
+        const authHeader = request.headers.get('Authorization');
+        let viewerId: string | undefined;
+        if (authHeader && authHeader.startsWith('Bearer ')) {
+          const decoded = await verifySessionToken(authHeader.slice(7).trim(), env);
+          viewerId = decoded?.sub;
+        }
+        const targetUserId = cleanText(url.searchParams.get('targetUserId'), 80) || undefined;
+        const community = normalizeCommunityState(
+          await repo.getSettingJson<CommunityState>(SETTING_KEY_COMMUNITY, EMPTY_COMMUNITY_STATE),
+        );
+        const instructions = community.chatPaymentInstructions || DEFAULT_CHAT_PAYMENT_INSTRUCTIONS;
+        const pairAccess =
+          viewerId && targetUserId ? getChatPairAccess(community, viewerId, targetUserId) : null;
+        const myRequests = viewerId
+          ? (community.chatUnlockRequests || []).filter((r) => r.requesterId === viewerId)
+          : [];
+        return json({ instructions, pairAccess, myRequests }, 200, secHeaders);
+      }
+
+      if (method === 'POST' && pathname === '/api/community/chat-unlock') {
+        const auth = await authenticateRequest(request, env, repo, ['creator', 'artist'], secHeaders);
+        if (auth instanceof Response) return auth;
+        const body = await readJsonBody(request);
+        if (!body) return json({ error: 'Invalid JSON request.' }, 400, secHeaders);
+
+        const targetUserId = cleanText(body.targetUserId, 80);
+        const payMethod = cleanText(body.method, 30) as WithdrawalMethod;
+        const transactionRef = cleanText(body.transactionRef, 120);
+        const payerNote = cleanText(body.payerNote, 400);
+        const rawDetails = (body.paymentDetails || {}) as Record<string, unknown>;
+
+        if (!targetUserId || !['mpesa', 'wire_transfer', 'paypal'].includes(payMethod)) {
+          return json(
+            { error: 'Select a valid member and payment method (M-Pesa, Wire Transfer, or PayPal).' },
+            400,
+            secHeaders,
+          );
+        }
+        const validated = validateWithdrawalPaymentDetails(payMethod, rawDetails);
+        if (validated.error || !validated.details) {
+          return json({ error: validated.error || 'Please provide payment sender details.' }, 400, secHeaders);
+        }
+
+        const [db, rawComm] = await Promise.all([
+          repo.readCommunityTables(),
+          repo.getSettingJson<CommunityState>(SETTING_KEY_COMMUNITY, EMPTY_COMMUNITY_STATE),
+        ]);
+        const requester = findCommunityUserAccount(db, auth.sub);
+        const target = findCommunityUserAccount(db, targetUserId);
+        if (!requester || !target) {
+          return json({ error: 'Member account not found or suspended.' }, 404, secHeaders);
+        }
+        if (requester.id === target.id) {
+          return json({ error: 'You do not need to unlock chat with yourself.' }, 400, secHeaders);
+        }
+        const community = normalizeCommunityState(rawComm);
+        const access = getChatPairAccess(community, requester.id, target.id);
+        if (access.allowed) {
+          return json({ error: 'Chat with this member is already unlocked.' }, 400, secHeaders);
+        }
+        if (access.status === 'pending_admin') {
+          return json(
+            { error: 'You already have a pending chat membership payment awaiting Admin approval.' },
+            400,
+            secHeaders,
+          );
+        }
+
+        const requestRecord = createChatUnlockRequestRecord({
+          requesterId: requester.id,
+          requesterRole: requester.role,
+          requesterName: requester.stageName,
+          targetUserId: target.id,
+          targetRole: target.role,
+          targetName: target.stageName,
+          amountUsd: access.feeUsd,
+          method: payMethod,
+          paymentDetails: validated.details,
+          transactionRef,
+          payerNote,
+        });
+        if (!Array.isArray(community.chatUnlockRequests)) community.chatUnlockRequests = [];
+        community.chatUnlockRequests.push(requestRecord);
+        await repo.saveSettingJson(SETTING_KEY_COMMUNITY, community);
+
+        return json(
+          {
+            ok: true,
+            request: requestRecord,
+            message: `Chat unlock payment (${requestRecord.referenceId}) sent to VYBZ Admin for verification.`,
+          },
+          201,
+          secHeaders,
+        );
+      }
+
       if (method === 'GET' && pathname === '/api/community/messages') {
         const auth = await authenticateRequest(request, env, repo, ['creator', 'artist'], secHeaders);
         if (auth instanceof Response) return auth;
         const [db, rawComm] = await Promise.all([
-          repo.readFullDatabase(),
+          repo.readCommunityTables(),
           repo.getSettingJson<CommunityState>(SETTING_KEY_COMMUNITY, EMPTY_COMMUNITY_STATE),
         ]);
         const threads = getDirectMessageThreads(db, normalizeCommunityState(rawComm), auth.sub);
         return json({ threads }, 200, secHeaders);
+      }
+
+      if (method === 'DELETE' && pathname.startsWith('/api/community/messages/thread/')) {
+        const auth = await authenticateRequest(request, env, repo, ['creator', 'artist'], secHeaders);
+        if (auth instanceof Response) return auth;
+        const peerId = pathname.slice('/api/community/messages/thread/'.length);
+        const community = normalizeCommunityState(
+          await repo.getSettingJson<CommunityState>(SETTING_KEY_COMMUNITY, EMPTY_COMMUNITY_STATE),
+        );
+        const { removedCount } = clearThreadFromCommunity(community, auth.sub, peerId);
+        if (removedCount > 0) {
+          await repo.saveSettingJson(SETTING_KEY_COMMUNITY, community);
+        }
+        return json({ ok: true, removedCount }, 200, secHeaders);
+      }
+
+      if (method === 'DELETE' && pathname.startsWith('/api/community/messages/')) {
+        const auth = await authenticateRequest(request, env, repo, ['creator', 'artist'], secHeaders);
+        if (auth instanceof Response) return auth;
+        const messageId = pathname.slice('/api/community/messages/'.length);
+        const community = normalizeCommunityState(
+          await repo.getSettingJson<CommunityState>(SETTING_KEY_COMMUNITY, EMPTY_COMMUNITY_STATE),
+        );
+        const { deleted } = deleteMessageFromCommunity(community, auth.sub, messageId);
+        if (!deleted) {
+          return json(
+            { error: 'Message not found or you can only delete your own messages.' },
+            404,
+            secHeaders,
+          );
+        }
+        await repo.saveSettingJson(SETTING_KEY_COMMUNITY, community);
+        return json({ ok: true }, 200, secHeaders);
       }
 
       if (method === 'GET' && pathname.startsWith('/api/community/messages/')) {
@@ -2279,7 +2459,7 @@ export default {
         if (auth instanceof Response) return auth;
         const peerId = pathname.slice('/api/community/messages/'.length);
         const [db, rawComm] = await Promise.all([
-          repo.readFullDatabase(),
+          repo.readCommunityTables(),
           repo.getSettingJson<CommunityState>(SETTING_KEY_COMMUNITY, EMPTY_COMMUNITY_STATE),
         ]);
         const community = normalizeCommunityState(rawComm);
@@ -2312,7 +2492,8 @@ export default {
           await repo.saveSettingJson(SETTING_KEY_COMMUNITY, community);
         }
 
-        return json({ peer: detail.user, messages }, 200, secHeaders);
+        const chatAccess = getChatPairAccess(community, auth.sub, peerId);
+        return json({ peer: detail.user, messages, chatAccess }, 200, secHeaders);
       }
 
       if (method === 'POST' && pathname === '/api/community/messages') {
@@ -2331,13 +2512,29 @@ export default {
         }
 
         const [db, rawComm] = await Promise.all([
-          repo.readFullDatabase(),
+          repo.readCommunityTables(),
           repo.getSettingJson<CommunityState>(SETTING_KEY_COMMUNITY, EMPTY_COMMUNITY_STATE),
         ]);
         const recipient = findCommunityUserAccount(db, recipientId);
         if (!recipient) return json({ error: 'Recipient account not found.' }, 404, secHeaders);
 
         const community = normalizeCommunityState(rawComm);
+        const chatAccess = getChatPairAccess(community, auth.sub, recipientId);
+        if (!chatAccess.allowed) {
+          return json(
+            {
+              error:
+                chatAccess.status === 'pending_admin'
+                  ? `Your chat membership payment ($${chatAccess.feeUsd.toFixed(2)}) for ${recipient.stageName} is pending Admin confirmation.`
+                  : `${recipient.stageName} requires a $${chatAccess.feeUsd.toFixed(2)} Chat Membership fee paid through VYBZ Admin Escrow before messaging.`,
+              requiresPayment: true,
+              chatAccess,
+            },
+            402,
+            secHeaders,
+          );
+        }
+
         const message = {
           id: crypto.randomUUID(),
           senderId: auth.sub,
@@ -2357,7 +2554,7 @@ export default {
         const auth = await authenticateRequest(request, env, repo, ['creator', 'artist'], secHeaders);
         if (auth instanceof Response) return auth;
         const [db, rawAff] = await Promise.all([
-          repo.readFullDatabase(),
+          repo.readCommunityTables(),
           repo.getSettingJson<AffiliationState>(SETTING_KEY_AFFILIATION, EMPTY_AFFILIATION_STATE),
         ]);
         const account = findCommunityUserAccount(db, auth.sub);
@@ -2855,6 +3052,10 @@ export default {
         const affiliationWithdrawals = affiliation.withdrawals
           .slice()
           .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+        const chatUnlockRequests = (community.chatUnlockRequests || [])
+          .slice()
+          .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+        const pendingChatUnlocks = chatUnlockRequests.filter((r) => r.status === 'pending_admin').length;
         const pendingWithdrawalsCount =
           withdrawalRequests.filter((w) => w.status === 'pending' || w.status === 'approved').length +
           affiliationWithdrawals.filter((w) => w.status === 'pending' || w.status === 'approved').length;
@@ -2909,6 +3110,7 @@ export default {
               pendingAffiliationWithdrawals: affiliationWithdrawals.filter(
                 (w) => w.status === 'pending' || w.status === 'approved',
               ).length,
+              pendingChatUnlocks,
               collaborationRequests: db.collaboration_requests.length,
               partnerInquiries: db.industry_partners.length,
               sponsorInquiries: db.sponsorship_inquiries.length,
@@ -2923,6 +3125,9 @@ export default {
             payouts: db.payouts.slice().sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)),
             withdrawalRequests,
             affiliationWithdrawals,
+            chatUnlockRequests,
+            chatPaymentInstructions:
+              community.chatPaymentInstructions || DEFAULT_CHAT_PAYMENT_INSTRUCTIONS,
             collaborationRequests: db.collaboration_requests.slice().reverse(),
             industryPartners: db.industry_partners.slice().reverse(),
             sponsorshipInquiries: db.sponsorship_inquiries.slice().reverse(),
@@ -4213,6 +4418,46 @@ export default {
         row.updatedAt = new Date().toISOString();
         await repo.saveSettingJson(SETTING_KEY_AFFILIATION, affiliation);
         return json({ ok: true, withdrawal: row }, 200, secHeaders);
+      }
+
+      if (method === 'PATCH' && pathname.startsWith('/api/admin/chat-unlocks/')) {
+        const auth = await authenticateRequest(request, env, repo, ['admin'], secHeaders);
+        if (auth instanceof Response) return auth;
+        const id = pathname.slice('/api/admin/chat-unlocks/'.length);
+        const body = await readJsonBody(request);
+        if (!body) return json({ error: 'Invalid JSON request.' }, 400, secHeaders);
+        const status = cleanText(body.status, 30) as ChatUnlockStatus;
+        if (!['pending_admin', 'approved', 'declined'].includes(status)) {
+          return json({ error: 'Invalid chat unlock status.' }, 400, secHeaders);
+        }
+
+        const community = normalizeCommunityState(
+          await repo.getSettingJson<CommunityState>(SETTING_KEY_COMMUNITY, EMPTY_COMMUNITY_STATE),
+        );
+        const list = Array.isArray(community.chatUnlockRequests) ? community.chatUnlockRequests : [];
+        const row = list.find((r) => r.id === id);
+        if (!row) return json({ error: 'Chat unlock request not found.' }, 404, secHeaders);
+        row.status = status;
+        if (typeof body.adminNote === 'string') row.adminNote = cleanText(body.adminNote, 400) || undefined;
+        row.updatedAt = new Date().toISOString();
+        community.chatUnlockRequests = list;
+        await repo.saveSettingJson(SETTING_KEY_COMMUNITY, community);
+        return json({ ok: true, request: row }, 200, secHeaders);
+      }
+
+      if (method === 'PATCH' && pathname === '/api/admin/chat-payment-instructions') {
+        const auth = await authenticateRequest(request, env, repo, ['admin'], secHeaders);
+        if (auth instanceof Response) return auth;
+        const body = await readJsonBody(request);
+        if (!body) return json({ error: 'Invalid JSON request.' }, 400, secHeaders);
+        const instructions =
+          cleanText(body.instructions, 1000) || DEFAULT_CHAT_PAYMENT_INSTRUCTIONS;
+        const community = normalizeCommunityState(
+          await repo.getSettingJson<CommunityState>(SETTING_KEY_COMMUNITY, EMPTY_COMMUNITY_STATE),
+        );
+        community.chatPaymentInstructions = instructions;
+        await repo.saveSettingJson(SETTING_KEY_COMMUNITY, community);
+        return json({ ok: true, instructions }, 200, secHeaders);
       }
 
       if (method === 'POST' && /^\/api\/admin\/users\/(creator|artist)\/[^/]+\/reset-password$/.test(pathname)) {

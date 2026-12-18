@@ -18,6 +18,7 @@ import {
   Lock,
   LogOut,
   Mail,
+  MessageSquare,
   Plus,
   RefreshCw,
   Save,
@@ -36,6 +37,7 @@ import {
   ArtistProfile,
   ArtistSubmissionItem,
   CategoryItem,
+  ChatUnlockRequestItem,
   CreatorPostItem,
   CreatorProfile,
   HomepageBannerItem,
@@ -98,6 +100,7 @@ interface AdminOverviewData {
     newsletterSubscribers: number;
     totalReferrals?: number;
     pendingAffiliationWithdrawals?: number;
+    pendingChatUnlocks?: number;
   };
   artistSubmissions: ArtistSubmissionItem[];
   creatorPosts: CreatorPostItem[];
@@ -117,6 +120,8 @@ interface AdminOverviewData {
   payouts: PayoutItem[];
   withdrawalRequests: WithdrawalRequestItem[];
   affiliationWithdrawals?: AffiliationWithdrawalItem[];
+  chatUnlockRequests?: ChatUnlockRequestItem[];
+  chatPaymentInstructions?: string;
   newsletterSubscribers: NewsletterSubscriberItem[];
   collaborationRequests: Array<{
     id: string;
@@ -296,6 +301,9 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
   const [activeTab, setActiveTab] = useState<AdminTab>('artist_links');
   const [statusBanner, setStatusBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [noteInputs, setNoteInputs] = useState<Record<string, string>>({});
+  const [chatInstructionsDraft, setChatInstructionsDraft] = useState('');
+  const [chatInstructionsDirty, setChatInstructionsDirty] = useState(false);
+  const [savingChatInstructions, setSavingChatInstructions] = useState(false);
 
   const showSuccess = useCallback((text: string) => {
     setStatusBanner({ type: 'ok', text });
@@ -608,12 +616,15 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
       if (!siteConfigDirty && data.siteConfig) {
         setSiteForm(mergeLocalSiteConfig(data.siteConfig));
       }
+      if (!chatInstructionsDirty && typeof data.chatPaymentInstructions === 'string') {
+        setChatInstructionsDraft(data.chatPaymentInstructions);
+      }
     } catch {
       showError('Network error while refreshing Admin dashboard.');
     } finally {
       setLoading(false);
     }
-  }, [token, onAuthToken, siteConfigDirty, showError]);
+  }, [token, onAuthToken, siteConfigDirty, chatInstructionsDirty, showError]);
 
   useEffect(() => {
     if (!token) {
@@ -1725,6 +1736,60 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
     }
   };
 
+  const handleReviewChatUnlock = async (
+    id: string,
+    status: 'pending_admin' | 'approved' | 'declined',
+  ) => {
+    if (!token) return;
+    const res = await fetch(`/api/admin/chat-unlocks/${id}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        status,
+        adminNote: noteInputs[`chat-${id}`] ?? undefined,
+      }),
+    });
+    const data = await res.json();
+    if (res.ok) {
+      showSuccess(
+        status === 'approved'
+          ? `Approved & unlocked 2-way Paid Chat (${data.request?.referenceId || ''}).`
+          : `Updated Paid Chat request (${data.request?.referenceId || ''}) to ${status}.`,
+      );
+      fetchOverview();
+    } else {
+      showError(data.error || 'Unable to update Paid Chat unlock request.');
+    }
+  };
+
+  const handleSaveChatPaymentInstructions = async () => {
+    if (!token) return;
+    setSavingChatInstructions(true);
+    try {
+      const res = await fetch('/api/admin/chat-payment-instructions', {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ instructions: chatInstructionsDraft }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        setChatInstructionsDirty(false);
+        showSuccess('Saved official VYBZ Admin Escrow Chat Payment Instructions.');
+        fetchOverview();
+      } else {
+        showError(data.error || 'Unable to save chat escrow instructions.');
+      }
+    } finally {
+      setSavingChatInstructions(false);
+    }
+  };
+
   const handleAdminResetUserPassword = async (
     role: 'creator' | 'artist',
     id: string,
@@ -2155,12 +2220,13 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
             onClick={() => setActiveTab('withdrawals')}
             className="text-left rounded-2xl border border-[#FE2C55]/40 bg-[#120E14] p-5 hover:border-[#FE2C55] transition-colors"
           >
-            <p className="text-xs text-[#FE2C55]">Pending Withdrawals</p>
+            <p className="text-xs text-[#FE2C55]">Withdrawals &amp; Chat Escrow</p>
             <p className="mt-1.5 font-display text-3xl font-extrabold tabular-nums text-white">
-              {overview.summary.pendingWithdrawals ?? 0}
+              {(overview.summary.pendingWithdrawals ?? 0) + (overview.summary.pendingChatUnlocks ?? 0)}
             </p>
             <p className="text-xs text-white/60 mt-1 tabular-nums">
-              ${(overview.summary.pendingWithdrawalsTotalUsd ?? 0).toFixed(2)} queued (26th)
+              ${(overview.summary.pendingWithdrawalsTotalUsd ?? 0).toFixed(2)} queued ·{' '}
+              {overview.summary.pendingChatUnlocks ?? 0} chat unlocks
             </p>
           </button>
 
@@ -2202,7 +2268,7 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
               ['creator_posts', `Creator Posts (${overview.creatorPosts.length})`],
               [
                 'withdrawals',
-                `Pending Withdrawals (${(overview.withdrawalRequests || []).filter((w) => w.status === 'pending' || w.status === 'approved').length})`,
+                `Withdrawals & Chat (${(overview.withdrawalRequests || []).filter((w) => w.status === 'pending' || w.status === 'approved').length + (overview.summary.pendingChatUnlocks ?? 0)})`,
               ],
               ['site_cms', 'Edit Site, Photos & Creators'],
               ['creators', `Creators & Earnings (${overview.creators.length})`],
@@ -5731,6 +5797,152 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                       </div>
                     </div>
                   ))}
+                </div>
+              )}
+            </div>
+
+            {/* Paid Chat Membership Escrow Queue (Admin Approval unlocks 2-way messaging) */}
+            <div className="pt-6 border-t border-white/10 space-y-4">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <div>
+                  <div className="flex items-center gap-2 text-xs font-bold text-[#25F4EE]">
+                    <MessageSquare className="w-4 h-4" aria-hidden="true" />
+                    <span>Paid Chat Membership Escrow Queue</span>
+                  </div>
+                  <h3 className="font-display text-lg font-bold text-white mt-0.5">
+                    Paid Chat Unlock Requests ({(overview.chatUnlockRequests || []).length})
+                  </h3>
+                  <p className="text-xs text-white/60 mt-0.5">
+                    Members pay the creator/artist&apos;s Chat Fee directly to VYBZ Admin Escrow.
+                    Verify receipt and click <strong>Approve &amp; Unlock Chat</strong> to enable 2-way
+                    direct messaging immediately.
+                  </p>
+                </div>
+              </div>
+
+              {/* Official Admin Escrow Payment Instructions Editor */}
+              <div className="rounded-xl border border-white/10 bg-[#12141A] p-4 space-y-2.5 text-xs">
+                <label className="block font-bold text-white/85">
+                  Official Admin Escrow Payment Instructions (shown to members unlocking Paid Chat)
+                </label>
+                <textarea
+                  rows={2}
+                  value={chatInstructionsDraft}
+                  onChange={(e) => {
+                    setChatInstructionsDirty(true);
+                    setChatInstructionsDraft(e.target.value);
+                  }}
+                  placeholder="Enter M-Pesa Paybill / Till / Bank Wire / PayPal instructions where members send Paid Chat fees..."
+                  className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                />
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    disabled={savingChatInstructions}
+                    onClick={handleSaveChatPaymentInstructions}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#25F4EE] px-3.5 py-2 text-xs font-extrabold text-black hover:bg-[#52F7F2] disabled:opacity-60"
+                  >
+                    <Save className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>
+                      {savingChatInstructions ? 'Saving...' : 'Save Escrow Payment Instructions'}
+                    </span>
+                  </button>
+                </div>
+              </div>
+
+              {(!overview.chatUnlockRequests || overview.chatUnlockRequests.length === 0) ? (
+                <p className="text-xs text-white/55">
+                  No paid chat unlock requests submitted yet.
+                </p>
+              ) : (
+                <div className="divide-y divide-white/10">
+                  {overview.chatUnlockRequests.map((reqItem) => {
+                    const targetAccount =
+                      overview.creators.find((c) => c.id === reqItem.targetUserId) ||
+                      overview.artists.find((a) => a.id === reqItem.targetUserId);
+                    return (
+                      <div
+                        key={reqItem.id}
+                        className="py-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4 text-xs"
+                      >
+                        <div className="space-y-1.5">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono text-white/50">{reqItem.referenceId}</span>
+                            <span>·</span>
+                            <span className="font-bold text-white">{reqItem.requesterName}</span>
+                            <span className="text-white/60">({reqItem.requesterRole}) wants to chat with</span>
+                            <span className="font-bold text-[#25F4EE]">{reqItem.targetName}</span>
+                            <span className="text-white/60">({reqItem.targetRole})</span>
+                            <span>·</span>
+                            <span
+                              className={`font-bold ${
+                                reqItem.status === 'approved'
+                                  ? 'text-emerald-400'
+                                  : reqItem.status === 'declined'
+                                    ? 'text-[#FE2C55]'
+                                    : 'text-amber-300'
+                              }`}
+                            >
+                              {reqItem.status === 'pending_admin'
+                                ? 'Pending Admin Confirmation'
+                                : reqItem.status}
+                            </span>
+                          </div>
+                          <p className="text-white/80 font-mono">
+                            Sender ({reqItem.method}):{' '}
+                            {reqItem.method === 'mpesa'
+                              ? `${reqItem.paymentDetails.mpesaFullName || ''} · ${reqItem.paymentDetails.mpesaPhone || ''} (${reqItem.paymentDetails.mpesaNetwork || ''})`
+                              : reqItem.method === 'wire_transfer'
+                                ? `${reqItem.paymentDetails.bankAccountName || ''} · ${reqItem.paymentDetails.bankName || ''} · ${reqItem.paymentDetails.bankAccountNumber || ''}`
+                                : `${reqItem.paymentDetails.paypalAccountName || ''} (${reqItem.paymentDetails.paypalEmail || ''})`}
+                            {reqItem.transactionRef ? ` · Receipt: ${reqItem.transactionRef}` : ''}
+                          </p>
+                          {reqItem.payerNote && (
+                            <p className="text-white/60">Payer note: {reqItem.payerNote}</p>
+                          )}
+                          {targetAccount?.chatPayoutDetails && (
+                            <p className="text-emerald-300/90 font-mono">
+                              Target payout info (Admin-only):{' '}
+                              {targetAccount.chatPayoutMethod || 'Account'} —{' '}
+                              {targetAccount.chatPayoutDetails}
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="flex flex-col sm:flex-row sm:items-center gap-2 shrink-0">
+                          <span className="font-mono text-lg font-extrabold text-[#25F4EE] mr-2">
+                            ${reqItem.amountUsd.toFixed(2)}
+                          </span>
+                          <input
+                            type="text"
+                            placeholder="Admin note"
+                            value={noteInputs[`chat-${reqItem.id}`] ?? reqItem.adminNote ?? ''}
+                            onChange={(e) =>
+                              setNoteInputs({
+                                ...noteInputs,
+                                [`chat-${reqItem.id}`]: e.target.value,
+                              })
+                            }
+                            className="w-36 rounded-lg border border-white/15 bg-[#12141A] px-2.5 py-1.5 text-white"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => handleReviewChatUnlock(reqItem.id, 'approved')}
+                            className="rounded-lg bg-emerald-500 px-3 py-1.5 font-extrabold text-black hover:bg-emerald-400"
+                          >
+                            Approve &amp; Unlock Chat
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleReviewChatUnlock(reqItem.id, 'declined')}
+                            className="rounded-lg border border-[#FE2C55]/50 px-2.5 py-1.5 font-bold text-[#FE2C55]"
+                          >
+                            Decline
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>

@@ -99,6 +99,10 @@ export interface CreatorProfile {
   photoUrl?: string;
   handle?: string;
   referralCode?: string;
+  chatAccessMode?: 'free' | 'paid';
+  chatFeeUsd?: number;
+  chatPayoutMethod?: string;
+  chatPayoutDetails?: string;
   paidOutUsd: number;
   manualAdjustmentUsd: number;
   accountStatus: 'active' | 'suspended';
@@ -179,6 +183,10 @@ export interface ArtistProfile {
   bio?: string;
   handle?: string;
   referralCode?: string;
+  chatAccessMode?: 'free' | 'paid';
+  chatFeeUsd?: number;
+  chatPayoutMethod?: string;
+  chatPayoutDetails?: string;
   accountStatus: 'active' | 'suspended';
   adminDashboardNote?: string;
   createdAt: string;
@@ -409,7 +417,30 @@ export interface CommunityUserSummary {
   postsCount: number;
   isFollowing: boolean;
   referralCode: string;
+  chatAccessMode: 'free' | 'paid';
+  chatFeeUsd: number;
+  chatUnlockStatus?: 'unlocked' | 'payment_required' | 'pending_admin';
   createdAt: string;
+}
+
+export interface ChatUnlockRequestItem {
+  id: string;
+  referenceId: string;
+  requesterId: string;
+  requesterRole: 'creator' | 'artist';
+  requesterName: string;
+  targetUserId: string;
+  targetRole: 'creator' | 'artist';
+  targetName: string;
+  amountUsd: number;
+  method: WithdrawalMethod;
+  paymentDetails: WithdrawalPaymentDetails;
+  transactionRef?: string;
+  payerNote?: string;
+  status: 'pending_admin' | 'approved' | 'declined';
+  adminNote?: string;
+  createdAt: string;
+  updatedAt?: string;
 }
 
 export interface CommunityUserContentItem {

@@ -49,6 +49,9 @@ import { SupabaseRepo } from './supabaseRepo.js';
 import {
   AffiliationState,
   AffiliationWithdrawalRecord,
+  ChatAccessMode,
+  ChatUnlockRequestRecord,
+  ChatUnlockStatus,
   CommunityState,
   PasswordResetRecord,
 } from './dbTypes.js';
@@ -56,7 +59,11 @@ import {
   buildAffiliationDashboard,
   buildCommunityUserDetail,
   buildCommunityUsersList,
+  clearThreadFromCommunity,
   createAffWithdrawalRecord,
+  createChatUnlockRequestRecord,
+  DEFAULT_CHAT_PAYMENT_INSTRUCTIONS,
+  deleteMessageFromCommunity,
   EMPTY_AFFILIATION_STATE,
   EMPTY_COMMUNITY_STATE,
   enrichArtistProfile,
@@ -64,6 +71,7 @@ import {
   findCommunityUserAccount,
   findReferrerByCode,
   generateSixDigitCode,
+  getChatPairAccess,
   getDirectMessageThreads,
   hashPasswordResetCode,
   normalizeAffiliationState,
@@ -314,14 +322,17 @@ export async function getPersistenceDiagnostics() {
 
 // Register server-side session validation (token revocation & suspended account blocking)
 registerSessionValidator(async (payload) => {
+  const repo = await getRepo();
   if (payload.role === 'admin') {
-    const repo = await getRepo();
     const cred = repo ? await repo.getAdminCredential() : readLocalDb().adminCredential;
     const currentVer = cred?.tokenVersion || 1;
     if (typeof payload.ver === 'number' && payload.ver !== currentVer) {
       return false;
     }
     return true;
+  }
+  if (repo && (payload.role === 'creator' || payload.role === 'artist')) {
+    return repo.getAuthUserStatus(payload.role, payload.sub);
   }
   const db = await readDb();
   if (payload.role === 'creator') {
@@ -334,6 +345,14 @@ registerSessionValidator(async (payload) => {
   }
   return false;
 });
+
+async function readCommunityDb(): Promise<DatabaseSchema> {
+  const repo = await getRepo();
+  if (repo) {
+    return repo.readCommunityTables();
+  }
+  return readLocalDb();
+}
 
 export async function logSecurityEvent(entry: Omit<SecurityAuditLogRecord, 'id' | 'createdAt'>): Promise<void> {
   try {
@@ -909,6 +928,10 @@ export async function updateCreatorProfile(
     profileLinks?: string;
     payoutMethod?: string;
     payoutDetails?: string;
+    chatAccessMode?: ChatAccessMode;
+    chatFeeUsd?: number;
+    chatPayoutMethod?: string;
+    chatPayoutDetails?: string;
     photoDataUrl?: string;
   },
 ) {
@@ -964,6 +987,19 @@ export async function updateCreatorProfile(
 
   const community = await getCommunityState();
   const prevMeta = community.profilesMeta[creatorId] || {};
+  const nextFee =
+    updates.chatFeeUsd !== undefined && Number.isFinite(updates.chatFeeUsd)
+      ? Math.max(0, Math.min(5000, Number(updates.chatFeeUsd.toFixed(2))))
+      : prevMeta.chatFeeUsd || 0;
+  const nextMode: ChatAccessMode =
+    updates.chatAccessMode !== undefined
+      ? updates.chatAccessMode === 'paid' && nextFee > 0
+        ? 'paid'
+        : 'free'
+      : prevMeta.chatAccessMode === 'paid' && nextFee > 0
+        ? 'paid'
+        : 'free';
+
   community.profilesMeta[creatorId] = {
     ...prevMeta,
     handle:
@@ -973,6 +1009,12 @@ export async function updateCreatorProfile(
     bio: updates.bio !== undefined ? updates.bio : prevMeta.bio ?? updatedRecord.bio,
     photoUrl: uploadedPhoto.publicUrl || prevMeta.photoUrl || updatedRecord.photoUrl,
     photoAssetId: uploadedPhoto.assetId || prevMeta.photoAssetId || updatedRecord.photoAssetId,
+    chatAccessMode: nextMode,
+    chatFeeUsd: nextMode === 'paid' ? nextFee : 0,
+    chatPayoutMethod:
+      updates.chatPayoutMethod !== undefined ? updates.chatPayoutMethod : prevMeta.chatPayoutMethod,
+    chatPayoutDetails:
+      updates.chatPayoutDetails !== undefined ? updates.chatPayoutDetails : prevMeta.chatPayoutDetails,
   };
   await saveCommunityState(community);
 
@@ -1032,7 +1074,11 @@ export async function createCreatorPost(input: {
 }
 
 export async function getCreatorDashboardData(creatorId: string) {
-  const db = await readDb();
+  const repo = await getRepo();
+  const [db, community] = await Promise.all([
+    repo ? repo.readCreatorDashboardTables() : Promise.resolve(readLocalDb()),
+    getCommunityState(),
+  ]);
   const account = db.creator_accounts.find((c) => c.id === creatorId);
   if (!account) return null;
 
@@ -1054,8 +1100,6 @@ export async function getCreatorDashboardData(creatorId: string) {
   const withdrawals = db.withdrawal_requests
     .filter((w) => w.creatorId === creatorId)
     .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
-
-  const community = await getCommunityState();
 
   return {
     profile: enrichCreatorProfile(
@@ -1270,6 +1314,10 @@ export async function updateArtistProfile(
     socialLinks?: string;
     bio?: string;
     handle?: string;
+    chatAccessMode?: ChatAccessMode;
+    chatFeeUsd?: number;
+    chatPayoutMethod?: string;
+    chatPayoutDetails?: string;
     photoDataUrl?: string;
   },
 ) {
@@ -1306,6 +1354,19 @@ export async function updateArtistProfile(
 
   const community = await getCommunityState();
   const prevMeta = community.profilesMeta[artistId] || {};
+  const nextFee =
+    updates.chatFeeUsd !== undefined && Number.isFinite(updates.chatFeeUsd)
+      ? Math.max(0, Math.min(5000, Number(updates.chatFeeUsd.toFixed(2))))
+      : prevMeta.chatFeeUsd || 0;
+  const nextMode: ChatAccessMode =
+    updates.chatAccessMode !== undefined
+      ? updates.chatAccessMode === 'paid' && nextFee > 0
+        ? 'paid'
+        : 'free'
+      : prevMeta.chatAccessMode === 'paid' && nextFee > 0
+        ? 'paid'
+        : 'free';
+
   community.profilesMeta[artistId] = {
     ...prevMeta,
     handle:
@@ -1315,6 +1376,12 @@ export async function updateArtistProfile(
     bio: updates.bio !== undefined ? updates.bio : prevMeta.bio || '',
     photoUrl: uploadedPhoto.publicUrl || prevMeta.photoUrl,
     photoAssetId: uploadedPhoto.assetId || prevMeta.photoAssetId,
+    chatAccessMode: nextMode,
+    chatFeeUsd: nextMode === 'paid' ? nextFee : 0,
+    chatPayoutMethod:
+      updates.chatPayoutMethod !== undefined ? updates.chatPayoutMethod : prevMeta.chatPayoutMethod,
+    chatPayoutDetails:
+      updates.chatPayoutDetails !== undefined ? updates.chatPayoutDetails : prevMeta.chatPayoutDetails,
   };
   await saveCommunityState(community);
 
@@ -1329,7 +1396,7 @@ export async function createArtistSubmission(input: {
   objective: string;
   notes: string;
 }) {
-  const db = await readDb();
+  const db = await readCommunityDb();
   const artist = db.artist_accounts.find((a) => a.id === input.artistId);
   if (!artist) {
     throw new Error('Artist account not found.');
@@ -1369,7 +1436,11 @@ export async function createArtistSubmission(input: {
 }
 
 export async function getArtistDashboardData(artistId: string) {
-  const db = await readDb();
+  const repo = await getRepo();
+  const [db, community] = await Promise.all([
+    repo ? repo.readArtistDashboardTables() : Promise.resolve(readLocalDb()),
+    getCommunityState(),
+  ]);
   const artist = db.artist_accounts.find((a) => a.id === artistId);
   if (!artist) return null;
 
@@ -1382,7 +1453,6 @@ export async function getArtistDashboardData(artistId: string) {
     }));
 
   const totalLiveViews = submissions.reduce((acc, s) => acc + s.liveViews, 0);
-  const community = await getCommunityState();
 
   return {
     profile: enrichArtistProfile(artist, community),
@@ -1463,6 +1533,10 @@ export async function getAdminOverviewData() {
   const affiliationWithdrawals = affiliation.withdrawals
     .slice()
     .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+  const chatUnlockRequests = (community.chatUnlockRequests || [])
+    .slice()
+    .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+  const pendingChatUnlocks = chatUnlockRequests.filter((r) => r.status === 'pending_admin').length;
   const pendingWithdrawalsCount =
     withdrawalRequests.filter((w) => w.status === 'pending' || w.status === 'approved').length +
     affiliationWithdrawals.filter((w) => w.status === 'pending' || w.status === 'approved').length;
@@ -1510,6 +1584,7 @@ export async function getAdminOverviewData() {
       pendingAffiliationWithdrawals: affiliationWithdrawals.filter(
         (w) => w.status === 'pending' || w.status === 'approved',
       ).length,
+      pendingChatUnlocks,
       collaborationRequests: db.collaboration_requests.length,
       partnerInquiries: db.industry_partners.length,
       sponsorInquiries: db.sponsorship_inquiries.length,
@@ -1524,6 +1599,8 @@ export async function getAdminOverviewData() {
     payouts: db.payouts.slice().sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)),
     withdrawalRequests,
     affiliationWithdrawals,
+    chatUnlockRequests,
+    chatPaymentInstructions: community.chatPaymentInstructions || DEFAULT_CHAT_PAYMENT_INSTRUCTIONS,
     collaborationRequests: db.collaboration_requests.slice().reverse(),
     industryPartners: db.industry_partners.slice().reverse(),
     sponsorshipInquiries: db.sponsorship_inquiries.slice().reverse(),
@@ -3006,12 +3083,12 @@ export async function createContactMessage(input: {
 // ---------- COMMUNITY (TIKTOK PROFILES, FOLLOW, CHAT), AFFILIATION & PASSWORD RESET ----------
 
 export async function getCommunityUsers(viewerId?: string, query?: string) {
-  const [db, community] = await Promise.all([readDb(), getCommunityState()]);
+  const [db, community] = await Promise.all([readCommunityDb(), getCommunityState()]);
   return buildCommunityUsersList(db, community, viewerId, query);
 }
 
 export async function getCommunityUserProfile(targetId: string, viewerId?: string) {
-  const [db, community] = await Promise.all([readDb(), getCommunityState()]);
+  const [db, community] = await Promise.all([readCommunityDb(), getCommunityState()]);
   return buildCommunityUserDetail(db, community, targetId, viewerId);
 }
 
@@ -3019,7 +3096,7 @@ export async function toggleCommunityFollow(followerId: string, targetId: string
   if (!followerId || !targetId || followerId === targetId) {
     throw new Error('You cannot follow your own account.');
   }
-  const [db, community] = await Promise.all([readDb(), getCommunityState()]);
+  const [db, community] = await Promise.all([readCommunityDb(), getCommunityState()]);
   const target = findCommunityUserAccount(db, targetId);
   if (!target) {
     throw new Error('User profile not found.');
@@ -3048,12 +3125,12 @@ export async function toggleCommunityFollow(followerId: string, targetId: string
 }
 
 export async function getUserMessageThreads(viewerId: string) {
-  const [db, community] = await Promise.all([readDb(), getCommunityState()]);
+  const [db, community] = await Promise.all([readCommunityDb(), getCommunityState()]);
   return getDirectMessageThreads(db, community, viewerId);
 }
 
 export async function getUserThreadWithPeer(viewerId: string, peerId: string) {
-  const [db, community] = await Promise.all([readDb(), getCommunityState()]);
+  const [db, community] = await Promise.all([readCommunityDb(), getCommunityState()]);
   const detail = buildCommunityUserDetail(db, community, peerId, viewerId);
   if (!detail) return null;
 
@@ -3083,7 +3160,8 @@ export async function getUserThreadWithPeer(viewerId: string, peerId: string) {
     await saveCommunityState(community);
   }
 
-  return { peer: detail.user, messages };
+  const chatAccess = getChatPairAccess(community, viewerId, peerId);
+  return { peer: detail.user, messages, chatAccess };
 }
 
 export async function sendUserDirectMessage(senderId: string, recipientId: string, text: string) {
@@ -3095,11 +3173,23 @@ export async function sendUserDirectMessage(senderId: string, recipientId: strin
     throw new Error('Message text cannot be empty.');
   }
 
-  const [db, community] = await Promise.all([readDb(), getCommunityState()]);
+  const [db, community] = await Promise.all([readCommunityDb(), getCommunityState()]);
   const sender = findCommunityUserAccount(db, senderId);
   const recipient = findCommunityUserAccount(db, recipientId);
   if (!sender || !recipient) {
     throw new Error('Recipient account not found.');
+  }
+
+  const chatAccess = getChatPairAccess(community, senderId, recipientId);
+  if (!chatAccess.allowed) {
+    const err = new Error(
+      chatAccess.status === 'pending_admin'
+        ? `Your chat membership payment ($${chatAccess.feeUsd.toFixed(2)}) for ${recipient.stageName} is pending Admin confirmation.`
+        : `${recipient.stageName} requires a $${chatAccess.feeUsd.toFixed(2)} Chat Membership fee paid through VYBZ Admin Escrow before messaging.`,
+    ) as Error & { statusCode?: number; chatAccess?: typeof chatAccess };
+    err.statusCode = 402;
+    err.chatAccess = chatAccess;
+    throw err;
   }
 
   const msg = {
@@ -3118,8 +3208,107 @@ export async function sendUserDirectMessage(senderId: string, recipientId: strin
   return msg;
 }
 
+export async function deleteUserDirectMessage(actorId: string, messageId: string) {
+  const community = await getCommunityState();
+  const { deleted } = deleteMessageFromCommunity(community, actorId, messageId);
+  if (!deleted) return false;
+  await saveCommunityState(community);
+  return true;
+}
+
+export async function clearUserMessageThread(actorId: string, peerId: string) {
+  const community = await getCommunityState();
+  const { removedCount } = clearThreadFromCommunity(community, actorId, peerId);
+  if (removedCount > 0) {
+    await saveCommunityState(community);
+  }
+  return { removedCount };
+}
+
+export async function getChatPaymentInfo(viewerId?: string, targetUserId?: string) {
+  const community = await getCommunityState();
+  const instructions = community.chatPaymentInstructions || DEFAULT_CHAT_PAYMENT_INSTRUCTIONS;
+  const pairAccess =
+    viewerId && targetUserId ? getChatPairAccess(community, viewerId, targetUserId) : null;
+  const myRequests = viewerId
+    ? (community.chatUnlockRequests || []).filter((r) => r.requesterId === viewerId)
+    : [];
+  return { instructions, pairAccess, myRequests };
+}
+
+export async function submitChatUnlockPayment(input: {
+  requesterId: string;
+  targetUserId: string;
+  method: WithdrawalMethod;
+  paymentDetails: WithdrawalPaymentDetails;
+  transactionRef?: string;
+  payerNote?: string;
+}): Promise<ChatUnlockRequestRecord> {
+  const [db, community] = await Promise.all([readCommunityDb(), getCommunityState()]);
+  const requester = findCommunityUserAccount(db, input.requesterId);
+  const target = findCommunityUserAccount(db, input.targetUserId);
+  if (!requester || !target) {
+    throw new Error('Member account not found or suspended.');
+  }
+  if (requester.id === target.id) {
+    throw new Error('You do not need to unlock chat with yourself.');
+  }
+  const access = getChatPairAccess(community, requester.id, target.id);
+  if (access.allowed) {
+    throw new Error('Chat with this member is already unlocked.');
+  }
+  if (access.status === 'pending_admin') {
+    throw new Error('You already have a pending chat membership payment awaiting Admin approval.');
+  }
+
+  const record = createChatUnlockRequestRecord({
+    requesterId: requester.id,
+    requesterRole: requester.role,
+    requesterName: requester.stageName,
+    targetUserId: target.id,
+    targetRole: target.role,
+    targetName: target.stageName,
+    amountUsd: access.feeUsd,
+    method: input.method,
+    paymentDetails: input.paymentDetails,
+    transactionRef: input.transactionRef,
+    payerNote: input.payerNote,
+  });
+
+  if (!Array.isArray(community.chatUnlockRequests)) {
+    community.chatUnlockRequests = [];
+  }
+  community.chatUnlockRequests.push(record);
+  await saveCommunityState(community);
+  return record;
+}
+
+export async function reviewChatUnlockRequest(
+  id: string,
+  decision: { status: ChatUnlockStatus; adminNote?: string },
+): Promise<ChatUnlockRequestRecord | null> {
+  const community = await getCommunityState();
+  const list = Array.isArray(community.chatUnlockRequests) ? community.chatUnlockRequests : [];
+  const row = list.find((r) => r.id === id);
+  if (!row) return null;
+  row.status = decision.status;
+  if (decision.adminNote !== undefined) row.adminNote = decision.adminNote || undefined;
+  row.updatedAt = new Date().toISOString();
+  community.chatUnlockRequests = list;
+  await saveCommunityState(community);
+  return row;
+}
+
+export async function updateChatPaymentInstructions(instructions: string) {
+  const community = await getCommunityState();
+  community.chatPaymentInstructions =
+    instructions.trim() || DEFAULT_CHAT_PAYMENT_INSTRUCTIONS;
+  await saveCommunityState(community);
+  return community.chatPaymentInstructions;
+}
+
 export async function getUserAffiliationDashboard(userId: string) {
-  const [db, affiliation] = await Promise.all([readDb(), getAffiliationState()]);
+  const [db, affiliation] = await Promise.all([readCommunityDb(), getAffiliationState()]);
   const account = findCommunityUserAccount(db, userId);
   if (!account) return null;
   return buildAffiliationDashboard(db, affiliation, userId, account.referenceId);

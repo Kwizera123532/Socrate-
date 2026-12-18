@@ -2,23 +2,39 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Camera,
   Check,
+  ChevronDown,
+  Compass,
   Copy,
   Edit3,
   ExternalLink,
   Gift,
+  Heart,
+  Home,
+  Inbox,
   Landmark,
+  Lock,
   LogOut,
   MessageCircle,
+  Moon,
+  Plus,
+  QrCode,
   RefreshCw,
   Search,
   Send,
+  ShieldCheck,
   Smartphone,
+  Sun,
+  Trash2,
+  User,
   UserCheck,
   UserPlus,
   Users,
+  Video,
   Wallet,
   X,
 } from 'lucide-react';
+import { fetchJsonSafe } from '../lib/safeFetch';
+import { useVybzTheme } from '../lib/theme';
 import {
   AffiliationDashboardData,
   CommunityUserDetail,
@@ -27,6 +43,13 @@ import {
   DirectMessageThreadSummary,
   WithdrawalMethod,
 } from '../types/platform';
+
+function formatCompactCount(val: number): string {
+  if (!Number.isFinite(val) || val <= 0) return '0';
+  if (val >= 1_000_000) return `${(val / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
+  if (val >= 1_000) return `${(val / 1_000).toFixed(1).replace(/\.0$/, '')}K`;
+  return String(val);
+}
 
 interface TikTokProfileHeaderProps {
   role: 'creator' | 'artist';
@@ -41,12 +64,18 @@ interface TikTokProfileHeaderProps {
   followingCount: number;
   followersCount: number;
   totalViews: number;
+  chatAccessMode?: 'free' | 'paid';
+  chatFeeUsd?: number;
   syncing?: boolean;
   onSync: () => void;
   onSignOut: () => void;
   onToggleEdit: () => void;
   editing: boolean;
   onUploadPhoto: (dataUrl: string) => Promise<void>;
+  onOpenDiscover?: () => void;
+  onOpenMonetization?: () => void;
+  onOpenSubmit?: () => void;
+  onOpenChatSettings?: () => void;
 }
 
 export function TikTokProfileHeader({
@@ -62,17 +91,24 @@ export function TikTokProfileHeader({
   followingCount,
   followersCount,
   totalViews,
+  chatAccessMode = 'free',
+  chatFeeUsd = 0,
   syncing,
   onSync,
   onSignOut,
   onToggleEdit,
   editing,
   onUploadPhoto,
+  onOpenDiscover,
+  onOpenMonetization,
+  onOpenSubmit,
+  onOpenChatSettings,
 }: TikTokProfileHeaderProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [photoError, setPhotoError] = useState<string | null>(null);
   const [copiedInvite, setCopiedInvite] = useState(false);
+  const { theme, toggleTheme } = useVybzTheme();
 
   const normalizedHandle = handle.startsWith('@') ? handle : `@${handle}`;
   const inviteUrl =
@@ -120,155 +156,722 @@ export function TikTokProfileHeader({
   };
 
   return (
-    <div className="rounded-3xl border border-white/15 bg-gradient-to-b from-[#0E1017] to-[#08090D] p-6 sm:p-8">
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
-        <div className="flex flex-col sm:flex-row sm:items-center gap-5 sm:gap-6">
-          {/* Circular TikTok-style Official Profile Photo */}
-          <div className="relative w-24 h-24 sm:w-28 sm:h-28 shrink-0">
-            {photoUrl ? (
-              <img
-                src={photoUrl}
-                alt={displayName}
-                className="w-full h-full rounded-full object-cover border-2 border-[#25F4EE] shadow-[0_0_24px_rgba(37,244,238,0.22)]"
-              />
-            ) : (
-              <div className="w-full h-full rounded-full bg-[#161922] border-2 border-[#25F4EE]/60 flex items-center justify-center font-display text-3xl font-extrabold text-[#25F4EE]">
-                {(displayName || 'VY').slice(0, 2).toUpperCase()}
-              </div>
-            )}
-            <button
-              type="button"
-              disabled={uploadingPhoto}
-              onClick={() => fileInputRef.current?.click()}
-              aria-label="Upload official profile photo"
-              title="Upload official profile photo"
-              className="absolute bottom-0 right-0 w-9 h-9 rounded-full bg-[#25F4EE] text-black flex items-center justify-center border-2 border-[#08090D] hover:bg-[#52F7F2] disabled:opacity-60 transition-colors"
-            >
-              <Camera className="w-4 h-4" aria-hidden="true" />
-            </button>
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="image/jpeg,image/png,image/webp"
-              onChange={handleFileChange}
-              className="sr-only"
-            />
-          </div>
-
-          {/* Identity & Bio */}
-          <div className="space-y-2 min-w-0">
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              <span className="inline-flex items-center gap-1 font-bold text-[#25F4EE]">
-                <UserCheck className="w-3.5 h-3.5" aria-hidden="true" />
-                {role === 'creator' ? 'Verified Creator' : 'Verified Artist'}
-              </span>
-              <span className="text-white/35" aria-hidden="true">
-                ·
-              </span>
-              <span className="font-mono text-white/60">{referenceId}</span>
-              {country && (
-                <>
-                  <span className="text-white/35" aria-hidden="true">
-                    ·
-                  </span>
-                  <span className="text-white/65">{country}</span>
-                </>
-              )}
-            </div>
-
-            <div>
-              <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-white truncate">
-                {displayName}
-              </h1>
-              <p className="text-sm font-mono text-[#25F4EE]">{normalizedHandle}</p>
-              {fullName && fullName !== displayName && (
-                <p className="text-xs text-white/55 mt-0.5">{fullName}</p>
-              )}
-            </div>
-
-            {bio ? (
-              <p className="text-sm text-white/80 max-w-2xl leading-relaxed">{bio}</p>
-            ) : (
-              <p className="text-xs text-white/45 italic">
-                Add a short bio and profile photo via Edit Profile so creators &amp; artists recognize you.
-              </p>
-            )}
-
-            {/* TikTok 3-column engagement metrics */}
-            <div className="pt-2 flex flex-wrap items-center gap-6 sm:gap-8">
-              <div>
-                <span className="font-display text-lg font-extrabold tabular-nums text-white">
-                  {followingCount.toLocaleString()}
-                </span>
-                <span className="ml-1.5 text-xs text-white/55">Following</span>
-              </div>
-              <div>
-                <span className="font-display text-lg font-extrabold tabular-nums text-white">
-                  {followersCount.toLocaleString()}
-                </span>
-                <span className="ml-1.5 text-xs text-white/55">Followers</span>
-              </div>
-              <div>
-                <span className="font-display text-lg font-extrabold tabular-nums text-[#25F4EE]">
-                  {totalViews.toLocaleString()}
-                </span>
-                <span className="ml-1.5 text-xs text-white/55">Views</span>
-              </div>
-            </div>
-          </div>
+    <div className="rounded-3xl border border-black/10 dark:border-white/15 bg-white dark:bg-[#0B0C10] px-4 sm:px-8 pt-4 pb-6 shadow-sm dark:shadow-none">
+      {/* Top TikTok Utility Row (Add Friends left, Theme Toggle / Views Counter / Sync / Sign Out right) */}
+      <div className="flex items-center justify-between gap-2 pb-3">
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={onOpenDiscover}
+            title="Find & follow creators/artists"
+            aria-label="Find creators and artists"
+            className="inline-flex items-center justify-center w-9 h-9 rounded-full hover:bg-black/5 dark:hover:bg-white/10 text-[#0F1115] dark:text-white transition-colors"
+          >
+            <UserPlus className="w-5 h-5" aria-hidden="true" />
+          </button>
+          <span className="hidden sm:inline-flex items-center gap-1 text-[11px] font-mono text-black/55 dark:text-white/55">
+            <UserCheck className="w-3.5 h-3.5 text-[#25F4EE]" aria-hidden="true" />
+            {role === 'creator' ? 'Creator' : 'Artist'} · {referenceId}
+          </span>
         </div>
 
-        {/* Actions */}
-        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2">
+          {/* Compact Avatar + Live Views Counter Pill matching TikTok top-right */}
+          <div
+            title="Live approved views"
+            className="hidden xs:inline-flex items-center gap-1.5 rounded-full bg-[#F1F1F2] dark:bg-[#1A1C23] pl-1 pr-2.5 py-0.5 border border-black/5 dark:border-white/10"
+          >
+            {photoUrl ? (
+              <img src={photoUrl} alt="" className="w-5 h-5 rounded-full object-cover" />
+            ) : (
+              <span className="w-5 h-5 rounded-full bg-[#25F4EE] text-black text-[9px] font-extrabold flex items-center justify-center">
+                {(displayName || 'VY').slice(0, 2).toUpperCase()}
+              </span>
+            )}
+            <span className="text-xs font-bold tabular-nums text-[#0F1115] dark:text-white">
+              {formatCompactCount(totalViews)}
+            </span>
+          </div>
+
+          <button
+            type="button"
+            onClick={toggleTheme}
+            aria-label={theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+            title={theme === 'dark' ? 'Light Mode' : 'Dark Mode'}
+            className="inline-flex items-center gap-1 rounded-full bg-[#F1F1F2] dark:bg-[#1A1C23] px-2.5 py-1.5 text-xs font-semibold text-[#0F1115] dark:text-white hover:bg-black/10 dark:hover:bg-white/15 transition-colors"
+          >
+            {theme === 'dark' ? (
+              <Sun className="w-3.5 h-3.5 text-amber-400" aria-hidden="true" />
+            ) : (
+              <Moon className="w-3.5 h-3.5 text-[#0F1115]" aria-hidden="true" />
+            )}
+            <span className="hidden sm:inline">{theme === 'dark' ? 'Light' : 'Dark'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onSync}
+            aria-label="Sync live stats"
+            title="Refresh live counts"
+            className="inline-flex items-center justify-center w-9 h-9 rounded-full hover:bg-black/5 dark:hover:bg-white/10 text-[#0F1115] dark:text-white transition-colors"
+          >
+            <RefreshCw className={`w-4 h-4 ${syncing ? 'animate-spin' : ''}`} aria-hidden="true" />
+          </button>
+
+          <button
+            type="button"
+            onClick={onSignOut}
+            aria-label="Sign out"
+            title="Sign Out"
+            className="inline-flex items-center gap-1 rounded-full px-2.5 py-1.5 text-xs font-semibold text-[#FE2C55] hover:bg-[#FE2C55]/10 transition-colors"
+          >
+            <LogOut className="w-4 h-4" aria-hidden="true" />
+            <span className="hidden sm:inline">Sign Out</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Centered TikTok Profile Identity */}
+      <div className="flex flex-col items-center text-center pt-1">
+        {/* Circular Avatar + Cyan + Button */}
+        <div className="relative w-24 h-24 sm:w-28 sm:h-28">
+          {photoUrl ? (
+            <img
+              src={photoUrl}
+              alt={displayName}
+              className="w-full h-full rounded-full object-cover border border-black/10 dark:border-white/20 shadow-md"
+            />
+          ) : (
+            <div className="w-full h-full rounded-full bg-[#F1F1F2] dark:bg-[#161922] border border-black/10 dark:border-white/15 flex items-center justify-center font-display text-3xl font-extrabold text-[#0F1115] dark:text-[#25F4EE]">
+              {(displayName || 'VY').slice(0, 2).toUpperCase()}
+            </div>
+          )}
+          <button
+            type="button"
+            disabled={uploadingPhoto}
+            onClick={() => fileInputRef.current?.click()}
+            aria-label="Upload official profile photo"
+            title="Upload profile photo"
+            className="absolute bottom-0 right-0 w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-[#25F4EE] text-black flex items-center justify-center border-2 border-white dark:border-[#0B0C10] hover:bg-[#52F7F2] disabled:opacity-60 shadow-sm transition-colors"
+          >
+            {uploadingPhoto ? (
+              <Camera className="w-3.5 h-3.5 animate-pulse" aria-hidden="true" />
+            ) : (
+              <Plus className="w-4 h-4 stroke-[2.75]" aria-hidden="true" />
+            )}
+          </button>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/jpeg,image/png,image/webp"
+            onChange={handleFileChange}
+            className="sr-only"
+          />
+        </div>
+
+        {/* Name + Chevron + Edit Pill + QR / Invite Copy */}
+        <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+          <h1 className="font-display text-xl sm:text-2xl font-extrabold text-[#0F1115] dark:text-white inline-flex items-center gap-1">
+            <span>{displayName}</span>
+            <ChevronDown className="w-4 h-4 text-black/50 dark:text-white/50" aria-hidden="true" />
+          </h1>
+          <button
+            type="button"
+            onClick={onToggleEdit}
+            className={`rounded-md px-3 py-1 text-xs font-bold transition-colors ${
+              editing
+                ? 'bg-[#0F1115] text-white dark:bg-[#25F4EE] dark:text-black'
+                : 'bg-[#F1F1F2] text-[#0F1115] hover:bg-black/10 dark:bg-[#1E2028] dark:text-white dark:hover:bg-white/15'
+            }`}
+          >
+            {editing ? 'Close' : 'Edit'}
+          </button>
           {inviteUrl && (
             <button
               type="button"
               onClick={handleCopyInvite}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#25F4EE]/40 bg-[#25F4EE]/10 px-3.5 py-2 text-xs font-bold text-[#25F4EE] hover:bg-[#25F4EE]/20 transition-colors"
+              title={copiedInvite ? 'Invite link copied!' : 'Copy referral invite link'}
+              aria-label="Copy referral invite link"
+              className="rounded-md bg-[#F1F1F2] dark:bg-[#1E2028] p-1.5 text-[#0F1115] dark:text-white hover:bg-black/10 dark:hover:bg-white/15 transition-colors"
             >
               {copiedInvite ? (
-                <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                <Check className="w-4 h-4 text-emerald-600 dark:text-[#25F4EE]" aria-hidden="true" />
               ) : (
-                <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                <QrCode className="w-4 h-4" aria-hidden="true" />
               )}
-              <span>{copiedInvite ? 'Invite Copied' : 'Invite Link'}</span>
             </button>
           )}
+        </div>
+
+        {/* @handle + country + Chat Access Pill */}
+        <p className="mt-1 text-xs font-mono text-black/55 dark:text-white/60">
+          {normalizedHandle}
+          {fullName && fullName !== displayName ? ` · ${fullName}` : ''}
+          {country ? ` · ${country}` : ''}
+        </p>
+
+        {/* TikTok 3-Column Metrics */}
+        <div className="mt-4 grid grid-cols-3 gap-6 sm:gap-10 w-full max-w-xs">
+          <div>
+            <p className="font-display text-lg sm:text-xl font-extrabold tabular-nums text-[#0F1115] dark:text-white">
+              {formatCompactCount(followingCount)}
+            </p>
+            <p className="text-[11px] text-black/55 dark:text-white/55">Following</p>
+          </div>
+          <div>
+            <p className="font-display text-lg sm:text-xl font-extrabold tabular-nums text-[#0F1115] dark:text-white">
+              {formatCompactCount(followersCount)}
+            </p>
+            <p className="text-[11px] text-black/55 dark:text-white/55">Followers</p>
+          </div>
+          <div>
+            <p className="font-display text-lg sm:text-xl font-extrabold tabular-nums text-[#0F1115] dark:text-white">
+              {formatCompactCount(totalViews)}
+            </p>
+            <p className="text-[11px] text-black/55 dark:text-white/55">Views</p>
+          </div>
+        </div>
+
+        {/* Bio / + Add bio pill */}
+        <div className="mt-3">
+          {bio ? (
+            <p className="text-xs sm:text-sm text-black/75 dark:text-white/80 max-w-md mx-auto leading-relaxed">
+              {bio}
+            </p>
+          ) : (
+            <button
+              type="button"
+              onClick={onToggleEdit}
+              className="rounded-md bg-[#F1F1F2] dark:bg-[#1E2028] px-3.5 py-1.5 text-xs font-semibold text-[#0F1115] dark:text-white hover:bg-black/10 dark:hover:bg-white/15 transition-colors"
+            >
+              + Add bio
+            </button>
+          )}
+        </div>
+
+        {/* 2 TikTok Quick Action Buttons (matching Offline videos & Media player pills) */}
+        <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
           <button
             type="button"
-            onClick={onToggleEdit}
-            className={`inline-flex items-center gap-1.5 rounded-lg border px-3.5 py-2 text-xs font-semibold transition-colors ${
-              editing
-                ? 'border-[#25F4EE] bg-[#25F4EE] text-black'
-                : 'border-white/20 text-white hover:bg-white/10'
-            }`}
+            onClick={onOpenMonetization}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#F1F1F2] dark:bg-[#1A1C23] px-4 py-2 text-xs font-bold text-[#0F1115] dark:text-white hover:bg-black/10 dark:hover:bg-white/15 transition-colors"
           >
-            <Edit3 className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>{editing ? 'Close Editor' : 'Edit Profile'}</span>
+            <Wallet className="w-3.5 h-3.5 text-[#FE2C55]" aria-hidden="true" />
+            <span>Monetization</span>
           </button>
           <button
             type="button"
-            onClick={onSync}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 px-3 py-2 text-xs font-semibold text-white/85 hover:bg-white/10 transition-colors"
+            onClick={onOpenChatSettings || onOpenSubmit}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#F1F1F2] dark:bg-[#1A1C23] px-4 py-2 text-xs font-bold text-[#0F1115] dark:text-white hover:bg-black/10 dark:hover:bg-white/15 transition-colors"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} aria-hidden="true" />
-            <span>Sync</span>
-          </button>
-          <button
-            type="button"
-            onClick={onSignOut}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-[#FE2C55]/45 px-3.5 py-2 text-xs font-semibold text-[#FE2C55] hover:bg-[#FE2C55]/10 transition-colors"
-          >
-            <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Sign Out</span>
+            {chatAccessMode === 'paid' && chatFeeUsd > 0 ? (
+              <>
+                <Lock className="w-3.5 h-3.5 text-[#FE2C55]" aria-hidden="true" />
+                <span>Paid Chat · ${chatFeeUsd.toFixed(2)}</span>
+              </>
+            ) : (
+              <>
+                <MessageCircle className="w-3.5 h-3.5 text-[#25F4EE]" aria-hidden="true" />
+                <span>Free Chat · Privacy On</span>
+              </>
+            )}
           </button>
         </div>
       </div>
 
       {uploadingPhoto && (
-        <p className="mt-3 text-xs text-[#25F4EE]">Saving official profile photo permanently...</p>
+        <p className="mt-3 text-center text-xs text-emerald-600 dark:text-[#25F4EE]">
+          Saving official profile photo permanently...
+        </p>
       )}
-      {photoError && <p className="mt-3 text-xs text-[#FE2C55]">{photoError}</p>}
+      {photoError && (
+        <p className="mt-3 text-center text-xs text-[#FE2C55]">{photoError}</p>
+      )}
+      {copiedInvite && (
+        <p className="mt-2 text-center text-[11px] font-semibold text-emerald-600 dark:text-[#25F4EE]">
+          Invite link copied! Share to earn $10 per 5 qualified signups.
+        </p>
+      )}
+    </div>
+  );
+}
+
+interface TikTokBottomNavProps {
+  activeSection: 'home' | 'discover' | 'submit' | 'inbox' | 'me';
+  unreadMessagesCount: number;
+  onSelectHome: () => void;
+  onSelectDiscover: () => void;
+  onSelectSubmit: () => void;
+  onSelectInbox: () => void;
+  onSelectMe: () => void;
+}
+
+export function TikTokBottomNav({
+  activeSection,
+  unreadMessagesCount,
+  onSelectHome,
+  onSelectDiscover,
+  onSelectSubmit,
+  onSelectInbox,
+  onSelectMe,
+}: TikTokBottomNavProps) {
+  return (
+    <nav
+      aria-label="Dashboard quick navigation"
+      className="fixed bottom-0 inset-x-0 z-40 h-16 bg-white/95 dark:bg-[#0B0C10]/95 backdrop-blur-md border-t border-black/10 dark:border-white/15"
+    >
+      <div className="max-w-3xl mx-auto h-full px-3 grid grid-cols-5 items-center text-[11px] font-semibold">
+        <button
+          type="button"
+          onClick={onSelectHome}
+          className={`flex flex-col items-center justify-center gap-0.5 py-1 transition-colors ${
+            activeSection === 'home'
+              ? 'text-[#0F1115] dark:text-white font-extrabold'
+              : 'text-black/55 dark:text-white/55 hover:text-black dark:hover:text-white'
+          }`}
+        >
+          <Home className="w-5 h-5" aria-hidden="true" />
+          <span>Home</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={onSelectDiscover}
+          className={`flex flex-col items-center justify-center gap-0.5 py-1 transition-colors ${
+            activeSection === 'discover'
+              ? 'text-[#0F1115] dark:text-white font-extrabold'
+              : 'text-black/55 dark:text-white/55 hover:text-black dark:hover:text-white'
+          }`}
+        >
+          <Compass className="w-5 h-5" aria-hidden="true" />
+          <span>Discover</span>
+        </button>
+
+        <div className="flex items-center justify-center">
+          <button
+            type="button"
+            onClick={onSelectSubmit}
+            aria-label="Submit new link"
+            title="Submit Content Link"
+            className="relative inline-flex items-center justify-center w-12 h-8 rounded-lg bg-[#0F1115] text-white dark:bg-white dark:text-black shadow-[ -3px_0_0_#25F4EE,3px_0_0_#FE2C55 ] hover:scale-105 transition-transform"
+          >
+            <Plus className="w-5 h-5 stroke-[2.75]" aria-hidden="true" />
+          </button>
+        </div>
+
+        <button
+          type="button"
+          onClick={onSelectInbox}
+          className={`relative flex flex-col items-center justify-center gap-0.5 py-1 transition-colors ${
+            activeSection === 'inbox'
+              ? 'text-[#0F1115] dark:text-white font-extrabold'
+              : 'text-black/55 dark:text-white/55 hover:text-black dark:hover:text-white'
+          }`}
+        >
+          <div className="relative">
+            <Inbox className="w-5 h-5" aria-hidden="true" />
+            {unreadMessagesCount > 0 && (
+              <span className="absolute -top-1.5 -right-2.5 min-w-[18px] h-[16px] px-1 rounded-full bg-[#FE2C55] text-white text-[10px] font-extrabold leading-[16px] text-center tabular-nums">
+                {unreadMessagesCount > 99 ? '99+' : unreadMessagesCount}
+              </span>
+            )}
+          </div>
+          <span>Inbox</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={onSelectMe}
+          className={`flex flex-col items-center justify-center gap-0.5 py-1 transition-colors ${
+            activeSection === 'me'
+              ? 'text-[#0F1115] dark:text-white font-extrabold'
+              : 'text-black/55 dark:text-white/55 hover:text-black dark:hover:text-white'
+          }`}
+        >
+          <User className="w-5 h-5" aria-hidden="true" />
+          <span>Me</span>
+        </button>
+      </div>
+    </nav>
+  );
+}
+
+interface PaidChatUnlockModalProps {
+  token: string;
+  peer: CommunityUserSummary;
+  onClose: () => void;
+  onSubmitted: () => void;
+}
+
+export function PaidChatUnlockModal({
+  token,
+  peer,
+  onClose,
+  onSubmitted,
+}: PaidChatUnlockModalProps) {
+  const [loading, setLoading] = useState(true);
+  const [instructions, setInstructions] = useState('');
+  const [feeUsd, setFeeUsd] = useState(peer.chatFeeUsd || 0);
+  const [accessStatus, setAccessStatus] = useState<'unlocked' | 'payment_required' | 'pending_admin'>(
+    peer.chatUnlockStatus || 'payment_required',
+  );
+  const [method, setMethod] = useState<WithdrawalMethod>('mpesa');
+  const [transactionRef, setTransactionRef] = useState('');
+  const [payerNote, setPayerNote] = useState('');
+  const [details, setDetails] = useState({
+    mpesaFullName: '',
+    mpesaPhone: '',
+    mpesaNetwork: 'Safaricom M-Pesa (Kenya)',
+    bankAccountName: '',
+    bankName: '',
+    bankAccountNumber: '',
+    bankSwiftCode: '',
+    bankCountry: '',
+    paypalEmail: '',
+    paypalAccountName: '',
+  });
+  const [submitting, setSubmitting] = useState(false);
+  const [msg, setMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    fetchJsonSafe<{
+      instructions?: string;
+      pairAccess?: { allowed: boolean; feeUsd: number; status: 'unlocked' | 'payment_required' | 'pending_admin' };
+    }>(`/api/community/chat-payment-info?targetUserId=${encodeURIComponent(peer.id)}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+      .then(({ res, data }) => {
+        if (!active || !res.ok) return;
+        if (data.instructions) setInstructions(data.instructions);
+        if (data.pairAccess) {
+          setFeeUsd(data.pairAccess.feeUsd || peer.chatFeeUsd || 0);
+          setAccessStatus(data.pairAccess.status);
+        }
+      })
+      .catch(() => {
+        // Use fallback fee from peer card
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [token, peer.id, peer.chatFeeUsd]);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setMsg(null);
+    const paymentDetails =
+      method === 'mpesa'
+        ? {
+            mpesaFullName: details.mpesaFullName.trim(),
+            mpesaPhone: details.mpesaPhone.trim(),
+            mpesaNetwork: details.mpesaNetwork.trim(),
+          }
+        : method === 'wire_transfer'
+          ? {
+              bankAccountName: details.bankAccountName.trim(),
+              bankName: details.bankName.trim(),
+              bankAccountNumber: details.bankAccountNumber.trim(),
+              bankSwiftCode: details.bankSwiftCode.trim(),
+              bankCountry: details.bankCountry.trim(),
+            }
+          : {
+              paypalEmail: details.paypalEmail.trim(),
+              paypalAccountName: details.paypalAccountName.trim(),
+            };
+
+    setSubmitting(true);
+    try {
+      const { res, data } = await fetchJsonSafe<{ error?: string; message?: string }>(
+        '/api/community/chat-unlock',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            targetUserId: peer.id,
+            method,
+            paymentDetails,
+            transactionRef: transactionRef.trim(),
+            payerNote: payerNote.trim(),
+          }),
+        },
+      );
+      if (!res.ok) {
+        throw new Error(data.error || 'Could not submit chat membership payment.');
+      }
+      setAccessStatus('pending_admin');
+      setMsg({
+        type: 'ok',
+        text:
+          data.message ||
+          'Payment receipt sent to VYBZ Admin Escrow. Messaging opens immediately after Admin confirmation.',
+      });
+      onSubmitted();
+    } catch (err) {
+      setMsg({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to send payment proof right now.',
+      });
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+    >
+      <div className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-3xl border border-black/10 dark:border-white/15 bg-white dark:bg-[#0B0C10] text-[#0F1115] dark:text-white p-6 space-y-5 shadow-2xl">
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#FE2C55]">
+              <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+              Paid Chat Membership · Admin Escrow
+            </span>
+            <h3 className="mt-1 font-display text-xl font-extrabold">
+              Unlock Chat with {peer.displayName}
+            </h3>
+            <p className="text-xs text-black/60 dark:text-white/60 mt-0.5">
+              Direct phone numbers &amp; personal contacts stay hidden. Pay securely to VYBZ Admin
+              Escrow and Admin opens your 1-on-1 chat.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close modal"
+            className="rounded-lg border border-black/10 dark:border-white/15 p-1.5 text-black/60 dark:text-white/70 hover:text-black dark:hover:text-white"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="rounded-2xl border border-[#25F4EE]/40 bg-[#25F4EE]/10 p-4 flex items-center justify-between gap-4">
+          <div>
+            <p className="text-xs font-semibold text-black/70 dark:text-white/70">
+              Chat Membership Fee
+            </p>
+            <p className="font-display text-2xl font-extrabold tabular-nums">
+              ${Number(feeUsd || 0).toFixed(2)} USD
+            </p>
+          </div>
+          <span
+            className={`rounded-lg px-3 py-1 text-xs font-bold ${
+              accessStatus === 'unlocked'
+                ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300'
+                : accessStatus === 'pending_admin'
+                  ? 'bg-amber-500/20 text-amber-800 dark:text-amber-300'
+                  : 'bg-[#FE2C55]/15 text-[#FE2C55]'
+            }`}
+          >
+            {accessStatus === 'unlocked'
+              ? 'Unlocked'
+              : accessStatus === 'pending_admin'
+                ? 'Pending Admin Approval'
+                : 'Escrow Required'}
+          </span>
+        </div>
+
+        <div className="rounded-xl border border-black/10 dark:border-white/10 bg-[#F7F7F8] dark:bg-[#12141A] p-4 space-y-1.5">
+          <div className="flex items-center gap-1.5 text-xs font-bold text-[#0F1115] dark:text-[#25F4EE]">
+            <ShieldCheck className="w-4 h-4" aria-hidden="true" />
+            <span>Official VYBZ Admin Escrow Instructions</span>
+          </div>
+          <p className="text-xs text-black/75 dark:text-white/75 leading-relaxed whitespace-pre-line">
+            {loading
+              ? 'Loading official Admin payment instructions...'
+              : instructions ||
+                'Pay the chat membership fee to official VYBZ Admin Escrow (M-Pesa / PayPal / Bank), enter your transaction code below, and Admin will unlock chat immediately after verification.'}
+          </p>
+        </div>
+
+        {msg && (
+          <div
+            role="status"
+            className={`rounded-xl px-4 py-3 text-xs border ${
+              msg.type === 'ok'
+                ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-800 dark:text-emerald-300'
+                : 'bg-[#FE2C55]/10 border-[#FE2C55]/40 text-[#FE2C55]'
+            }`}
+          >
+            {msg.text}
+          </div>
+        )}
+
+        {accessStatus === 'pending_admin' ? (
+          <div className="rounded-xl border border-amber-400/40 bg-amber-500/10 p-4 text-xs text-amber-900 dark:text-amber-200 space-y-1.5">
+            <p className="font-bold">Payment Submitted · Awaiting VYBZ Admin Confirmation</p>
+            <p>
+              As soon as Admin confirms your payment, your private direct message thread with{' '}
+              <strong>{peer.displayName}</strong> unlocks automatically.
+            </p>
+          </div>
+        ) : accessStatus === 'unlocked' ? (
+          <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-4 text-xs text-emerald-800 dark:text-emerald-300">
+            This chat is already unlocked. Close this window and send your message!
+          </div>
+        ) : (
+          <form onSubmit={handleSubmit} className="space-y-3.5 text-xs">
+            <div className="grid grid-cols-3 gap-2">
+              {(
+                [
+                  ['mpesa', 'M-Pesa', Smartphone],
+                  ['wire_transfer', 'Wire', Landmark],
+                  ['paypal', 'PayPal', Wallet],
+                ] as const
+              ).map(([key, label, Icon]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setMethod(key)}
+                  className={`flex items-center justify-center gap-1.5 rounded-lg border px-2 py-2 font-bold transition-colors ${
+                    method === key
+                      ? 'bg-[#0F1115] text-white border-[#0F1115] dark:bg-[#25F4EE] dark:text-black dark:border-[#25F4EE]'
+                      : 'bg-[#F7F7F8] text-black/75 border-black/15 dark:bg-[#12141A] dark:text-white/80 dark:border-white/15'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{label}</span>
+                </button>
+              ))}
+            </div>
+
+            {method === 'mpesa' && (
+              <div className="space-y-2.5">
+                <input
+                  type="text"
+                  required
+                  placeholder="Your M-Pesa Registered Full Name *"
+                  value={details.mpesaFullName}
+                  onChange={(e) => setDetails({ ...details, mpesaFullName: e.target.value })}
+                  className="w-full rounded-lg border border-black/15 dark:border-white/15 bg-white dark:bg-[#12141A] px-3 py-2"
+                />
+                <input
+                  type="tel"
+                  required
+                  placeholder="Sender M-Pesa Number (Private to Admin) *"
+                  value={details.mpesaPhone}
+                  onChange={(e) => setDetails({ ...details, mpesaPhone: e.target.value })}
+                  className="w-full rounded-lg border border-black/15 dark:border-white/15 bg-white dark:bg-[#12141A] px-3 py-2"
+                />
+                <input
+                  type="text"
+                  required
+                  placeholder="Network (e.g. Safaricom M-Pesa)"
+                  value={details.mpesaNetwork}
+                  onChange={(e) => setDetails({ ...details, mpesaNetwork: e.target.value })}
+                  className="w-full rounded-lg border border-black/15 dark:border-white/15 bg-white dark:bg-[#12141A] px-3 py-2"
+                />
+              </div>
+            )}
+
+            {method === 'wire_transfer' && (
+              <div className="space-y-2.5">
+                <input
+                  type="text"
+                  required
+                  placeholder="Sender Account Name *"
+                  value={details.bankAccountName}
+                  onChange={(e) => setDetails({ ...details, bankAccountName: e.target.value })}
+                  className="w-full rounded-lg border border-black/15 dark:border-white/15 bg-white dark:bg-[#12141A] px-3 py-2"
+                />
+                <input
+                  type="text"
+                  required
+                  placeholder="Bank Name *"
+                  value={details.bankName}
+                  onChange={(e) => setDetails({ ...details, bankName: e.target.value })}
+                  className="w-full rounded-lg border border-black/15 dark:border-white/15 bg-white dark:bg-[#12141A] px-3 py-2"
+                />
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    type="text"
+                    required
+                    placeholder="Account / IBAN *"
+                    value={details.bankAccountNumber}
+                    onChange={(e) =>
+                      setDetails({ ...details, bankAccountNumber: e.target.value })
+                    }
+                    className="w-full rounded-lg border border-black/15 dark:border-white/15 bg-white dark:bg-[#12141A] px-3 py-2"
+                  />
+                  <input
+                    type="text"
+                    required
+                    placeholder="SWIFT / BIC *"
+                    value={details.bankSwiftCode}
+                    onChange={(e) => setDetails({ ...details, bankSwiftCode: e.target.value })}
+                    className="w-full rounded-lg border border-black/15 dark:border-white/15 bg-white dark:bg-[#12141A] px-3 py-2"
+                  />
+                </div>
+                <input
+                  type="text"
+                  required
+                  placeholder="Bank Country *"
+                  value={details.bankCountry}
+                  onChange={(e) => setDetails({ ...details, bankCountry: e.target.value })}
+                  className="w-full rounded-lg border border-black/15 dark:border-white/15 bg-white dark:bg-[#12141A] px-3 py-2"
+                />
+              </div>
+            )}
+
+            {method === 'paypal' && (
+              <div className="space-y-2.5">
+                <input
+                  type="email"
+                  required
+                  placeholder="Sender PayPal Email *"
+                  value={details.paypalEmail}
+                  onChange={(e) => setDetails({ ...details, paypalEmail: e.target.value })}
+                  className="w-full rounded-lg border border-black/15 dark:border-white/15 bg-white dark:bg-[#12141A] px-3 py-2"
+                />
+                <input
+                  type="text"
+                  required
+                  placeholder="PayPal Account Name *"
+                  value={details.paypalAccountName}
+                  onChange={(e) => setDetails({ ...details, paypalAccountName: e.target.value })}
+                  className="w-full rounded-lg border border-black/15 dark:border-white/15 bg-white dark:bg-[#12141A] px-3 py-2"
+                />
+              </div>
+            )}
+
+            <input
+              type="text"
+              required
+              placeholder="Transaction Code / Reference ID (e.g. M-Pesa QK92...) *"
+              value={transactionRef}
+              onChange={(e) => setTransactionRef(e.target.value)}
+              className="w-full rounded-lg border border-black/15 dark:border-white/15 bg-white dark:bg-[#12141A] px-3 py-2 font-mono"
+            />
+            <input
+              type="text"
+              placeholder="Short note for Admin (optional)"
+              value={payerNote}
+              onChange={(e) => setPayerNote(e.target.value)}
+              className="w-full rounded-lg border border-black/15 dark:border-white/15 bg-white dark:bg-[#12141A] px-3 py-2"
+            />
+
+            <button
+              type="submit"
+              disabled={submitting}
+              className="w-full rounded-xl bg-[#FE2C55] px-5 py-3 text-xs sm:text-sm font-extrabold text-white hover:bg-[#ff4066] disabled:opacity-50 transition-colors"
+            >
+              {submitting
+                ? 'Sending Proof to Admin...'
+                : `Submit $${Number(feeUsd || 0).toFixed(2)} Payment for Admin Verification`}
+            </button>
+          </form>
+        )}
+      </div>
     </div>
   );
 }
@@ -293,19 +896,23 @@ export function CommunityDiscoveryPanel({
   const [selectedDetail, setSelectedDetail] = useState<CommunityUserDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [togglingId, setTogglingId] = useState<string | null>(null);
+  const [unlockModalPeer, setUnlockModalPeer] = useState<CommunityUserSummary | null>(null);
 
   const loadDirectory = useCallback(async () => {
     setLoading(true);
     try {
       const q = search.trim() ? `?q=${encodeURIComponent(search.trim())}` : '';
-      const res = await fetch(`/api/community/users${q}`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (!res.ok) return;
-      const data = await res.json();
-      if (Array.isArray(data.users)) {
+      const { res, data } = await fetchJsonSafe<{ users?: CommunityUserSummary[] }>(
+        `/api/community/users${q}`,
+        {
+          headers: { Authorization: `Bearer ${token}` },
+        },
+      );
+      if (res.ok && Array.isArray(data.users)) {
         setUsers(data.users);
       }
+    } catch {
+      // Ignore transient network errors
     } finally {
       setLoading(false);
     }
@@ -318,12 +925,17 @@ export function CommunityDiscoveryPanel({
   const handleOpenProfile = async (userId: string) => {
     setDetailLoading(true);
     try {
-      const res = await fetch(`/api/community/users/${encodeURIComponent(userId)}`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (!res.ok) return;
-      const data = (await res.json()) as CommunityUserDetail;
-      setSelectedDetail(data);
+      const { res, data } = await fetchJsonSafe<CommunityUserDetail>(
+        `/api/community/users/${encodeURIComponent(userId)}`,
+        {
+          headers: { Authorization: `Bearer ${token}` },
+        },
+      );
+      if (res.ok && data.user) {
+        setSelectedDetail(data);
+      }
+    } catch {
+      // Ignore transient read errors
     } finally {
       setDetailLoading(false);
     }
@@ -332,12 +944,14 @@ export function CommunityDiscoveryPanel({
   const handleToggleFollow = async (targetUser: CommunityUserSummary) => {
     setTogglingId(targetUser.id);
     try {
-      const res = await fetch(`/api/community/follow/${encodeURIComponent(targetUser.id)}`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
-      });
+      const { res, data } = await fetchJsonSafe<{ following?: boolean }>(
+        `/api/community/follow/${encodeURIComponent(targetUser.id)}`,
+        {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}` },
+        },
+      );
       if (!res.ok) return;
-      const data = await res.json();
       const nextFollowing = Boolean(data.following);
       const followersDelta = nextFollowing === targetUser.isFollowing ? 0 : nextFollowing ? 1 : -1;
 
@@ -365,9 +979,23 @@ export function CommunityDiscoveryPanel({
           : prev,
       );
       onFollowStatsChanged?.();
+    } catch {
+      // Ignore transient errors
     } finally {
       setTogglingId(null);
     }
+  };
+
+  const handleMessageClick = (member: CommunityUserSummary) => {
+    if (
+      member.chatAccessMode === 'paid' &&
+      member.chatFeeUsd > 0 &&
+      member.chatUnlockStatus !== 'unlocked'
+    ) {
+      setUnlockModalPeer(member);
+      return;
+    }
+    onStartChatWithPeer(member);
   };
 
   const visibleUsers = users.filter((u) => {
@@ -378,18 +1006,18 @@ export function CommunityDiscoveryPanel({
 
   return (
     <div className="space-y-6">
-      <div className="rounded-2xl border border-white/10 bg-[#0B0C10] p-6 space-y-5">
+      <div className="rounded-3xl border border-black/10 dark:border-white/10 bg-white dark:bg-[#0B0C10] p-5 sm:p-6 space-y-5 shadow-sm dark:shadow-none">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div>
-            <div className="flex items-center gap-2 text-xs font-bold text-[#25F4EE]">
+            <div className="flex items-center gap-2 text-xs font-bold text-[#FE2C55] dark:text-[#25F4EE]">
               <Users className="w-4 h-4" aria-hidden="true" />
-              <span>VYBZ Community Network</span>
+              <span>VYBZ Community Network · Private Contacts Protected</span>
             </div>
-            <h2 className="mt-1 font-display text-xl font-bold text-white">
+            <h2 className="mt-1 font-display text-xl font-bold text-[#0F1115] dark:text-white">
               Discover Creators &amp; Artists · Follow &amp; Collaborate
             </h2>
-            <p className="text-xs text-white/60 mt-0.5">
-              Tap any profile to see their TikTok-style portfolio, approved links, follow them, or start a direct chat.
+            <p className="text-xs text-black/60 dark:text-white/60 mt-0.5">
+              Tap any profile to view their public links, follow them, or start a protected 1-on-1 chat.
             </p>
           </div>
 
@@ -401,8 +1029,8 @@ export function CommunityDiscoveryPanel({
                 onClick={() => setRoleFilter(r)}
                 className={`rounded-lg px-3 py-1.5 text-xs font-bold transition-colors ${
                   roleFilter === r
-                    ? 'bg-[#25F4EE] text-black'
-                    : 'bg-[#12141A] text-white/75 border border-white/15 hover:text-white'
+                    ? 'bg-[#0F1115] text-white dark:bg-[#25F4EE] dark:text-black'
+                    : 'bg-[#F1F1F2] text-black/75 border border-black/10 hover:text-black dark:bg-[#12141A] dark:text-white/75 dark:border-white/15 dark:hover:text-white'
                 }`}
               >
                 {r === 'all' ? 'All Members' : r === 'creator' ? 'Creators' : 'Artists'}
@@ -413,7 +1041,7 @@ export function CommunityDiscoveryPanel({
 
         <div className="relative">
           <Search
-            className="w-4 h-4 text-white/45 absolute left-3.5 top-1/2 -translate-y-1/2"
+            className="w-4 h-4 text-black/45 dark:text-white/45 absolute left-3.5 top-1/2 -translate-y-1/2"
             aria-hidden="true"
           />
           <input
@@ -421,122 +1049,170 @@ export function CommunityDiscoveryPanel({
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search by stage name, @handle, country, or bio..."
-            className="w-full rounded-xl border border-white/15 bg-[#12141A] pl-10 pr-4 py-2.5 text-sm text-white focus:border-[#25F4EE] focus:outline-none"
+            className="w-full rounded-xl border border-black/15 dark:border-white/15 bg-[#F7F7F8] dark:bg-[#12141A] pl-10 pr-4 py-2.5 text-sm text-[#0F1115] dark:text-white focus:border-[#0F1115] dark:focus:border-[#25F4EE] focus:outline-none"
           />
         </div>
 
         {loading ? (
-          <p className="py-10 text-center text-sm text-white/55">Loading community profiles...</p>
+          <p className="py-10 text-center text-sm text-black/55 dark:text-white/55">
+            Loading community profiles...
+          </p>
         ) : visibleUsers.length === 0 ? (
-          <p className="py-10 text-center text-sm text-white/55">
-            No other member accounts match your filter yet. Invite friends using your Referral Link!
+          <p className="py-10 text-center text-sm text-black/55 dark:text-white/55">
+            No other member accounts match your filter yet. Share your Invite Link to bring peers onboard!
           </p>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-            {visibleUsers.map((member) => (
-              <div
-                key={member.id}
-                className="rounded-2xl border border-white/10 bg-[#12141A] p-5 flex flex-col justify-between gap-4 hover:border-[#25F4EE]/40 transition-colors"
-              >
-                <button
-                  type="button"
-                  onClick={() => handleOpenProfile(member.id)}
-                  className="text-left space-y-3 group"
+            {visibleUsers.map((member) => {
+              const isPaidLocked =
+                member.chatAccessMode === 'paid' &&
+                member.chatFeeUsd > 0 &&
+                member.chatUnlockStatus !== 'unlocked';
+              return (
+                <div
+                  key={member.id}
+                  className="rounded-2xl border border-black/10 dark:border-white/10 bg-[#F7F7F8] dark:bg-[#12141A] p-5 flex flex-col justify-between gap-4 hover:border-[#25F4EE]/60 transition-colors"
                 >
-                  <div className="flex items-center gap-3.5">
-                    {member.photoUrl ? (
-                      <img
-                        src={member.photoUrl}
-                        alt={member.displayName}
-                        className="w-14 h-14 rounded-full object-cover border border-[#25F4EE]/50 shrink-0"
-                      />
-                    ) : (
-                      <div className="w-14 h-14 rounded-full bg-[#1C202B] border border-white/15 flex items-center justify-center font-display text-lg font-extrabold text-[#25F4EE] shrink-0">
-                        {member.displayName.slice(0, 2).toUpperCase()}
+                  <button
+                    type="button"
+                    onClick={() => handleOpenProfile(member.id)}
+                    className="text-left space-y-3 group"
+                  >
+                    <div className="flex items-center gap-3.5">
+                      {member.photoUrl ? (
+                        <img
+                          src={member.photoUrl}
+                          alt={member.displayName}
+                          className="w-14 h-14 rounded-full object-cover border border-black/10 dark:border-[#25F4EE]/50 shrink-0"
+                        />
+                      ) : (
+                        <div className="w-14 h-14 rounded-full bg-white dark:bg-[#1C202B] border border-black/10 dark:border-white/15 flex items-center justify-center font-display text-lg font-extrabold text-[#0F1115] dark:text-[#25F4EE] shrink-0">
+                          {member.displayName.slice(0, 2).toUpperCase()}
+                        </div>
+                      )}
+                      <div className="min-w-0">
+                        <p className="font-display text-base font-bold text-[#0F1115] dark:text-white truncate group-hover:text-[#FE2C55] dark:group-hover:text-[#25F4EE] transition-colors">
+                          {member.displayName}
+                        </p>
+                        <p className="text-xs font-mono text-black/60 dark:text-[#25F4EE] truncate">
+                          {member.handle.startsWith('@') ? member.handle : `@${member.handle}`}
+                        </p>
+                        <p className="text-[11px] text-black/55 dark:text-white/55 mt-0.5">
+                          {member.role === 'creator' ? 'Creator' : 'Artist'}
+                          {member.country ? ` · ${member.country}` : ''}
+                        </p>
                       </div>
-                    )}
-                    <div className="min-w-0">
-                      <p className="font-display text-base font-bold text-white truncate group-hover:text-[#25F4EE] transition-colors">
-                        {member.displayName}
-                      </p>
-                      <p className="text-xs font-mono text-[#25F4EE] truncate">
-                        {member.handle.startsWith('@') ? member.handle : `@${member.handle}`}
-                      </p>
-                      <p className="text-[11px] text-white/55 mt-0.5">
-                        {member.role === 'creator' ? 'Creator' : 'Artist'}
-                        {member.country ? ` · ${member.country}` : ''}
-                      </p>
                     </div>
-                  </div>
 
-                  {member.bio && (
-                    <p className="text-xs text-white/75 line-clamp-2 leading-relaxed">{member.bio}</p>
-                  )}
+                    {member.bio && (
+                      <p className="text-xs text-black/70 dark:text-white/75 line-clamp-2 leading-relaxed">
+                        {member.bio}
+                      </p>
+                    )}
 
-                  <div className="flex items-center gap-4 text-[11px] text-white/60 pt-1 tabular-nums">
-                    <span>
-                      <strong className="text-white">{member.followersCount}</strong> Followers
-                    </span>
-                    <span>
-                      <strong className="text-white">{member.followingCount}</strong> Following
-                    </span>
-                    <span>
-                      <strong className="text-[#25F4EE]">{member.totalViews.toLocaleString()}</strong> Views
-                    </span>
-                  </div>
-                </button>
-
-                <div className="flex items-center gap-2 pt-2 border-t border-white/10">
-                  <button
-                    type="button"
-                    disabled={togglingId === member.id}
-                    onClick={() => handleToggleFollow(member)}
-                    className={`flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-bold transition-colors ${
-                      member.isFollowing
-                        ? 'border border-white/20 bg-white/5 text-white hover:bg-white/10'
-                        : 'bg-[#FE2C55] text-white hover:bg-[#ff4066]'
-                    }`}
-                  >
-                    <UserPlus className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>{member.isFollowing ? 'Following' : 'Follow'}</span>
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-black/60 dark:text-white/60 pt-1 tabular-nums">
+                      <div className="flex items-center gap-3">
+                        <span>
+                          <strong className="text-[#0F1115] dark:text-white">
+                            {formatCompactCount(member.followersCount)}
+                          </strong>{' '}
+                          Followers
+                        </span>
+                        <span>
+                          <strong className="text-[#0F1115] dark:text-white">
+                            {formatCompactCount(member.totalViews)}
+                          </strong>{' '}
+                          Views
+                        </span>
+                      </div>
+                      {member.chatAccessMode === 'paid' && member.chatFeeUsd > 0 ? (
+                        <span className="inline-flex items-center gap-1 font-bold text-[#FE2C55]">
+                          <Lock className="w-3 h-3" aria-hidden="true" />
+                          {member.chatUnlockStatus === 'unlocked'
+                            ? 'Chat Unlocked'
+                            : member.chatUnlockStatus === 'pending_admin'
+                              ? 'Pending Admin'
+                              : `$${member.chatFeeUsd.toFixed(2)} Chat`}
+                        </span>
+                      ) : (
+                        <span className="font-semibold text-emerald-700 dark:text-[#25F4EE]">
+                          Free Chat
+                        </span>
+                      )}
+                    </div>
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => onStartChatWithPeer(member)}
-                    className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#25F4EE]/40 bg-[#25F4EE]/10 px-3 py-2 text-xs font-bold text-[#25F4EE] hover:bg-[#25F4EE]/20 transition-colors"
-                  >
-                    <MessageCircle className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Message</span>
-                  </button>
+
+                  <div className="flex items-center gap-2 pt-2 border-t border-black/10 dark:border-white/10">
+                    <button
+                      type="button"
+                      disabled={togglingId === member.id}
+                      onClick={() => handleToggleFollow(member)}
+                      className={`flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-bold transition-colors ${
+                        member.isFollowing
+                          ? 'border border-black/15 bg-white text-[#0F1115] hover:bg-black/5 dark:border-white/20 dark:bg-white/5 dark:text-white dark:hover:bg-white/10'
+                          : 'bg-[#FE2C55] text-white hover:bg-[#ff4066]'
+                      }`}
+                    >
+                      <UserPlus className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>{member.isFollowing ? 'Following' : 'Follow'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleMessageClick(member)}
+                      className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-bold transition-colors ${
+                        isPaidLocked
+                          ? 'border border-[#FE2C55]/40 bg-[#FE2C55]/10 text-[#FE2C55] hover:bg-[#FE2C55]/20'
+                          : 'border border-black/15 bg-white text-[#0F1115] hover:bg-black/5 dark:border-[#25F4EE]/40 dark:bg-[#25F4EE]/10 dark:text-[#25F4EE] dark:hover:bg-[#25F4EE]/20'
+                      }`}
+                    >
+                      {isPaidLocked ? (
+                        <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+                      ) : (
+                        <MessageCircle className="w-3.5 h-3.5" aria-hidden="true" />
+                      )}
+                      <span>
+                        {member.chatUnlockStatus === 'pending_admin'
+                          ? 'Pending'
+                          : isPaidLocked
+                            ? `Chat ($${member.chatFeeUsd.toFixed(0)})`
+                            : 'Message'}
+                      </span>
+                    </button>
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>
 
-      {/* TikTok-Style Public Profile Modal */}
+      {/* TikTok-Style Public Profile Modal (Zero Private Contacts Exposed) */}
       {(selectedDetail || detailLoading) && (
         <div
           role="dialog"
           aria-modal="true"
-          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
         >
-          <div className="w-full max-w-xl max-h-[90vh] overflow-y-auto rounded-3xl border border-white/15 bg-[#0B0C10] p-6 sm:p-8 space-y-6">
+          <div className="w-full max-w-xl max-h-[90vh] overflow-y-auto rounded-3xl border border-black/10 dark:border-white/15 bg-white dark:bg-[#0B0C10] text-[#0F1115] dark:text-white p-6 sm:p-8 space-y-6 shadow-2xl">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-[#25F4EE]">Member Profile</span>
+              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#FE2C55] dark:text-[#25F4EE]">
+                <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                Public Member Profile
+              </span>
               <button
                 type="button"
                 onClick={() => setSelectedDetail(null)}
                 aria-label="Close profile preview"
-                className="rounded-lg border border-white/15 p-1.5 text-white/70 hover:text-white"
+                className="rounded-lg border border-black/10 dark:border-white/15 p-1.5 text-black/60 dark:text-white/70 hover:text-black dark:hover:text-white"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
             {detailLoading && !selectedDetail ? (
-              <p className="py-10 text-center text-sm text-white/60">Loading profile...</p>
+              <p className="py-10 text-center text-sm text-black/60 dark:text-white/60">
+                Loading profile...
+              </p>
             ) : (
               selectedDetail && (
                 <>
@@ -548,50 +1224,50 @@ export function CommunityDiscoveryPanel({
                         className="w-24 h-24 rounded-full object-cover border-2 border-[#25F4EE]"
                       />
                     ) : (
-                      <div className="w-24 h-24 rounded-full bg-[#161922] border-2 border-[#25F4EE]/50 flex items-center justify-center font-display text-3xl font-extrabold text-[#25F4EE]">
+                      <div className="w-24 h-24 rounded-full bg-[#F1F1F2] dark:bg-[#161922] border-2 border-[#25F4EE]/50 flex items-center justify-center font-display text-3xl font-extrabold text-[#0F1115] dark:text-[#25F4EE]">
                         {selectedDetail.user.displayName.slice(0, 2).toUpperCase()}
                       </div>
                     )}
 
                     <div>
-                      <h3 className="font-display text-2xl font-extrabold text-white">
+                      <h3 className="font-display text-2xl font-extrabold">
                         {selectedDetail.user.displayName}
                       </h3>
-                      <p className="text-xs font-mono text-[#25F4EE]">
+                      <p className="text-xs font-mono text-black/60 dark:text-[#25F4EE]">
                         {selectedDetail.user.handle.startsWith('@')
                           ? selectedDetail.user.handle
                           : `@${selectedDetail.user.handle}`}
                       </p>
-                      <p className="text-xs text-white/55 mt-1">
+                      <p className="text-xs text-black/55 dark:text-white/55 mt-1">
                         {selectedDetail.user.role === 'creator' ? 'Creator' : 'Artist'}
                         {selectedDetail.user.country ? ` · ${selectedDetail.user.country}` : ''}
                       </p>
                     </div>
 
                     {selectedDetail.user.bio && (
-                      <p className="text-sm text-white/80 max-w-md leading-relaxed">
+                      <p className="text-sm text-black/80 dark:text-white/80 max-w-md leading-relaxed">
                         {selectedDetail.user.bio}
                       </p>
                     )}
 
                     <div className="flex items-center justify-center gap-8 pt-2">
                       <div>
-                        <p className="font-display text-lg font-extrabold tabular-nums text-white">
+                        <p className="font-display text-lg font-extrabold tabular-nums">
                           {selectedDetail.user.followingCount}
                         </p>
-                        <p className="text-[11px] text-white/55">Following</p>
+                        <p className="text-[11px] text-black/55 dark:text-white/55">Following</p>
                       </div>
                       <div>
-                        <p className="font-display text-lg font-extrabold tabular-nums text-white">
+                        <p className="font-display text-lg font-extrabold tabular-nums">
                           {selectedDetail.user.followersCount}
                         </p>
-                        <p className="text-[11px] text-white/55">Followers</p>
+                        <p className="text-[11px] text-black/55 dark:text-white/55">Followers</p>
                       </div>
                       <div>
-                        <p className="font-display text-lg font-extrabold tabular-nums text-[#25F4EE]">
+                        <p className="font-display text-lg font-extrabold tabular-nums text-[#FE2C55] dark:text-[#25F4EE]">
                           {selectedDetail.user.totalViews.toLocaleString()}
                         </p>
-                        <p className="text-[11px] text-white/55">Total Views</p>
+                        <p className="text-[11px] text-black/55 dark:text-white/55">Total Views</p>
                       </div>
                     </div>
 
@@ -601,7 +1277,7 @@ export function CommunityDiscoveryPanel({
                         onClick={() => handleToggleFollow(selectedDetail.user)}
                         className={`flex-1 rounded-xl px-4 py-2.5 text-xs font-extrabold transition-colors ${
                           selectedDetail.user.isFollowing
-                            ? 'border border-white/25 bg-white/10 text-white'
+                            ? 'border border-black/20 bg-[#F1F1F2] text-[#0F1115] dark:border-white/25 dark:bg-white/10 dark:text-white'
                             : 'bg-[#FE2C55] text-white hover:bg-[#ff4066]'
                         }`}
                       >
@@ -612,47 +1288,56 @@ export function CommunityDiscoveryPanel({
                         onClick={() => {
                           const target = selectedDetail.user;
                           setSelectedDetail(null);
-                          onStartChatWithPeer(target);
+                          handleMessageClick(target);
                         }}
-                        className="flex-1 rounded-xl border border-[#25F4EE]/50 bg-[#25F4EE]/15 px-4 py-2.5 text-xs font-extrabold text-[#25F4EE] hover:bg-[#25F4EE]/25"
+                        className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#0F1115] text-white dark:bg-[#25F4EE] dark:text-black px-4 py-2.5 text-xs font-extrabold hover:opacity-90"
                       >
-                        Message
+                        {selectedDetail.user.chatAccessMode === 'paid' &&
+                        selectedDetail.user.chatFeeUsd > 0 &&
+                        selectedDetail.user.chatUnlockStatus !== 'unlocked' ? (
+                          <>
+                            <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>Unlock (${selectedDetail.user.chatFeeUsd.toFixed(0)})</span>
+                          </>
+                        ) : (
+                          <span>Message</span>
+                        )}
                       </button>
                     </div>
                   </div>
 
-                  <div className="pt-4 border-t border-white/10 space-y-3">
+                  <div className="pt-4 border-t border-black/10 dark:border-white/10 space-y-3">
                     <div className="flex items-center justify-between text-xs">
-                      <span className="font-bold text-white">Approved Content Links</span>
-                      <span className="font-mono text-white/50">
+                      <span className="font-bold">Approved Content Links</span>
+                      <span className="font-mono text-black/55 dark:text-white/50">
                         {selectedDetail.content.length} posts
                       </span>
                     </div>
                     {selectedDetail.content.length === 0 ? (
-                      <p className="text-xs text-white/50 py-4 text-center">
+                      <p className="text-xs text-black/55 dark:text-white/50 py-4 text-center">
                         No approved content links published yet.
                       </p>
                     ) : (
-                      <div className="divide-y divide-white/10">
+                      <div className="divide-y divide-black/10 dark:divide-white/10">
                         {selectedDetail.content.map((item) => (
                           <div key={item.id} className="py-3 flex items-center justify-between gap-3">
                             <div className="min-w-0">
-                              <p className="text-sm font-bold text-white truncate">{item.title}</p>
+                              <p className="text-sm font-bold truncate">{item.title}</p>
                               <a
                                 href={item.url}
                                 target="_blank"
                                 rel="noreferrer"
-                                className="inline-flex items-center gap-1 text-xs text-[#25F4EE] hover:underline truncate max-w-xs"
+                                className="inline-flex items-center gap-1 text-xs text-[#FE2C55] dark:text-[#25F4EE] hover:underline truncate max-w-xs"
                               >
                                 <span>{item.platform}</span>
                                 <ExternalLink className="w-3 h-3 shrink-0" aria-hidden="true" />
                               </a>
                             </div>
                             <div className="text-right shrink-0">
-                              <p className="font-mono text-xs font-bold tabular-nums text-white">
+                              <p className="font-mono text-xs font-bold tabular-nums">
                                 {item.liveViews.toLocaleString()}
                               </p>
-                              <p className="text-[10px] text-white/45">views</p>
+                              <p className="text-[10px] text-black/45 dark:text-white/45">views</p>
                             </div>
                           </div>
                         ))}
@@ -665,6 +1350,17 @@ export function CommunityDiscoveryPanel({
           </div>
         </div>
       )}
+
+      {unlockModalPeer && (
+        <PaidChatUnlockModal
+          token={token}
+          peer={unlockModalPeer}
+          onClose={() => setUnlockModalPeer(null)}
+          onSubmitted={() => {
+            loadDirectory();
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -673,54 +1369,76 @@ interface CommunityMessagesPanelProps {
   token: string;
   currentUserId: string;
   initialPeer: CommunityUserSummary | null;
+  onThreadsUpdated?: (unreadCount: number) => void;
 }
 
 export function CommunityMessagesPanel({
   token,
   currentUserId,
   initialPeer,
+  onThreadsUpdated,
 }: CommunityMessagesPanelProps) {
   const [threads, setThreads] = useState<DirectMessageThreadSummary[]>([]);
   const [selectedPeer, setSelectedPeer] = useState<CommunityUserSummary | null>(initialPeer);
   const [messages, setMessages] = useState<DirectMessageRecord[]>([]);
+  const [chatAccess, setChatAccess] = useState<{
+    allowed: boolean;
+    feeUsd: number;
+    status: 'unlocked' | 'payment_required' | 'pending_admin';
+  } | null>(null);
   const [draftText, setDraftText] = useState('');
   const [sending, setSending] = useState(false);
+  const [deletingMsgId, setDeletingMsgId] = useState<string | null>(null);
+  const [confirmClearThread, setConfirmClearThread] = useState(false);
+  const [clearingThread, setClearingThread] = useState(false);
+  const [unlockModalOpen, setUnlockModalOpen] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const scrollBottomRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (initialPeer) {
       setSelectedPeer(initialPeer);
+      setConfirmClearThread(false);
+      setErrorMsg(null);
     }
   }, [initialPeer]);
 
   const loadThreads = useCallback(async () => {
     try {
-      const res = await fetch('/api/community/messages', {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (!res.ok) return;
-      const data = await res.json();
-      if (Array.isArray(data.threads)) {
+      const { res, data } = await fetchJsonSafe<{ threads?: DirectMessageThreadSummary[] }>(
+        '/api/community/messages',
+        {
+          headers: { Authorization: `Bearer ${token}` },
+        },
+      );
+      if (res.ok && Array.isArray(data.threads)) {
         setThreads(data.threads);
+        const totalUnread = data.threads.reduce((acc, t) => acc + (t.unreadCount || 0), 0);
+        onThreadsUpdated?.(totalUnread);
       }
     } catch {
-      // Silent retry
+      // Silent retry on next interval
     }
-  }, [token]);
+  }, [token, onThreadsUpdated]);
 
   const loadConversation = useCallback(
     async (peerId: string) => {
       try {
-        const res = await fetch(`/api/community/messages/${encodeURIComponent(peerId)}`, {
+        const { res, data } = await fetchJsonSafe<{
+          peer?: CommunityUserSummary;
+          messages?: DirectMessageRecord[];
+          chatAccess?: {
+            allowed: boolean;
+            feeUsd: number;
+            status: 'unlocked' | 'payment_required' | 'pending_admin';
+          };
+        }>(`/api/community/messages/${encodeURIComponent(peerId)}`, {
           headers: { Authorization: `Bearer ${token}` },
         });
         if (!res.ok) return;
-        const data = await res.json();
         if (data.peer) setSelectedPeer(data.peer);
-        if (Array.isArray(data.messages)) {
-          setMessages(data.messages);
-        }
+        if (Array.isArray(data.messages)) setMessages(data.messages);
+        if (data.chatAccess) setChatAccess(data.chatAccess);
       } catch {
         // Silent retry
       }
@@ -734,11 +1452,12 @@ export function CommunityMessagesPanel({
       loadConversation(selectedPeer.id);
     }
     const timer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       loadThreads();
       if (selectedPeer) {
         loadConversation(selectedPeer.id);
       }
-    }, 3000);
+    }, 5000);
     return () => window.clearInterval(timer);
   }, [loadThreads, loadConversation, selectedPeer?.id]);
 
@@ -752,7 +1471,16 @@ export function CommunityMessagesPanel({
     setErrorMsg(null);
     setSending(true);
     try {
-      const res = await fetch('/api/community/messages', {
+      const { res, data } = await fetchJsonSafe<{
+        message?: DirectMessageRecord;
+        error?: string;
+        requiresPayment?: boolean;
+        chatAccess?: {
+          allowed: boolean;
+          feeUsd: number;
+          status: 'unlocked' | 'payment_required' | 'pending_admin';
+        };
+      }>('/api/community/messages', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -763,11 +1491,20 @@ export function CommunityMessagesPanel({
           text: draftText.trim(),
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Could not send message.');
+
+      if (res.status === 402 || data.requiresPayment) {
+        if (data.chatAccess) setChatAccess(data.chatAccess);
+        setUnlockModalOpen(true);
+        setErrorMsg(data.error || 'Chat membership fee must be verified by Admin before messaging.');
+        return;
+      }
+
+      if (!res.ok) {
+        throw new Error(data.error || 'Could not send message.');
+      }
       setDraftText('');
       if (data.message) {
-        setMessages((prev) => [...prev, data.message]);
+        setMessages((prev) => [...prev, data.message!]);
       }
       loadThreads();
     } catch (err) {
@@ -777,24 +1514,78 @@ export function CommunityMessagesPanel({
     }
   };
 
+  const handleDeleteMessage = async (messageId: string) => {
+    setDeletingMsgId(messageId);
+    setErrorMsg(null);
+    try {
+      const { res, data } = await fetchJsonSafe<{ ok?: boolean; error?: string }>(
+        `/api/community/messages/${encodeURIComponent(messageId)}`,
+        {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${token}` },
+        },
+      );
+      if (!res.ok) {
+        throw new Error(data.error || 'Could not delete message.');
+      }
+      setMessages((prev) => prev.filter((m) => m.id !== messageId));
+      loadThreads();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to delete message.');
+    } finally {
+      setDeletingMsgId(null);
+    }
+  };
+
+  const handleClearThread = async () => {
+    if (!selectedPeer) return;
+    setClearingThread(true);
+    setErrorMsg(null);
+    try {
+      const { res, data } = await fetchJsonSafe<{ ok?: boolean; error?: string }>(
+        `/api/community/messages/thread/${encodeURIComponent(selectedPeer.id)}`,
+        {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${token}` },
+        },
+      );
+      if (!res.ok) {
+        throw new Error(data.error || 'Could not clear chat conversation.');
+      }
+      setMessages([]);
+      setConfirmClearThread(false);
+      loadThreads();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to clear chat.');
+    } finally {
+      setClearingThread(false);
+    }
+  };
+
+  const isLocked = chatAccess !== null && !chatAccess.allowed;
+
   return (
-    <div className="rounded-2xl border border-white/10 bg-[#0B0C10] overflow-hidden grid grid-cols-1 lg:grid-cols-12 min-h-[520px]">
+    <div className="rounded-3xl border border-black/10 dark:border-white/10 bg-white dark:bg-[#0B0C10] overflow-hidden grid grid-cols-1 lg:grid-cols-12 min-h-[520px] shadow-sm dark:shadow-none">
       {/* Conversation Inbox List */}
-      <div className="lg:col-span-4 border-b lg:border-b-0 lg:border-r border-white/10 flex flex-col">
-        <div className="p-5 border-b border-white/10 flex items-center justify-between">
+      <div className="lg:col-span-4 border-b lg:border-b-0 lg:border-r border-black/10 dark:border-white/10 flex flex-col">
+        <div className="p-5 border-b border-black/10 dark:border-white/10 flex items-center justify-between">
           <div>
-            <h2 className="font-display text-lg font-bold text-white">Direct Messages</h2>
-            <p className="text-[11px] text-white/55">Chat directly with creators &amp; artists</p>
+            <h2 className="font-display text-lg font-bold text-[#0F1115] dark:text-white">
+              Direct Messages
+            </h2>
+            <p className="text-[11px] text-black/55 dark:text-white/55">
+              Private contacts hidden · VYBZ Protected
+            </p>
           </div>
-          <MessageCircle className="w-4 h-4 text-[#25F4EE]" aria-hidden="true" />
+          <MessageCircle className="w-4 h-4 text-[#FE2C55] dark:text-[#25F4EE]" aria-hidden="true" />
         </div>
 
-        <div className="flex-1 overflow-y-auto divide-y divide-white/10">
+        <div className="flex-1 overflow-y-auto divide-y divide-black/10 dark:divide-white/10">
           {threads.length === 0 ? (
-            <div className="p-6 text-center text-xs text-white/55 space-y-2">
+            <div className="p-6 text-center text-xs text-black/55 dark:text-white/55 space-y-2">
               <p>No conversations started yet.</p>
-              <p className="text-white/40">
-                Open the <strong>Discover &amp; Follow</strong> tab and tap Message on any profile.
+              <p className="text-black/45 dark:text-white/40">
+                Open <strong>Discover</strong> below and tap Message on any creator or artist.
               </p>
             </div>
           ) : (
@@ -806,33 +1597,39 @@ export function CommunityMessagesPanel({
                   type="button"
                   onClick={() => {
                     setSelectedPeer(t.peer);
+                    setConfirmClearThread(false);
+                    setErrorMsg(null);
                     loadConversation(t.peer.id);
                   }}
                   className={`w-full text-left p-4 flex items-center gap-3 transition-colors ${
-                    active ? 'bg-[#161924]' : 'hover:bg-white/5'
+                    active
+                      ? 'bg-[#F1F1F2] dark:bg-[#161924]'
+                      : 'hover:bg-black/5 dark:hover:bg-white/5'
                   }`}
                 >
                   {t.peer.photoUrl ? (
                     <img
                       src={t.peer.photoUrl}
                       alt={t.peer.displayName}
-                      className="w-11 h-11 rounded-full object-cover border border-white/20 shrink-0"
+                      className="w-11 h-11 rounded-full object-cover border border-black/10 dark:border-white/20 shrink-0"
                     />
                   ) : (
-                    <div className="w-11 h-11 rounded-full bg-[#1C202B] border border-white/15 flex items-center justify-center text-xs font-bold text-[#25F4EE] shrink-0">
+                    <div className="w-11 h-11 rounded-full bg-[#F1F1F2] dark:bg-[#1C202B] border border-black/10 dark:border-white/15 flex items-center justify-center text-xs font-bold text-[#0F1115] dark:text-[#25F4EE] shrink-0">
                       {t.peer.displayName.slice(0, 2).toUpperCase()}
                     </div>
                   )}
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center justify-between gap-2">
-                      <p className="text-sm font-bold text-white truncate">{t.peer.displayName}</p>
+                      <p className="text-sm font-bold text-[#0F1115] dark:text-white truncate">
+                        {t.peer.displayName}
+                      </p>
                       {t.unreadCount > 0 && (
-                        <span className="font-mono text-[10px] font-bold text-[#25F4EE]">
-                          {t.unreadCount} new
+                        <span className="rounded-full bg-[#FE2C55] px-1.5 py-0.5 font-mono text-[10px] font-bold text-white tabular-nums">
+                          {t.unreadCount}
                         </span>
                       )}
                     </div>
-                    <p className="text-xs text-white/55 truncate mt-0.5">
+                    <p className="text-xs text-black/55 dark:text-white/55 truncate mt-0.5">
                       {t.lastMessage ? t.lastMessage.text : t.peer.handle}
                     </p>
                   </div>
@@ -847,34 +1644,98 @@ export function CommunityMessagesPanel({
       <div className="lg:col-span-8 flex flex-col">
         {selectedPeer ? (
           <>
-            <div className="p-4 sm:p-5 border-b border-white/10 flex items-center gap-3 bg-[#101219]">
-              {selectedPeer.photoUrl ? (
-                <img
-                  src={selectedPeer.photoUrl}
-                  alt={selectedPeer.displayName}
-                  className="w-10 h-10 rounded-full object-cover border border-[#25F4EE]/50"
-                />
-              ) : (
-                <div className="w-10 h-10 rounded-full bg-[#1C202B] flex items-center justify-center text-xs font-bold text-[#25F4EE]">
-                  {selectedPeer.displayName.slice(0, 2).toUpperCase()}
+            <div className="p-4 sm:p-5 border-b border-black/10 dark:border-white/10 flex flex-wrap items-center justify-between gap-3 bg-[#F7F7F8] dark:bg-[#101219]">
+              <div className="flex items-center gap-3 min-w-0">
+                {selectedPeer.photoUrl ? (
+                  <img
+                    src={selectedPeer.photoUrl}
+                    alt={selectedPeer.displayName}
+                    className="w-10 h-10 rounded-full object-cover border border-black/10 dark:border-[#25F4EE]/50 shrink-0"
+                  />
+                ) : (
+                  <div className="w-10 h-10 rounded-full bg-white dark:bg-[#1C202B] border border-black/10 dark:border-white/15 flex items-center justify-center text-xs font-bold text-[#0F1115] dark:text-[#25F4EE] shrink-0">
+                    {selectedPeer.displayName.slice(0, 2).toUpperCase()}
+                  </div>
+                )}
+                <div className="min-w-0">
+                  <p className="font-display text-sm font-bold text-[#0F1115] dark:text-white truncate">
+                    {selectedPeer.displayName}
+                  </p>
+                  <p className="text-[11px] font-mono text-black/60 dark:text-[#25F4EE] truncate">
+                    {selectedPeer.handle.startsWith('@')
+                      ? selectedPeer.handle
+                      : `@${selectedPeer.handle}`}{' '}
+                    · {selectedPeer.role === 'creator' ? 'Creator' : 'Artist'}
+                  </p>
+                </div>
+              </div>
+
+              {/* Clear Conversation Controls (2-click inline confirmation) */}
+              {messages.length > 0 && (
+                <div className="flex items-center gap-2 shrink-0">
+                  {confirmClearThread ? (
+                    <>
+                      <button
+                        type="button"
+                        disabled={clearingThread}
+                        onClick={handleClearThread}
+                        className="rounded-lg bg-[#FE2C55] px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-[#ff4066]"
+                      >
+                        {clearingThread ? 'Clearing...' : 'Confirm Delete Chat'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmClearThread(false)}
+                        className="rounded-lg border border-black/15 dark:border-white/20 px-2.5 py-1.5 text-[11px] font-semibold"
+                      >
+                        Cancel
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmClearThread(true)}
+                      title="Delete conversation"
+                      className="inline-flex items-center gap-1 rounded-lg border border-black/15 dark:border-white/15 px-2.5 py-1.5 text-[11px] font-semibold text-[#FE2C55] hover:bg-[#FE2C55]/10 transition-colors"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Delete Chat</span>
+                    </button>
+                  )}
                 </div>
               )}
-              <div>
-                <p className="font-display text-sm font-bold text-white">
-                  {selectedPeer.displayName}
-                </p>
-                <p className="text-[11px] font-mono text-[#25F4EE]">
-                  {selectedPeer.handle.startsWith('@')
-                    ? selectedPeer.handle
-                    : `@${selectedPeer.handle}`}{' '}
-                  · {selectedPeer.role === 'creator' ? 'Creator' : 'Artist'}
-                </p>
-              </div>
             </div>
+
+            {isLocked && chatAccess && (
+              <div className="m-4 rounded-2xl border border-[#FE2C55]/35 bg-[#FE2C55]/10 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                <div className="space-y-1">
+                  <p className="font-bold text-[#FE2C55] flex items-center gap-1.5">
+                    <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+                    {chatAccess.status === 'pending_admin'
+                      ? 'Escrow Payment Pending Admin Confirmation'
+                      : `Paid Chat Membership Required ($${chatAccess.feeUsd.toFixed(2)})`}
+                  </p>
+                  <p className="text-black/75 dark:text-white/80">
+                    {chatAccess.status === 'pending_admin'
+                      ? `Your chat unlock proof for ${selectedPeer.displayName} is under Admin verification. Chat opens immediately once confirmed.`
+                      : `Pay $${chatAccess.feeUsd.toFixed(2)} via VYBZ Admin Escrow so Admin verifies and unlocks chat with ${selectedPeer.displayName}.`}
+                  </p>
+                </div>
+                {chatAccess.status !== 'pending_admin' && (
+                  <button
+                    type="button"
+                    onClick={() => setUnlockModalOpen(true)}
+                    className="rounded-xl bg-[#FE2C55] px-4 py-2 text-xs font-extrabold text-white hover:bg-[#ff4066] shrink-0"
+                  >
+                    Pay via Admin Escrow
+                  </button>
+                )}
+              </div>
+            )}
 
             <div className="flex-1 overflow-y-auto p-5 space-y-3 max-h-[420px]">
               {messages.length === 0 ? (
-                <p className="text-center text-xs text-white/50 py-12">
+                <p className="text-center text-xs text-black/50 dark:text-white/50 py-12">
                   Say hello to {selectedPeer.displayName}. Start your collaboration chat below.
                 </p>
               ) : (
@@ -883,19 +1744,33 @@ export function CommunityMessagesPanel({
                   return (
                     <div
                       key={m.id}
-                      className={`flex ${mine ? 'justify-end' : 'justify-start'}`}
+                      className={`group flex items-end gap-1.5 ${mine ? 'justify-end' : 'justify-start'}`}
                     >
+                      {mine && (
+                        <button
+                          type="button"
+                          disabled={deletingMsgId === m.id}
+                          onClick={() => handleDeleteMessage(m.id)}
+                          aria-label="Delete message"
+                          title="Delete message"
+                          className="opacity-70 hover:opacity-100 p-1 text-black/45 dark:text-white/45 hover:text-[#FE2C55] transition-colors"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                        </button>
+                      )}
                       <div
                         className={`max-w-[78%] rounded-2xl px-4 py-2.5 text-sm leading-relaxed ${
                           mine
-                            ? 'bg-[#25F4EE] text-black font-medium rounded-br-sm'
-                            : 'bg-[#171A23] text-white border border-white/10 rounded-bl-sm'
+                            ? 'bg-[#0F1115] text-white dark:bg-[#25F4EE] dark:text-black font-medium rounded-br-sm'
+                            : 'bg-[#F1F1F2] text-[#0F1115] border border-black/5 dark:bg-[#171A23] dark:text-white dark:border-white/10 rounded-bl-sm'
                         }`}
                       >
                         <p>{m.text}</p>
                         <p
                           className={`text-[10px] mt-1 ${
-                            mine ? 'text-black/60 text-right' : 'text-white/45'
+                            mine
+                              ? 'text-white/60 dark:text-black/60 text-right'
+                              : 'text-black/45 dark:text-white/45'
                           }`}
                         >
                           {new Date(m.createdAt).toLocaleTimeString([], {
@@ -912,24 +1787,29 @@ export function CommunityMessagesPanel({
             </div>
 
             {errorMsg && (
-              <p className="px-5 pb-2 text-xs text-[#FE2C55]">{errorMsg}</p>
+              <p className="px-5 pb-2 text-xs text-[#FE2C55] font-medium">{errorMsg}</p>
             )}
 
             <form
               onSubmit={handleSend}
-              className="p-4 border-t border-white/10 bg-[#101219] flex items-center gap-3"
+              className="p-4 border-t border-black/10 dark:border-white/10 bg-[#F7F7F8] dark:bg-[#101219] flex items-center gap-3"
             >
               <input
                 type="text"
+                disabled={isLocked}
                 value={draftText}
                 onChange={(e) => setDraftText(e.target.value)}
-                placeholder={`Write a message to ${selectedPeer.displayName}...`}
-                className="flex-1 rounded-xl border border-white/15 bg-[#090A0F] px-4 py-2.5 text-sm text-white focus:border-[#25F4EE] focus:outline-none"
+                placeholder={
+                  isLocked
+                    ? 'Unlock paid chat membership above to message...'
+                    : `Write a message to ${selectedPeer.displayName}...`
+                }
+                className="flex-1 rounded-xl border border-black/15 dark:border-white/15 bg-white dark:bg-[#090A0F] px-4 py-2.5 text-sm text-[#0F1115] dark:text-white focus:border-[#0F1115] dark:focus:border-[#25F4EE] focus:outline-none disabled:opacity-50"
               />
               <button
                 type="submit"
-                disabled={sending || !draftText.trim()}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-[#25F4EE] px-4 py-2.5 text-xs font-extrabold text-black hover:bg-[#52F7F2] disabled:opacity-50 transition-colors"
+                disabled={sending || isLocked || !draftText.trim()}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[#FE2C55] px-4 py-2.5 text-xs font-extrabold text-white hover:bg-[#ff4066] disabled:opacity-50 transition-colors"
               >
                 <Send className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>{sending ? 'Sending' : 'Send'}</span>
@@ -937,15 +1817,26 @@ export function CommunityMessagesPanel({
             </form>
           </>
         ) : (
-          <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-sm text-white/55">
-            <MessageCircle className="w-8 h-8 text-[#25F4EE]/60 mb-3" aria-hidden="true" />
-            <p className="font-semibold text-white/80">Select a conversation</p>
-            <p className="text-xs text-white/45 mt-1 max-w-xs">
-              Pick a member on the left or go to <strong>Discover &amp; Follow</strong> to message any creator or artist on VYBZ NETWORK.
+          <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-sm text-black/55 dark:text-white/55">
+            <MessageCircle className="w-8 h-8 text-[#FE2C55] dark:text-[#25F4EE]/60 mb-3" aria-hidden="true" />
+            <p className="font-semibold text-[#0F1115] dark:text-white/80">Select a conversation</p>
+            <p className="text-xs text-black/50 dark:text-white/45 mt-1 max-w-xs">
+              Pick a conversation on the left or tap <strong>Discover</strong> to message any creator or artist on VYBZ NETWORK.
             </p>
           </div>
         )}
       </div>
+
+      {unlockModalOpen && selectedPeer && (
+        <PaidChatUnlockModal
+          token={token}
+          peer={selectedPeer}
+          onClose={() => setUnlockModalOpen(false)}
+          onSubmitted={() => {
+            if (selectedPeer) loadConversation(selectedPeer.id);
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -978,12 +1869,14 @@ export function AffiliationMonetizationPanel({ token }: AffiliationPanelProps) {
 
   const loadAffiliation = useCallback(async () => {
     try {
-      const res = await fetch('/api/affiliation/me', {
+      const { res, data } = await fetchJsonSafe<AffiliationDashboardData>('/api/affiliation/me', {
         headers: { Authorization: `Bearer ${token}` },
       });
-      if (!res.ok) return;
-      const data = (await res.json()) as AffiliationDashboardData;
-      setAff(data);
+      if (res.ok && data) {
+        setAff(data);
+      }
+    } catch {
+      // Ignore transient errors
     } finally {
       setLoading(false);
     }
@@ -1048,20 +1941,22 @@ export function AffiliationMonetizationPanel({ token }: AffiliationPanelProps) {
 
     setSubmitting(true);
     try {
-      const res = await fetch('/api/affiliation/withdraw', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
+      const { res, data } = await fetchJsonSafe<{ error?: string; message?: string }>(
+        '/api/affiliation/withdraw',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            amountUsd: Number(num.toFixed(2)),
+            method,
+            paymentDetails,
+            note: note.trim(),
+          }),
         },
-        body: JSON.stringify({
-          amountUsd: Number(num.toFixed(2)),
-          method,
-          paymentDetails,
-          note: note.trim(),
-        }),
-      });
-      const data = await res.json();
+      );
       if (!res.ok) throw new Error(data.error || 'Could not process affiliate withdrawal.');
       setStatusMsg({
         type: 'ok',
@@ -1084,7 +1979,7 @@ export function AffiliationMonetizationPanel({ token }: AffiliationPanelProps) {
 
   if (loading || !aff) {
     return (
-      <div className="rounded-2xl border border-white/10 bg-[#0B0C10] p-6 text-sm text-white/60">
+      <div className="rounded-3xl border border-black/10 dark:border-white/10 bg-white dark:bg-[#0B0C10] p-6 text-sm text-black/60 dark:text-white/60">
         Loading Affiliation Program...
       </div>
     );
@@ -1095,25 +1990,27 @@ export function AffiliationMonetizationPanel({ token }: AffiliationPanelProps) {
   return (
     <div className="space-y-6">
       {/* Header Banner + Referral Link */}
-      <div className="rounded-2xl border border-[#25F4EE]/30 bg-gradient-to-br from-[#0B0F16] to-[#0B0C10] p-6 sm:p-8 space-y-5">
+      <div className="rounded-3xl border border-black/10 dark:border-[#25F4EE]/30 bg-white dark:bg-gradient-to-br dark:from-[#0B0F16] dark:to-[#0B0C10] p-6 sm:p-8 space-y-5 shadow-sm dark:shadow-none">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="space-y-1.5">
-            <div className="flex items-center gap-2 text-xs font-bold text-[#25F4EE]">
+            <div className="flex items-center gap-2 text-xs font-bold text-[#FE2C55] dark:text-[#25F4EE]">
               <Gift className="w-4 h-4" aria-hidden="true" />
               <span>VYBZ Affiliation Program · No Minimum Withdrawal</span>
             </div>
-            <h2 className="font-display text-2xl font-extrabold text-white">
+            <h2 className="font-display text-2xl font-extrabold text-[#0F1115] dark:text-white">
               Earn $10 Directly for Every 5 Qualified Creators/Artists
             </h2>
-            <p className="text-xs text-white/70 max-w-2xl leading-relaxed">
+            <p className="text-xs text-black/70 dark:text-white/70 max-w-2xl leading-relaxed">
               Invite 5 users with your link. Once each invited member submits content and it is
               approved by Admin, <strong>$10.00</strong> unlocks immediately. Withdraw anytime with{' '}
               <strong>$0 minimum</strong>.
             </p>
           </div>
-          <div className="rounded-xl border border-white/15 bg-black/60 px-4 py-3 text-right shrink-0">
-            <p className="text-[11px] text-white/55">Your Referral Code</p>
-            <p className="font-mono text-base font-extrabold text-[#25F4EE]">{aff.referralCode}</p>
+          <div className="rounded-xl border border-black/10 dark:border-white/15 bg-[#F7F7F8] dark:bg-black/60 px-4 py-3 text-right shrink-0">
+            <p className="text-[11px] text-black/55 dark:text-white/55">Your Referral Code</p>
+            <p className="font-mono text-base font-extrabold text-[#0F1115] dark:text-[#25F4EE]">
+              {aff.referralCode}
+            </p>
           </div>
         </div>
 
@@ -1124,12 +2021,12 @@ export function AffiliationMonetizationPanel({ token }: AffiliationPanelProps) {
             readOnly
             value={inviteUrl}
             aria-label="Your Affiliation Invite Link"
-            className="flex-1 rounded-xl border border-white/15 bg-[#12141A] px-4 py-2.5 text-xs font-mono text-white/90"
+            className="flex-1 rounded-xl border border-black/15 dark:border-white/15 bg-[#F7F7F8] dark:bg-[#12141A] px-4 py-2.5 text-xs font-mono text-[#0F1115] dark:text-white/90"
           />
           <button
             type="button"
             onClick={handleCopy}
-            className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#25F4EE] px-5 py-2.5 text-xs font-extrabold text-black hover:bg-[#52F7F2] transition-colors shrink-0"
+            className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#0F1115] text-white dark:bg-[#25F4EE] dark:text-black px-5 py-2.5 text-xs font-extrabold hover:opacity-90 transition-colors shrink-0"
           >
             {copied ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
             <span>{copied ? 'Link Copied' : 'Copy Invite Link'}</span>
@@ -1137,16 +2034,16 @@ export function AffiliationMonetizationPanel({ token }: AffiliationPanelProps) {
         </div>
 
         {/* Milestone Progress Bar */}
-        <div className="rounded-xl border border-white/10 bg-[#12141A] p-4 space-y-2.5">
+        <div className="rounded-xl border border-black/10 dark:border-white/10 bg-[#F7F7F8] dark:bg-[#12141A] p-4 space-y-2.5">
           <div className="flex items-center justify-between text-xs">
-            <span className="font-semibold text-white">
+            <span className="font-semibold text-[#0F1115] dark:text-white">
               Current Cycle Progress: {aff.currentCycleProgress} / {aff.milestoneSize} qualified
             </span>
-            <span className="font-mono text-[#25F4EE]">
+            <span className="font-mono font-bold text-[#FE2C55] dark:text-[#25F4EE]">
               {aff.remainingForNextBonus} more for next +${aff.milestoneBonusUsd.toFixed(2)}
             </span>
           </div>
-          <div className="h-2.5 rounded-full bg-black overflow-hidden border border-white/10">
+          <div className="h-2.5 rounded-full bg-black/10 dark:bg-black overflow-hidden border border-black/5 dark:border-white/10">
             <div
               className="h-full bg-gradient-to-r from-[#25F4EE] to-[#FE2C55] transition-all duration-500"
               style={{ width: `${progressPct}%` }}
@@ -1156,27 +2053,29 @@ export function AffiliationMonetizationPanel({ token }: AffiliationPanelProps) {
 
         {/* KPI Strip */}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-          <div className="rounded-xl border border-white/10 bg-black/40 p-4">
-            <p className="text-[11px] text-white/55">Referred Users</p>
-            <p className="mt-1 font-display text-2xl font-extrabold tabular-nums text-white">
+          <div className="rounded-xl border border-black/10 dark:border-white/10 bg-[#F7F7F8] dark:bg-black/40 p-4">
+            <p className="text-[11px] text-black/55 dark:text-white/55">Referred Users</p>
+            <p className="mt-1 font-display text-2xl font-extrabold tabular-nums">
               {aff.totalReferred}
             </p>
           </div>
-          <div className="rounded-xl border border-white/10 bg-black/40 p-4">
-            <p className="text-[11px] text-white/55">Qualified (Approved Link)</p>
-            <p className="mt-1 font-display text-2xl font-extrabold tabular-nums text-[#25F4EE]">
+          <div className="rounded-xl border border-black/10 dark:border-white/10 bg-[#F7F7F8] dark:bg-black/40 p-4">
+            <p className="text-[11px] text-black/55 dark:text-white/55">Qualified (Approved Link)</p>
+            <p className="mt-1 font-display text-2xl font-extrabold tabular-nums text-emerald-700 dark:text-[#25F4EE]">
               {aff.qualifiedCount}
             </p>
           </div>
-          <div className="rounded-xl border border-white/10 bg-black/40 p-4">
-            <p className="text-[11px] text-white/55">Total Affiliate Earned</p>
-            <p className="mt-1 font-display text-2xl font-extrabold tabular-nums text-white">
+          <div className="rounded-xl border border-black/10 dark:border-white/10 bg-[#F7F7F8] dark:bg-black/40 p-4">
+            <p className="text-[11px] text-black/55 dark:text-white/55">Total Affiliate Earned</p>
+            <p className="mt-1 font-display text-2xl font-extrabold tabular-nums">
               ${aff.totalBonusEarnedUsd.toFixed(2)}
             </p>
           </div>
-          <div className="rounded-xl border border-[#25F4EE]/40 bg-[#0B1B1D] p-4">
-            <p className="text-[11px] text-[#25F4EE]">Available Anytime ($0 Min)</p>
-            <p className="mt-1 font-display text-2xl font-extrabold tabular-nums text-[#25F4EE]">
+          <div className="rounded-xl border border-[#25F4EE]/50 bg-[#25F4EE]/15 dark:bg-[#0B1B1D] p-4">
+            <p className="text-[11px] font-bold text-[#0F1115] dark:text-[#25F4EE]">
+              Available Anytime ($0 Min)
+            </p>
+            <p className="mt-1 font-display text-2xl font-extrabold tabular-nums text-[#0F1115] dark:text-[#25F4EE]">
               ${aff.availableBalanceUsd.toFixed(2)}
             </p>
           </div>
@@ -1185,14 +2084,14 @@ export function AffiliationMonetizationPanel({ token }: AffiliationPanelProps) {
 
       {/* Withdraw Anytime Form + Referrals & History */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        <div className="lg:col-span-5 rounded-2xl border border-white/10 bg-[#0B0C10] p-6 space-y-4">
+        <div className="lg:col-span-5 rounded-3xl border border-black/10 dark:border-white/10 bg-white dark:bg-[#0B0C10] p-6 space-y-4 shadow-sm dark:shadow-none">
           <div className="flex items-center justify-between gap-2">
-            <h3 className="font-display text-lg font-bold text-white">Withdraw Affiliate Bonus</h3>
-            <span className="font-mono text-xs text-[#25F4EE] tabular-nums">
+            <h3 className="font-display text-lg font-bold">Withdraw Affiliate Bonus</h3>
+            <span className="font-mono text-xs font-bold text-[#FE2C55] dark:text-[#25F4EE] tabular-nums">
               Anytime · Min $0
             </span>
           </div>
-          <p className="text-xs text-white/60">
+          <p className="text-xs text-black/60 dark:text-white/60">
             No minimum threshold required. Request your affiliate earnings anytime via M-Pesa, Wire
             Transfer, or PayPal.
           </p>
@@ -1202,7 +2101,7 @@ export function AffiliationMonetizationPanel({ token }: AffiliationPanelProps) {
               role="status"
               className={`rounded-xl px-4 py-3 text-xs border ${
                 statusMsg.type === 'ok'
-                  ? 'bg-emerald-500/10 border-emerald-400/40 text-emerald-300'
+                  ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-800 dark:text-emerald-300'
                   : 'bg-[#FE2C55]/10 border-[#FE2C55]/40 text-[#FE2C55]'
               }`}
             >
@@ -1225,8 +2124,8 @@ export function AffiliationMonetizationPanel({ token }: AffiliationPanelProps) {
                   onClick={() => setMethod(key)}
                   className={`flex items-center justify-center gap-1.5 rounded-lg border px-2 py-2 text-xs font-bold transition-colors ${
                     method === key
-                      ? 'bg-[#25F4EE] text-black border-[#25F4EE]'
-                      : 'bg-[#12141A] text-white/80 border-white/15'
+                      ? 'bg-[#0F1115] text-white border-[#0F1115] dark:bg-[#25F4EE] dark:text-black dark:border-[#25F4EE]'
+                      : 'bg-[#F7F7F8] text-black/75 border-black/15 dark:bg-[#12141A] dark:text-white/80 dark:border-white/15'
                   }`}
                 >
                   <Icon className="w-3.5 h-3.5" aria-hidden="true" />
@@ -1237,14 +2136,14 @@ export function AffiliationMonetizationPanel({ token }: AffiliationPanelProps) {
 
             <div>
               <div className="flex items-center justify-between mb-1">
-                <label htmlFor="affAmount" className="text-xs font-semibold text-white/80">
+                <label htmlFor="affAmount" className="text-xs font-semibold">
                   Amount (USD, no minimum) *
                 </label>
                 <button
                   type="button"
                   disabled={aff.availableBalanceUsd <= 0}
                   onClick={() => setAmount(aff.availableBalanceUsd.toFixed(2))}
-                  className="text-[11px] font-bold text-[#25F4EE] hover:underline disabled:opacity-40"
+                  className="text-[11px] font-bold text-[#FE2C55] dark:text-[#25F4EE] hover:underline disabled:opacity-40"
                 >
                   Use Max (${aff.availableBalanceUsd.toFixed(2)})
                 </button>
@@ -1259,19 +2158,19 @@ export function AffiliationMonetizationPanel({ token }: AffiliationPanelProps) {
                 value={amount}
                 onChange={(e) => setAmount(e.target.value)}
                 placeholder="0.00"
-                className="w-full rounded-lg border border-white/15 bg-[#12141A] px-3.5 py-2 text-sm font-mono tabular-nums text-white focus:border-[#25F4EE] focus:outline-none"
+                className="w-full rounded-lg border border-black/15 dark:border-white/15 bg-[#F7F7F8] dark:bg-[#12141A] px-3.5 py-2 text-sm font-mono tabular-nums focus:border-[#0F1115] dark:focus:border-[#25F4EE] focus:outline-none"
               />
             </div>
 
             {method === 'mpesa' && (
-              <div className="space-y-2.5 rounded-xl border border-white/10 bg-[#12141A] p-3.5 text-xs">
+              <div className="space-y-2.5 rounded-xl border border-black/10 dark:border-white/10 bg-[#F7F7F8] dark:bg-[#12141A] p-3.5 text-xs">
                 <input
                   type="text"
                   required
                   placeholder="Registered M-Pesa Full Name *"
                   value={details.mpesaFullName}
                   onChange={(e) => setDetails({ ...details, mpesaFullName: e.target.value })}
-                  className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                  className="w-full rounded-lg border border-black/15 dark:border-white/15 bg-white dark:bg-black px-3 py-2"
                 />
                 <input
                   type="tel"
@@ -1279,7 +2178,7 @@ export function AffiliationMonetizationPanel({ token }: AffiliationPanelProps) {
                   placeholder="M-Pesa Phone (+254 / +255...) *"
                   value={details.mpesaPhone}
                   onChange={(e) => setDetails({ ...details, mpesaPhone: e.target.value })}
-                  className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                  className="w-full rounded-lg border border-black/15 dark:border-white/15 bg-white dark:bg-black px-3 py-2"
                 />
                 <input
                   type="text"
@@ -1287,20 +2186,20 @@ export function AffiliationMonetizationPanel({ token }: AffiliationPanelProps) {
                   placeholder="Network (e.g. Safaricom M-Pesa)"
                   value={details.mpesaNetwork}
                   onChange={(e) => setDetails({ ...details, mpesaNetwork: e.target.value })}
-                  className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                  className="w-full rounded-lg border border-black/15 dark:border-white/15 bg-white dark:bg-black px-3 py-2"
                 />
               </div>
             )}
 
             {method === 'wire_transfer' && (
-              <div className="space-y-2.5 rounded-xl border border-white/10 bg-[#12141A] p-3.5 text-xs">
+              <div className="space-y-2.5 rounded-xl border border-black/10 dark:border-white/10 bg-[#F7F7F8] dark:bg-[#12141A] p-3.5 text-xs">
                 <input
                   type="text"
                   required
                   placeholder="Account Holder Name *"
                   value={details.bankAccountName}
                   onChange={(e) => setDetails({ ...details, bankAccountName: e.target.value })}
-                  className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                  className="w-full rounded-lg border border-black/15 dark:border-white/15 bg-white dark:bg-black px-3 py-2"
                 />
                 <input
                   type="text"
@@ -1308,7 +2207,7 @@ export function AffiliationMonetizationPanel({ token }: AffiliationPanelProps) {
                   placeholder="Bank Name *"
                   value={details.bankName}
                   onChange={(e) => setDetails({ ...details, bankName: e.target.value })}
-                  className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                  className="w-full rounded-lg border border-black/15 dark:border-white/15 bg-white dark:bg-black px-3 py-2"
                 />
                 <div className="grid grid-cols-2 gap-2">
                   <input
@@ -1319,7 +2218,7 @@ export function AffiliationMonetizationPanel({ token }: AffiliationPanelProps) {
                     onChange={(e) =>
                       setDetails({ ...details, bankAccountNumber: e.target.value })
                     }
-                    className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                    className="w-full rounded-lg border border-black/15 dark:border-white/15 bg-white dark:bg-black px-3 py-2"
                   />
                   <input
                     type="text"
@@ -1327,7 +2226,7 @@ export function AffiliationMonetizationPanel({ token }: AffiliationPanelProps) {
                     placeholder="SWIFT / BIC *"
                     value={details.bankSwiftCode}
                     onChange={(e) => setDetails({ ...details, bankSwiftCode: e.target.value })}
-                    className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                    className="w-full rounded-lg border border-black/15 dark:border-white/15 bg-white dark:bg-black px-3 py-2"
                   />
                 </div>
                 <input
@@ -1336,20 +2235,20 @@ export function AffiliationMonetizationPanel({ token }: AffiliationPanelProps) {
                   placeholder="Bank Country *"
                   value={details.bankCountry}
                   onChange={(e) => setDetails({ ...details, bankCountry: e.target.value })}
-                  className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                  className="w-full rounded-lg border border-black/15 dark:border-white/15 bg-white dark:bg-black px-3 py-2"
                 />
               </div>
             )}
 
             {method === 'paypal' && (
-              <div className="space-y-2.5 rounded-xl border border-white/10 bg-[#12141A] p-3.5 text-xs">
+              <div className="space-y-2.5 rounded-xl border border-black/10 dark:border-white/10 bg-[#F7F7F8] dark:bg-[#12141A] p-3.5 text-xs">
                 <input
                   type="email"
                   required
                   placeholder="PayPal Email Address *"
                   value={details.paypalEmail}
                   onChange={(e) => setDetails({ ...details, paypalEmail: e.target.value })}
-                  className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                  className="w-full rounded-lg border border-black/15 dark:border-white/15 bg-white dark:bg-black px-3 py-2"
                 />
                 <input
                   type="text"
@@ -1357,7 +2256,7 @@ export function AffiliationMonetizationPanel({ token }: AffiliationPanelProps) {
                   placeholder="PayPal Account Holder Name *"
                   value={details.paypalAccountName}
                   onChange={(e) => setDetails({ ...details, paypalAccountName: e.target.value })}
-                  className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                  className="w-full rounded-lg border border-black/15 dark:border-white/15 bg-white dark:bg-black px-3 py-2"
                 />
               </div>
             )}
@@ -1367,7 +2266,7 @@ export function AffiliationMonetizationPanel({ token }: AffiliationPanelProps) {
               value={note}
               onChange={(e) => setNote(e.target.value)}
               placeholder="Optional note for Admin"
-              className="w-full rounded-lg border border-white/15 bg-[#12141A] px-3.5 py-2 text-xs text-white"
+              className="w-full rounded-lg border border-black/15 dark:border-white/15 bg-[#F7F7F8] dark:bg-[#12141A] px-3.5 py-2 text-xs"
             />
 
             <button
@@ -1382,37 +2281,40 @@ export function AffiliationMonetizationPanel({ token }: AffiliationPanelProps) {
 
         <div className="lg:col-span-7 space-y-6">
           {/* Referred Members List */}
-          <div className="rounded-2xl border border-white/10 bg-[#0B0C10] p-6 space-y-4">
+          <div className="rounded-3xl border border-black/10 dark:border-white/10 bg-white dark:bg-[#0B0C10] p-6 space-y-4 shadow-sm dark:shadow-none">
             <div className="flex items-center justify-between">
-              <h3 className="font-display text-lg font-bold text-white">Invited Members Tracker</h3>
-              <span className="font-mono text-xs text-white/55">{aff.referrals.length} referred</span>
+              <h3 className="font-display text-lg font-bold">Invited Members Tracker</h3>
+              <span className="font-mono text-xs text-black/55 dark:text-white/55">
+                {aff.referrals.length} referred
+              </span>
             </div>
             {aff.referrals.length === 0 ? (
-              <p className="text-xs text-white/55 py-6 text-center border-t border-white/10">
+              <p className="text-xs text-black/55 dark:text-white/55 py-6 text-center border-t border-black/10 dark:border-white/10">
                 No referred signups yet. Share your link above — every 5 friends whose links are approved unlock $10.00.
               </p>
             ) : (
-              <div className="divide-y divide-white/10 border-t border-white/10 text-xs">
+              <div className="divide-y divide-black/10 dark:divide-white/10 border-t border-black/10 dark:border-white/10 text-xs">
                 {aff.referrals.map((r) => (
                   <div key={r.id} className="py-3 flex items-center justify-between gap-3">
                     <div>
-                      <p className="font-bold text-white">
+                      <p className="font-bold">
                         {r.referredName}{' '}
-                        <span className="font-normal text-white/50">
-                          · {r.referredRole === 'creator' ? 'Creator' : 'Artist'} · {r.referredEmailMasked}
+                        <span className="font-normal text-black/55 dark:text-white/50">
+                          · {r.referredRole === 'creator' ? 'Creator' : 'Artist'} ·{' '}
+                          {r.referredEmailMasked}
                         </span>
                       </p>
-                      <p className="text-white/50 mt-0.5">
+                      <p className="text-black/55 dark:text-white/50 mt-0.5">
                         Content submitted: {r.totalContentCount} · Approved: {r.approvedContentCount}
                       </p>
                     </div>
                     <span
                       className={`font-bold shrink-0 ${
                         r.status === 'qualified'
-                          ? 'text-[#25F4EE]'
+                          ? 'text-emerald-700 dark:text-[#25F4EE]'
                           : r.status === 'pending_content'
-                            ? 'text-amber-300'
-                            : 'text-white/60'
+                            ? 'text-amber-700 dark:text-amber-300'
+                            : 'text-black/55 dark:text-white/60'
                       }`}
                     >
                       {r.status === 'qualified'
@@ -1428,47 +2330,51 @@ export function AffiliationMonetizationPanel({ token }: AffiliationPanelProps) {
           </div>
 
           {/* Affiliation Withdrawals History */}
-          <div className="rounded-2xl border border-white/10 bg-[#0B0C10] p-6 space-y-4">
+          <div className="rounded-3xl border border-black/10 dark:border-white/10 bg-white dark:bg-[#0B0C10] p-6 space-y-4 shadow-sm dark:shadow-none">
             <div className="flex items-center justify-between">
-              <h3 className="font-display text-lg font-bold text-white">
-                Affiliate Withdrawals History
-              </h3>
-              <span className="font-mono text-xs text-white/55">
+              <h3 className="font-display text-lg font-bold">Affiliate Withdrawals History</h3>
+              <span className="font-mono text-xs text-black/55 dark:text-white/55">
                 {aff.withdrawals.length} requests
               </span>
             </div>
             {aff.withdrawals.length === 0 ? (
-              <p className="text-xs text-white/55 py-4 border-t border-white/10">
+              <p className="text-xs text-black/55 dark:text-white/55 py-4 border-t border-black/10 dark:border-white/10">
                 No affiliate withdrawal requests yet.
               </p>
             ) : (
-              <div className="divide-y divide-white/10 border-t border-white/10 text-xs">
+              <div className="divide-y divide-black/10 dark:divide-white/10 border-t border-black/10 dark:border-white/10 text-xs">
                 {aff.withdrawals.map((w) => (
                   <div key={w.id} className="py-3 flex items-center justify-between gap-3">
                     <div>
-                      <p className="font-bold text-white">
-                        <span className="font-mono text-white/55">{w.referenceId}</span> ·{' '}
-                        {w.method.toUpperCase()} ·{' '}
+                      <p className="font-bold">
+                        <span className="font-mono text-black/55 dark:text-white/55">
+                          {w.referenceId}
+                        </span>{' '}
+                        · {w.method.toUpperCase()} ·{' '}
                         <span
                           className={
                             w.status === 'completed'
-                              ? 'text-emerald-400'
+                              ? 'text-emerald-600 dark:text-emerald-400'
                               : w.status === 'approved'
-                                ? 'text-[#25F4EE]'
+                                ? 'text-cyan-700 dark:text-[#25F4EE]'
                                 : w.status === 'declined'
                                   ? 'text-[#FE2C55]'
-                                  : 'text-amber-300'
+                                  : 'text-amber-700 dark:text-amber-300'
                           }
                         >
                           {w.status}
                         </span>
                       </p>
                       {w.transactionRef && (
-                        <p className="font-mono text-emerald-300 mt-0.5">Tx: {w.transactionRef}</p>
+                        <p className="font-mono text-emerald-700 dark:text-emerald-300 mt-0.5">
+                          Tx: {w.transactionRef}
+                        </p>
                       )}
-                      {w.adminNote && <p className="text-white/55 mt-0.5">{w.adminNote}</p>}
+                      {w.adminNote && (
+                        <p className="text-black/55 dark:text-white/55 mt-0.5">{w.adminNote}</p>
+                      )}
                     </div>
-                    <p className="font-mono text-base font-extrabold tabular-nums text-[#25F4EE]">
+                    <p className="font-mono text-base font-extrabold tabular-nums text-[#0F1115] dark:text-[#25F4EE]">
                       ${w.amountUsd.toFixed(2)}
                     </p>
                   </div>

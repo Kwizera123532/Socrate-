@@ -1,24 +1,32 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertTriangle,
+  Bookmark,
   Calendar,
   CheckCircle2,
   Clock,
-  DollarSign,
   ExternalLink,
+  Grid3X3,
+  Heart,
   Landmark,
-  MessageCircle,
+  Lock,
+  Play,
   Plus,
+  PlusCircle,
+  ShieldCheck,
   Smartphone,
-  Users,
-  Video,
   Wallet,
+  X,
   XCircle,
 } from 'lucide-react';
 import { AFRICAN_COUNTRIES, DEFAULT_SITE_CONFIG } from '../content/platformContent';
+import { fetchJsonSafe } from '../lib/safeFetch';
+import { useVybzTheme } from '../lib/theme';
 import {
   CommunityUserSummary,
   CreatorDashboardData,
+  CreatorPostItem,
+  DirectMessageThreadSummary,
   SiteContentConfig,
   WithdrawalMethod,
   WithdrawalRequestItem,
@@ -29,6 +37,7 @@ import {
   AffiliationMonetizationPanel,
   CommunityDiscoveryPanel,
   CommunityMessagesPanel,
+  TikTokBottomNav,
   TikTokProfileHeader,
 } from '../components/CommunityNetworkSection';
 
@@ -39,6 +48,13 @@ interface CreatorNetworkPageProps {
 }
 
 const PLATFORMS = ['TikTok', 'Instagram', 'YouTube', 'Facebook', 'Snapchat', 'X (Twitter)'];
+
+function formatGridViews(val: number): string {
+  if (!Number.isFinite(val) || val <= 0) return '0';
+  if (val >= 1_000_000) return `${(val / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
+  if (val >= 1_000) return `${(val / 1_000).toFixed(1).replace(/\.0$/, '')}K`;
+  return String(val);
+}
 
 function readInitialReferralCode(): string {
   try {
@@ -56,6 +72,7 @@ function readInitialReferralCode(): string {
 
 export function CreatorNetworkPage({ token, onAuthToken, siteConfig }: CreatorNetworkPageProps) {
   const pageCopy = siteConfig?.pages?.creatorNetwork ?? DEFAULT_SITE_CONFIG.pages.creatorNetwork;
+  const { theme } = useVybzTheme();
   const [authTab, setAuthTab] = useState<'register' | 'login'>('register');
   const [showForgotPassword, setShowForgotPassword] = useState(false);
 
@@ -74,11 +91,14 @@ export function CreatorNetworkPage({ token, onAuthToken, siteConfig }: CreatorNe
   const [dashLoading, setDashLoading] = useState(false);
   const [liveTickSec, setLiveTickSec] = useState(0);
   const [socialStats, setSocialStats] = useState({ followersCount: 0, followingCount: 0 });
+  const [unreadInboxCount, setUnreadInboxCount] = useState(0);
 
-  const [activeTab, setActiveTab] = useState<'content' | 'monetization' | 'discover' | 'messages'>(
-    'content',
-  );
+  const [activeTab, setActiveTab] = useState<
+    'content' | 'discover' | 'monetization' | 'settings' | 'messages'
+  >('content');
   const [chatPeer, setChatPeer] = useState<CommunityUserSummary | null>(null);
+  const [showSubmitModal, setShowSubmitModal] = useState(false);
+  const [selectedPostModal, setSelectedPostModal] = useState<CreatorPostItem | null>(null);
 
   const [editingProfile, setEditingProfile] = useState(false);
   const [editForm, setEditForm] = useState({
@@ -93,9 +113,24 @@ export function CreatorNetworkPage({ token, onAuthToken, siteConfig }: CreatorNe
     profileLinks: '',
     payoutMethod: '',
     payoutDetails: '',
+    chatAccessMode: 'free' as 'free' | 'paid',
+    chatFeeUsd: '0',
+    chatPayoutMethod: 'M-Pesa',
+    chatPayoutDetails: '',
   });
   const [savingProfile, setSavingProfile] = useState(false);
   const [editMessage, setEditMessage] = useState<string | null>(null);
+
+  const [chatSettingsMsg, setChatSettingsMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(
+    null,
+  );
+  const [chatSettingsForm, setChatSettingsForm] = useState({
+    chatAccessMode: 'free' as 'free' | 'paid',
+    chatFeeUsd: '5',
+    chatPayoutMethod: 'M-Pesa',
+    chatPayoutDetails: '',
+  });
+  const [savingChatSettings, setSavingChatSettings] = useState(false);
 
   const [postForm, setPostForm] = useState({
     title: '',
@@ -131,16 +166,25 @@ export function CreatorNetworkPage({ token, onAuthToken, siteConfig }: CreatorNe
     async (userId: string) => {
       if (!token) return;
       try {
-        const res = await fetch(`/api/community/users/${encodeURIComponent(userId)}`, {
-          headers: { Authorization: `Bearer ${token}` },
-        });
-        if (!res.ok) return;
-        const data = await res.json();
-        if (data?.user) {
+        const [{ res, data }, { res: msgRes, data: msgData }] = await Promise.all([
+          fetchJsonSafe<{ user?: { followersCount?: number; followingCount?: number } }>(
+            `/api/community/users/${encodeURIComponent(userId)}`,
+            { headers: { Authorization: `Bearer ${token}` } },
+          ),
+          fetchJsonSafe<{ threads?: DirectMessageThreadSummary[] }>('/api/community/messages', {
+            headers: { Authorization: `Bearer ${token}` },
+          }),
+        ]);
+        if (res.ok && data?.user) {
           setSocialStats({
             followersCount: data.user.followersCount ?? 0,
             followingCount: data.user.followingCount ?? 0,
           });
+        }
+        if (msgRes.ok && Array.isArray(msgData?.threads)) {
+          setUnreadInboxCount(
+            msgData.threads.reduce((sum, t) => sum + (t.unreadCount || 0), 0),
+          );
         }
       } catch {
         // Silent retry on next sync
@@ -153,7 +197,7 @@ export function CreatorNetworkPage({ token, onAuthToken, siteConfig }: CreatorNe
     if (!token) return;
     setDashLoading(true);
     try {
-      const res = await fetch('/api/creators/me/dashboard', {
+      const { res, data } = await fetchJsonSafe<CreatorDashboardData>('/api/creators/me/dashboard', {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (res.status === 401) {
@@ -162,10 +206,17 @@ export function CreatorNetworkPage({ token, onAuthToken, siteConfig }: CreatorNe
         return;
       }
       if (!res.ok) return;
-      const data = (await res.json()) as CreatorDashboardData;
       setDashboard(data);
       setLiveTickSec(0);
+      setChatSettingsForm({
+        chatAccessMode: data.profile.chatAccessMode === 'paid' ? 'paid' : 'free',
+        chatFeeUsd: String(data.profile.chatFeeUsd && data.profile.chatFeeUsd > 0 ? data.profile.chatFeeUsd : 5),
+        chatPayoutMethod: data.profile.chatPayoutMethod || 'M-Pesa',
+        chatPayoutDetails: data.profile.chatPayoutDetails || '',
+      });
       fetchSocialStats(data.profile.id);
+    } catch {
+      // Silent retry
     } finally {
       setDashLoading(false);
     }
@@ -177,7 +228,10 @@ export function CreatorNetworkPage({ token, onAuthToken, siteConfig }: CreatorNe
       return;
     }
     fetchDashboard();
-    const syncTimer = window.setInterval(fetchDashboard, 6000);
+    const syncTimer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      fetchDashboard();
+    }, 12000);
     return () => window.clearInterval(syncTimer);
   }, [token, fetchDashboard]);
 
@@ -210,18 +264,20 @@ export function CreatorNetworkPage({ token, onAuthToken, siteConfig }: CreatorNe
     }
     setAuthLoading(true);
     try {
-      const res = await fetch('/api/creators/register', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          fullName: regForm.fullName.trim(),
-          email: regForm.email.trim(),
-          password: regForm.password,
-          confirmPassword: regForm.confirmPassword,
-          referralCode: regForm.referralCode.trim() || undefined,
-        }),
-      });
-      const data = await res.json();
+      const { res, data } = await fetchJsonSafe<{ token: string; error?: string }>(
+        '/api/creators/register',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            fullName: regForm.fullName.trim(),
+            email: regForm.email.trim(),
+            password: regForm.password,
+            confirmPassword: regForm.confirmPassword,
+            referralCode: regForm.referralCode.trim() || undefined,
+          }),
+        },
+      );
       if (!res.ok) throw new Error(data.error || 'Could not create creator account.');
       onAuthToken(data.token);
       setRegForm({
@@ -247,12 +303,14 @@ export function CreatorNetworkPage({ token, onAuthToken, siteConfig }: CreatorNe
     }
     setAuthLoading(true);
     try {
-      const res = await fetch('/api/creators/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(loginForm),
-      });
-      const data = await res.json();
+      const { res, data } = await fetchJsonSafe<{ token: string; error?: string }>(
+        '/api/creators/login',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(loginForm),
+        },
+      );
       if (!res.ok) throw new Error(data.error || 'Invalid credentials.');
       onAuthToken(data.token);
       setLoginForm({ email: '', password: '' });
@@ -281,6 +339,10 @@ export function CreatorNetworkPage({ token, onAuthToken, siteConfig }: CreatorNe
       profileLinks: dashboard.profile.profileLinks || '',
       payoutMethod: dashboard.profile.payoutMethod || '',
       payoutDetails: dashboard.profile.payoutDetails || '',
+      chatAccessMode: dashboard.profile.chatAccessMode === 'paid' ? 'paid' : 'free',
+      chatFeeUsd: String(dashboard.profile.chatFeeUsd || 0),
+      chatPayoutMethod: dashboard.profile.chatPayoutMethod || 'M-Pesa',
+      chatPayoutDetails: dashboard.profile.chatPayoutDetails || '',
     });
     setEditMessage(null);
     setEditingProfile(true);
@@ -291,15 +353,17 @@ export function CreatorNetworkPage({ token, onAuthToken, siteConfig }: CreatorNe
     if (!token) return;
     setSavingProfile(true);
     try {
-      const res = await fetch('/api/creators/me', {
+      const { res, data } = await fetchJsonSafe<{ error?: string }>('/api/creators/me', {
         method: 'PATCH',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify(editForm),
+        body: JSON.stringify({
+          ...editForm,
+          chatFeeUsd: Number(editForm.chatFeeUsd || 0),
+        }),
       });
-      const data = await res.json();
       if (!res.ok) {
         setEditMessage(data.error || 'Could not update profile.');
         return;
@@ -307,14 +371,61 @@ export function CreatorNetworkPage({ token, onAuthToken, siteConfig }: CreatorNe
       setEditingProfile(false);
       setEditMessage('Profile details saved permanently.');
       fetchDashboard();
+    } catch (err) {
+      setEditMessage(err instanceof Error ? err.message : 'Unable to save profile right now.');
     } finally {
       setSavingProfile(false);
     }
   };
 
+  const handleSaveChatSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!token) return;
+    setChatSettingsMsg(null);
+    const fee = chatSettingsForm.chatAccessMode === 'paid' ? Number(chatSettingsForm.chatFeeUsd) : 0;
+    if (chatSettingsForm.chatAccessMode === 'paid' && (!Number.isFinite(fee) || fee <= 0)) {
+      setChatSettingsMsg({ type: 'err', text: 'Enter a valid USD fee greater than $0.00 for Paid Chat.' });
+      return;
+    }
+    setSavingChatSettings(true);
+    try {
+      const { res, data } = await fetchJsonSafe<{ error?: string }>('/api/creators/me', {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          chatAccessMode: chatSettingsForm.chatAccessMode,
+          chatFeeUsd: Number(fee.toFixed(2)),
+          chatPayoutMethod: chatSettingsForm.chatPayoutMethod.trim(),
+          chatPayoutDetails: chatSettingsForm.chatPayoutDetails.trim(),
+        }),
+      });
+      if (!res.ok) {
+        throw new Error(data.error || 'Could not save chat membership settings.');
+      }
+      setChatSettingsMsg({
+        type: 'ok',
+        text:
+          chatSettingsForm.chatAccessMode === 'paid'
+            ? `Paid Chat Membership enabled ($${fee.toFixed(2)} USD via VYBZ Admin Escrow). Your payout details stay strictly private to Admin.`
+            : 'Free Chat enabled. All VYBZ members can message you without paying a chat fee.',
+      });
+      fetchDashboard();
+    } catch (err) {
+      setChatSettingsMsg({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to save chat settings.',
+      });
+    } finally {
+      setSavingChatSettings(false);
+    }
+  };
+
   const handleUploadProfilePhoto = async (photoDataUrl: string) => {
     if (!token) return;
-    const res = await fetch('/api/creators/me', {
+    const { res, data } = await fetchJsonSafe<{ error?: string }>('/api/creators/me', {
       method: 'PATCH',
       headers: {
         'Content-Type': 'application/json',
@@ -322,7 +433,6 @@ export function CreatorNetworkPage({ token, onAuthToken, siteConfig }: CreatorNe
       },
       body: JSON.stringify({ photoDataUrl }),
     });
-    const data = await res.json();
     if (!res.ok) {
       throw new Error(data.error || 'Could not upload profile photo.');
     }
@@ -343,21 +453,24 @@ export function CreatorNetworkPage({ token, onAuthToken, siteConfig }: CreatorNe
     }
     setPostSubmitting(true);
     try {
-      const res = await fetch('/api/creators/me/posts', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
+      const { res, data } = await fetchJsonSafe<{ error?: string; message?: string }>(
+        '/api/creators/me/posts',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify(postForm),
         },
-        body: JSON.stringify(postForm),
-      });
-      const data = await res.json();
+      );
       if (!res.ok) throw new Error(data.error || 'Could not submit post.');
       setPostStatusMsg({
         type: 'ok',
         text: data.message || 'Post submitted to Admin for review (15 min – 24 hrs).',
       });
       setPostForm({ title: '', platform: 'TikTok', contentUrl: '', songOrCampaign: '', notes: '' });
+      setShowSubmitModal(false);
       fetchDashboard();
     } catch (err) {
       setPostStatusMsg({
@@ -408,20 +521,22 @@ export function CreatorNetworkPage({ token, onAuthToken, siteConfig }: CreatorNe
 
     setWdSubmitting(true);
     try {
-      const res = await fetch('/api/creators/me/withdrawals', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
+      const { res, data } = await fetchJsonSafe<{ error?: string; message?: string }>(
+        '/api/creators/me/withdrawals',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            amountUsd: Number(amountNum.toFixed(2)),
+            method: wdMethod,
+            paymentDetails,
+            creatorNote: wdNote.trim(),
+          }),
         },
-        body: JSON.stringify({
-          amountUsd: Number(amountNum.toFixed(2)),
-          method: wdMethod,
-          paymentDetails,
-          creatorNote: wdNote.trim(),
-        }),
-      });
-      const data = await res.json();
+      );
       if (!res.ok) throw new Error(data.error || 'Could not submit withdrawal request.');
       setWdStatusMsg({
         type: 'ok',
@@ -452,7 +567,7 @@ export function CreatorNetworkPage({ token, onAuthToken, siteConfig }: CreatorNe
     return `PayPal · ${w.paymentDetails.paypalEmail || ''}`;
   };
 
-  // ==================== AUTHENTICATED CREATOR PROFILE & DASHBOARD ====================
+  // ==================== AUTHENTICATED TIKTOK-STYLE CREATOR DASHBOARD ====================
   if (token && dashboard) {
     const computedPosts = dashboard.posts.map((post) => {
       if (post.status !== 'approved') return post;
@@ -480,10 +595,23 @@ export function CreatorNetworkPage({ token, onAuthToken, siteConfig }: CreatorNe
     const withdrawalsList = dashboard.withdrawals || [];
     const isSuspended = dashboard.profile.accountStatus === 'suspended';
 
+    const bottomActiveSection =
+      activeTab === 'discover'
+        ? 'discover'
+        : activeTab === 'messages'
+          ? 'inbox'
+          : activeTab === 'content'
+            ? 'me'
+            : 'home';
+
     return (
-      <div className="bg-[#000000] text-white min-h-screen py-10 lg:py-14">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-6">
-          {/* TikTok-Style Profile Header */}
+      <div
+        className={`${
+          theme === 'dark' ? 'dark bg-[#000000] text-white' : 'bg-[#FFFFFF] text-[#0F1115]'
+        } min-h-screen pt-4 sm:pt-6 pb-24 transition-colors`}
+      >
+        <div className="max-w-4xl mx-auto px-3 sm:px-6 space-y-5">
+          {/* Centered TikTok-Style Profile Header */}
           <TikTokProfileHeader
             role="creator"
             displayName={dashboard.profile.stageName}
@@ -493,25 +621,31 @@ export function CreatorNetworkPage({ token, onAuthToken, siteConfig }: CreatorNe
             bio={dashboard.profile.bio}
             country={
               [dashboard.profile.city, dashboard.profile.country].filter(Boolean).join(', ') ||
-              'Africa'
+              'Pan-Africa'
             }
             photoUrl={dashboard.profile.photoUrl}
             referralCode={dashboard.profile.referralCode}
             followingCount={socialStats.followingCount}
             followersCount={socialStats.followersCount}
             totalViews={totalLiveViews}
+            chatAccessMode={dashboard.profile.chatAccessMode === 'paid' ? 'paid' : 'free'}
+            chatFeeUsd={dashboard.profile.chatFeeUsd || 0}
             syncing={dashLoading}
             onSync={fetchDashboard}
             onSignOut={() => onAuthToken(null)}
             onToggleEdit={startEditProfile}
             editing={editingProfile}
             onUploadPhoto={handleUploadProfilePhoto}
+            onOpenDiscover={() => setActiveTab('discover')}
+            onOpenMonetization={() => setActiveTab('monetization')}
+            onOpenSubmit={() => setShowSubmitModal(true)}
+            onOpenChatSettings={() => setActiveTab('settings')}
           />
 
           {editMessage && (
             <div
               role="status"
-              className="rounded-xl border border-[#25F4EE]/40 bg-[#25F4EE]/10 px-4 py-2.5 text-xs font-semibold text-[#25F4EE]"
+              className="rounded-2xl border border-emerald-500/35 bg-emerald-500/10 px-4 py-2.5 text-xs font-semibold text-emerald-700 dark:text-[#25F4EE]"
             >
               {editMessage}
             </div>
@@ -521,42 +655,50 @@ export function CreatorNetworkPage({ token, onAuthToken, siteConfig }: CreatorNe
           {editingProfile && (
             <form
               onSubmit={handleSaveProfile}
-              className="rounded-2xl border border-white/15 bg-[#0B0C10] p-6 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 text-sm"
+              className="rounded-3xl border border-black/10 dark:border-white/15 bg-[#F7F7F8] dark:bg-[#0B0C10] p-6 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 text-sm"
             >
               <div>
-                <label className="block text-xs text-white/60 mb-1">Full Name</label>
+                <label className="block text-xs text-black/60 dark:text-white/60 mb-1">
+                  Full Name
+                </label>
                 <input
                   type="text"
                   value={editForm.fullName}
                   onChange={(e) => setEditForm({ ...editForm, fullName: e.target.value })}
-                  className="w-full rounded-lg border border-white/15 bg-[#12141A] px-3 py-2 text-white"
+                  className="w-full rounded-lg border border-black/15 dark:border-white/15 bg-white dark:bg-[#12141A] px-3 py-2"
                 />
               </div>
               <div>
-                <label className="block text-xs text-white/60 mb-1">Display / Stage Name</label>
+                <label className="block text-xs text-black/60 dark:text-white/60 mb-1">
+                  Display / Stage Name
+                </label>
                 <input
                   type="text"
                   value={editForm.stageName}
                   onChange={(e) => setEditForm({ ...editForm, stageName: e.target.value })}
-                  className="w-full rounded-lg border border-white/15 bg-[#12141A] px-3 py-2 text-white"
+                  className="w-full rounded-lg border border-black/15 dark:border-white/15 bg-white dark:bg-[#12141A] px-3 py-2"
                 />
               </div>
               <div>
-                <label className="block text-xs text-white/60 mb-1">TikTok / VYBZ @Handle</label>
+                <label className="block text-xs text-black/60 dark:text-white/60 mb-1">
+                  TikTok / VYBZ @Handle
+                </label>
                 <input
                   type="text"
                   value={editForm.handle}
                   onChange={(e) => setEditForm({ ...editForm, handle: e.target.value })}
                   placeholder="@yourhandle"
-                  className="w-full rounded-lg border border-white/15 bg-[#12141A] px-3 py-2 font-mono text-white"
+                  className="w-full rounded-lg border border-black/15 dark:border-white/15 bg-white dark:bg-[#12141A] px-3 py-2 font-mono"
                 />
               </div>
               <div>
-                <label className="block text-xs text-white/60 mb-1">Country</label>
+                <label className="block text-xs text-black/60 dark:text-white/60 mb-1">
+                  Country
+                </label>
                 <select
                   value={editForm.country}
                   onChange={(e) => setEditForm({ ...editForm, country: e.target.value })}
-                  className="w-full rounded-lg border border-white/15 bg-[#12141A] px-3 py-2 text-white"
+                  className="w-full rounded-lg border border-black/15 dark:border-white/15 bg-white dark:bg-[#12141A] px-3 py-2"
                 >
                   <option value="">Select country</option>
                   {AFRICAN_COUNTRIES.map((c) => (
@@ -567,73 +709,47 @@ export function CreatorNetworkPage({ token, onAuthToken, siteConfig }: CreatorNe
                 </select>
               </div>
               <div>
-                <label className="block text-xs text-white/60 mb-1">City</label>
+                <label className="block text-xs text-black/60 dark:text-white/60 mb-1">City</label>
                 <input
                   type="text"
                   value={editForm.city}
                   onChange={(e) => setEditForm({ ...editForm, city: e.target.value })}
-                  className="w-full rounded-lg border border-white/15 bg-[#12141A] px-3 py-2 text-white"
+                  className="w-full rounded-lg border border-black/15 dark:border-white/15 bg-white dark:bg-[#12141A] px-3 py-2"
                 />
               </div>
               <div>
-                <label className="block text-xs text-white/60 mb-1">WhatsApp</label>
+                <label className="block text-xs text-black/60 dark:text-white/60 mb-1">
+                  Private Phone / WhatsApp (Hidden from users)
+                </label>
                 <input
                   type="tel"
                   value={editForm.whatsapp}
                   onChange={(e) => setEditForm({ ...editForm, whatsapp: e.target.value })}
-                  className="w-full rounded-lg border border-white/15 bg-[#12141A] px-3 py-2 text-white"
-                />
-              </div>
-              <div>
-                <label className="block text-xs text-white/60 mb-1">Social Links</label>
-                <input
-                  type="text"
-                  value={editForm.profileLinks}
-                  onChange={(e) => setEditForm({ ...editForm, profileLinks: e.target.value })}
-                  placeholder="https://tiktok.com/@..."
-                  className="w-full rounded-lg border border-white/15 bg-[#12141A] px-3 py-2 text-white"
-                />
-              </div>
-              <div>
-                <label className="block text-xs text-white/60 mb-1">Payout Method</label>
-                <input
-                  type="text"
-                  value={editForm.payoutMethod}
-                  onChange={(e) => setEditForm({ ...editForm, payoutMethod: e.target.value })}
-                  className="w-full rounded-lg border border-white/15 bg-[#12141A] px-3 py-2 text-white"
-                />
-              </div>
-              <div>
-                <label className="block text-xs text-white/60 mb-1">Payout Number / Account</label>
-                <input
-                  type="text"
-                  value={editForm.payoutDetails}
-                  onChange={(e) => setEditForm({ ...editForm, payoutDetails: e.target.value })}
-                  className="w-full rounded-lg border border-white/15 bg-[#12141A] px-3 py-2 text-white"
+                  className="w-full rounded-lg border border-black/15 dark:border-white/15 bg-white dark:bg-[#12141A] px-3 py-2"
                 />
               </div>
               <div className="sm:col-span-2 lg:col-span-3">
-                <label className="block text-xs text-white/60 mb-1">Bio</label>
+                <label className="block text-xs text-black/60 dark:text-white/60 mb-1">Bio</label>
                 <textarea
                   rows={2}
                   value={editForm.bio}
                   onChange={(e) => setEditForm({ ...editForm, bio: e.target.value })}
                   placeholder="Tell followers and artists what kind of content you create..."
-                  className="w-full rounded-lg border border-white/15 bg-[#12141A] px-3 py-2 text-white"
+                  className="w-full rounded-lg border border-black/15 dark:border-white/15 bg-white dark:bg-[#12141A] px-3 py-2"
                 />
               </div>
               <div className="sm:col-span-2 lg:col-span-3 flex justify-end gap-3">
                 <button
                   type="button"
                   onClick={() => setEditingProfile(false)}
-                  className="rounded-lg border border-white/20 px-4 py-2 text-xs font-semibold"
+                  className="rounded-lg border border-black/15 dark:border-white/20 px-4 py-2 text-xs font-semibold"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={savingProfile}
-                  className="rounded-lg bg-[#25F4EE] px-5 py-2 text-xs font-extrabold text-black hover:bg-[#52F7F2]"
+                  className="rounded-lg bg-[#0F1115] text-white dark:bg-[#25F4EE] dark:text-black px-5 py-2 text-xs font-extrabold hover:opacity-90"
                 >
                   {savingProfile ? 'Saving...' : 'Save Profile'}
                 </button>
@@ -649,7 +765,7 @@ export function CreatorNetworkPage({ token, onAuthToken, siteConfig }: CreatorNe
               <AlertTriangle className="w-5 h-5 shrink-0 mt-0.5" aria-hidden="true" />
               <div>
                 <p className="font-bold">Account Restricted by Admin</p>
-                <p className="text-xs text-white/80 mt-1">
+                <p className="text-xs text-black/75 dark:text-white/80 mt-1">
                   {dashboard.profile.adminDashboardNote ||
                     'Your creator account is temporarily suspended from new withdrawals or posts. Contact VYBZ Team for assistance.'}
                 </p>
@@ -660,332 +776,250 @@ export function CreatorNetworkPage({ token, onAuthToken, siteConfig }: CreatorNe
           {!isSuspended && dashboard.profile.adminDashboardNote && (
             <div
               role="status"
-              className="rounded-2xl border border-[#25F4EE]/40 bg-[#25F4EE]/10 px-6 py-4 text-sm text-white"
+              className="rounded-2xl border border-[#25F4EE]/50 bg-[#25F4EE]/10 px-5 py-3.5 text-sm"
             >
-              <p className="text-xs font-bold text-[#25F4EE]">Message from VYBZ Admin</p>
-              <p className="mt-1 text-sm text-white/90">{dashboard.profile.adminDashboardNote}</p>
+              <p className="text-xs font-bold text-[#0F1115] dark:text-[#25F4EE]">
+                Message from VYBZ Admin
+              </p>
+              <p className="mt-1 text-xs sm:text-sm text-black/80 dark:text-white/90">
+                {dashboard.profile.adminDashboardNote}
+              </p>
             </div>
           )}
 
-          {/* Dashboard Sub-Navigation */}
-          <div className="flex flex-wrap items-center gap-2 border-b border-white/10 pb-3">
+          {/* 4-Icon TikTok Profile Tab Bar */}
+          <div className="border-b border-black/10 dark:border-white/15 grid grid-cols-4">
             {(
               [
-                ['content', 'Content & Links', Video],
-                ['monetization', 'Monetization', DollarSign],
-                ['discover', 'Discover & Follow', Users],
-                ['messages', 'Messages', MessageCircle],
+                ['content', 'Posts Grid', Grid3X3],
+                ['discover', 'Discover', Bookmark],
+                ['monetization', 'Monetization', Heart],
+                ['settings', 'Chat & Privacy', Lock],
               ] as const
-            ).map(([key, label, Icon]) => (
-              <button
-                key={key}
-                type="button"
-                onClick={() => setActiveTab(key)}
-                className={`inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs sm:text-sm font-bold transition-colors ${
-                  activeTab === key
-                    ? 'bg-[#25F4EE] text-black'
-                    : 'bg-[#0B0C10] text-white/75 border border-white/10 hover:text-white'
-                }`}
-              >
-                <Icon className="w-4 h-4" aria-hidden="true" />
-                <span>{label}</span>
-              </button>
-            ))}
+            ).map(([key, label, Icon]) => {
+              const active = activeTab === key;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  aria-label={label}
+                  title={label}
+                  onClick={() => setActiveTab(key)}
+                  className={`relative flex items-center justify-center gap-1.5 py-3 text-xs font-bold transition-colors ${
+                    active
+                      ? 'text-[#0F1115] dark:text-white'
+                      : 'text-black/45 dark:text-white/45 hover:text-black dark:hover:text-white'
+                  }`}
+                >
+                  <Icon className="w-5 h-5" aria-hidden="true" />
+                  <span className="hidden sm:inline">{label}</span>
+                  {active && (
+                    <span className="absolute bottom-0 left-1/2 -translate-x-1/2 w-12 h-0.5 bg-[#0F1115] dark:bg-white rounded-full" />
+                  )}
+                </button>
+              );
+            })}
           </div>
 
-          {/* TAB 1: CONTENT & LINKS (No exposed dollar payouts on main profile view) */}
+          {/* TAB 1: TIKTOK 3-COLUMN CONTENT GRID (No dollar figures shown openly here) */}
           {activeTab === 'content' && (
-            <div className="space-y-6">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                <div className="rounded-2xl border border-white/10 bg-[#0B0C10] p-5">
-                  <p className="text-xs text-white/55">Live Total Views (Approved)</p>
-                  <p className="mt-1.5 font-display text-3xl font-extrabold tabular-nums text-[#25F4EE]">
-                    {totalLiveViews.toLocaleString()}
+            <div className="space-y-4">
+              {/* Upload Prompt Row matching TikTok screenshot ("+ Upload moments... [Upload]") */}
+              <div className="rounded-2xl border border-black/10 dark:border-white/10 bg-[#F7F7F8] dark:bg-[#0B0C10] px-4 py-3 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <PlusCircle
+                    className="w-5 h-5 text-black/70 dark:text-[#25F4EE] shrink-0"
+                    aria-hidden="true"
+                  />
+                  <p className="text-xs sm:text-sm font-medium text-black/75 dark:text-white/80 truncate">
+                    Submit content links to track live views &amp; qualify for 26th payouts
                   </p>
-                  <p className="mt-1 text-xs text-white/50">Tracked across active links</p>
                 </div>
-                <div className="rounded-2xl border border-white/10 bg-[#0B0C10] p-5">
-                  <p className="text-xs text-white/55">Approved Posts</p>
-                  <p className="mt-1.5 font-display text-3xl font-extrabold tabular-nums text-white">
-                    {dashboard.stats.approvedPosts}
-                  </p>
-                  <p className="mt-1 text-xs text-white/50">Live views counting automatically</p>
-                </div>
-                <div className="rounded-2xl border border-white/10 bg-[#0B0C10] p-5">
-                  <p className="text-xs text-white/55">Pending Admin Review</p>
-                  <p className="mt-1.5 font-display text-3xl font-extrabold tabular-nums text-amber-300">
-                    {dashboard.stats.pendingPosts}
-                  </p>
-                  <p className="mt-1 text-xs text-white/50">Review window: 15 min – 24 hrs</p>
-                </div>
+                <button
+                  type="button"
+                  disabled={isSuspended}
+                  onClick={() => setShowSubmitModal(true)}
+                  className="rounded-full bg-[#0F1115] text-white dark:bg-[#25F4EE] dark:text-black px-4 py-1.5 text-xs font-extrabold hover:opacity-90 disabled:opacity-50 shrink-0"
+                >
+                  Upload
+                </button>
               </div>
 
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-                <div className="lg:col-span-5 rounded-2xl border border-white/10 bg-[#0B0C10] p-6 sm:p-7">
-                  <h2 className="font-display text-xl font-bold text-white">
-                    Submit Content Link &amp; Description
-                  </h2>
-                  <p className="mt-1.5 text-xs text-white/65 leading-relaxed">
-                    Share your video or post link along with a clear description. Admin verifies
-                    every link within 15 minutes to 24 hours.
-                  </p>
-
-                  {postStatusMsg && (
-                    <div
-                      role="status"
-                      className={`mt-4 rounded-xl px-4 py-3 text-xs border ${
-                        postStatusMsg.type === 'ok'
-                          ? 'bg-[#25F4EE]/10 border-[#25F4EE]/40 text-[#25F4EE]'
-                          : 'bg-[#FE2C55]/10 border-[#FE2C55]/40 text-[#FE2C55]'
-                      }`}
-                    >
-                      {postStatusMsg.text}
-                    </div>
-                  )}
-
-                  <form onSubmit={handlePostSubmit} className="mt-5 space-y-4">
-                    <div>
-                      <label htmlFor="postTitle" className="block text-xs font-semibold text-white/80 mb-1">
-                        Post / Video Title *
-                      </label>
-                      <input
-                        id="postTitle"
-                        type="text"
-                        required
-                        value={postForm.title}
-                        onChange={(e) => setPostForm({ ...postForm, title: e.target.value })}
-                        placeholder="e.g. Afrobeat Dance Challenge Video"
-                        className="w-full rounded-lg border border-white/15 bg-[#12141A] px-3.5 py-2.5 text-sm text-white focus:border-[#25F4EE] focus:outline-none"
-                      />
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div>
-                        <label htmlFor="postPlatform" className="block text-xs font-semibold text-white/80 mb-1">
-                          Platform *
-                        </label>
-                        <select
-                          id="postPlatform"
-                          value={postForm.platform}
-                          onChange={(e) => setPostForm({ ...postForm, platform: e.target.value })}
-                          className="w-full rounded-lg border border-white/15 bg-[#12141A] px-3.5 py-2.5 text-sm text-white focus:border-[#25F4EE] focus:outline-none"
-                        >
-                          {PLATFORMS.map((p) => (
-                            <option key={p} value={p}>
-                              {p}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                      <div>
-                        <label htmlFor="songOrCampaign" className="block text-xs font-semibold text-white/80 mb-1">
-                          Song / Campaign Name
-                        </label>
-                        <input
-                          id="songOrCampaign"
-                          type="text"
-                          value={postForm.songOrCampaign}
-                          onChange={(e) =>
-                            setPostForm({ ...postForm, songOrCampaign: e.target.value })
-                          }
-                          placeholder="Track or campaign title"
-                          className="w-full rounded-lg border border-white/15 bg-[#12141A] px-3.5 py-2.5 text-sm text-white focus:border-[#25F4EE] focus:outline-none"
-                        />
-                      </div>
-                    </div>
-
-                    <div>
-                      <label htmlFor="contentUrl" className="block text-xs font-semibold text-white/80 mb-1">
-                        Published Content URL *
-                      </label>
-                      <input
-                        id="contentUrl"
-                        type="url"
-                        required
-                        value={postForm.contentUrl}
-                        onChange={(e) => setPostForm({ ...postForm, contentUrl: e.target.value })}
-                        placeholder="https://www.tiktok.com/@username/video/..."
-                        className="w-full rounded-lg border border-white/15 bg-[#12141A] px-3.5 py-2.5 text-sm text-white focus:border-[#25F4EE] focus:outline-none"
-                      />
-                    </div>
-
-                    <div>
-                      <label htmlFor="postNotes" className="block text-xs font-semibold text-white/80 mb-1">
-                        Content Description &amp; Notes
-                      </label>
-                      <textarea
-                        id="postNotes"
-                        rows={3}
-                        value={postForm.notes}
-                        onChange={(e) => setPostForm({ ...postForm, notes: e.target.value })}
-                        placeholder="Describe your video, audience reach, or campaign details..."
-                        className="w-full rounded-lg border border-white/15 bg-[#12141A] px-3.5 py-2.5 text-sm text-white focus:border-[#25F4EE] focus:outline-none"
-                      />
-                    </div>
-
-                    <button
-                      type="submit"
-                      disabled={postSubmitting || isSuspended}
-                      className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-[#25F4EE] px-5 py-3 text-sm font-extrabold text-black hover:bg-[#52F7F2] disabled:opacity-60 transition-colors"
-                    >
-                      <Plus className="w-4 h-4" aria-hidden="true" />
-                      <span>{postSubmitting ? 'Submitting...' : 'Submit Content Link'}</span>
-                    </button>
-                  </form>
+              {postStatusMsg && (
+                <div
+                  role="status"
+                  className={`rounded-2xl px-4 py-3 text-xs border ${
+                    postStatusMsg.type === 'ok'
+                      ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-800 dark:text-[#25F4EE]'
+                      : 'bg-[#FE2C55]/10 border-[#FE2C55]/40 text-[#FE2C55]'
+                  }`}
+                >
+                  {postStatusMsg.text}
                 </div>
+              )}
 
-                <div className="lg:col-span-7 rounded-2xl border border-white/10 bg-[#0B0C10] p-6 sm:p-7">
-                  <div className="flex items-center justify-between gap-4 pb-4 border-b border-white/10">
-                    <div>
-                      <h2 className="font-display text-xl font-bold text-white">
-                        Your Submitted Content &amp; Live Views
-                      </h2>
-                      <p className="text-xs text-white/55 mt-0.5">
-                        Earnings &amp; withdrawal details are located safely inside the Monetization tab.
-                      </p>
-                    </div>
-                    <span className="font-mono text-xs text-white/60 tabular-nums">
-                      {computedPosts.length} posts
-                    </span>
-                  </div>
-
-                  {computedPosts.length === 0 ? (
-                    <div className="py-12 text-center text-sm text-white/60">
-                      No links submitted yet. Submit your first post link on the left to start live view tracking.
-                    </div>
-                  ) : (
-                    <div className="divide-y divide-white/10">
-                      {computedPosts.map((post) => (
-                        <div
-                          key={post.id}
-                          className="py-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
-                        >
-                          <div className="space-y-1 min-w-0">
-                            <div className="flex flex-wrap items-center gap-2 text-xs">
-                              <span className="font-mono text-white/50">{post.referenceId}</span>
-                              <span aria-hidden="true">·</span>
-                              <span className="text-white/75">{post.platform}</span>
-                              <span aria-hidden="true">·</span>
-                              {post.status === 'approved' && (
-                                <span className="inline-flex items-center gap-1 font-semibold text-[#25F4EE]">
-                                  <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
-                                  Approved · Counting Live
-                                </span>
-                              )}
-                              {post.status === 'pending_review' && (
-                                <span className="inline-flex items-center gap-1 font-semibold text-amber-300">
-                                  <Clock className="w-3.5 h-3.5" aria-hidden="true" />
-                                  Pending Review (15m–24h)
-                                </span>
-                              )}
-                              {post.status === 'rejected' && (
-                                <span className="inline-flex items-center gap-1 font-semibold text-[#FE2C55]">
-                                  <XCircle className="w-3.5 h-3.5" aria-hidden="true" />
-                                  Declined
-                                </span>
-                              )}
-                            </div>
-                            <h3 className="font-display text-base font-bold text-white truncate">
-                              {post.title}
-                            </h3>
-                            <a
-                              href={post.contentUrl}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="inline-flex items-center gap-1 text-xs text-[#25F4EE] hover:underline break-all"
+              {/* 3-Column 3:4 TikTok Video/Post Thumbnail Grid */}
+              {computedPosts.length === 0 ? (
+                <div className="rounded-3xl border border-dashed border-black/15 dark:border-white/15 py-16 px-6 text-center space-y-3">
+                  <p className="font-display text-base font-bold">No content links posted yet</p>
+                  <p className="text-xs text-black/55 dark:text-white/55 max-w-sm mx-auto">
+                    Tap <strong>Upload</strong> above or the <strong>+</strong> button below to
+                    submit your first TikTok, Instagram, or YouTube content link.
+                  </p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-3 gap-1.5 sm:gap-2.5">
+                  {computedPosts.map((post, idx) => {
+                    const bgTones = [
+                      'from-[#171B26] via-[#121622] to-[#0A0C12]',
+                      'from-[#24131E] via-[#171019] to-[#0B090E]',
+                      'from-[#0D2124] via-[#0D161A] to-[#080B0F]',
+                    ];
+                    const tone = bgTones[idx % bgTones.length];
+                    return (
+                      <button
+                        key={post.id}
+                        type="button"
+                        onClick={() => setSelectedPostModal(post)}
+                        className={`group relative aspect-[3/4] rounded-xl overflow-hidden bg-gradient-to-br ${tone} text-white text-left p-2.5 sm:p-3 flex flex-col justify-between border border-black/10 dark:border-white/10 hover:border-[#25F4EE] transition-all`}
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="rounded bg-black/55 backdrop-blur-xs px-1.5 py-0.5 text-[10px] font-bold">
+                            {post.platform}
+                          </span>
+                          {post.status === 'approved' ? (
+                            <span
+                              title="Approved & Counting Live"
+                              className="w-2 h-2 rounded-full bg-[#25F4EE] shadow-[0_0_8px_#25F4EE]"
+                            />
+                          ) : post.status === 'pending_review' ? (
+                            <span
+                              title="Pending Review (15m-24h)"
+                              className="rounded bg-amber-400/20 px-1.5 py-0.5 text-[9px] font-bold text-amber-300"
                             >
-                              <span className="truncate max-w-xs">{post.contentUrl}</span>
-                              <ExternalLink className="w-3 h-3 shrink-0" aria-hidden="true" />
-                            </a>
-                            {post.notes && (
-                              <p className="text-xs text-white/65 line-clamp-2">{post.notes}</p>
-                            )}
-                            {post.adminNote && (
-                              <p className="text-xs text-white/60">Admin note: {post.adminNote}</p>
-                            )}
-                          </div>
-
-                          <div className="text-right shrink-0">
-                            <p className="text-[11px] text-white/50">Live Views</p>
-                            <p className="font-mono text-xl font-bold tabular-nums text-[#25F4EE]">
-                              {post.liveViews.toLocaleString()}
-                            </p>
-                          </div>
+                              Pending
+                            </span>
+                          ) : (
+                            <span
+                              title="Declined"
+                              className="rounded bg-[#FE2C55]/25 px-1.5 py-0.5 text-[9px] font-bold text-[#FE2C55]"
+                            >
+                              Declined
+                            </span>
+                          )}
                         </div>
-                      ))}
-                    </div>
-                  )}
+
+                        <div className="my-auto">
+                          <p className="font-display text-xs sm:text-sm font-bold leading-snug line-clamp-3 group-hover:text-[#25F4EE] transition-colors">
+                            {post.title}
+                          </p>
+                          {post.songOrCampaign && (
+                            <p className="mt-1 text-[10px] text-white/60 truncate">
+                              {post.songOrCampaign}
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="flex items-center justify-between gap-1 text-[11px] font-bold tabular-nums">
+                          <span className="inline-flex items-center gap-1">
+                            <Play className="w-3 h-3 fill-white" aria-hidden="true" />
+                            <span>{formatGridViews(post.liveViews)}</span>
+                          </span>
+                          <span className="text-[10px] text-white/50 font-mono">
+                            {post.referenceId.slice(-6)}
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })}
                 </div>
-              </div>
+              )}
             </div>
           )}
 
-          {/* TAB 2: MONETIZATION (26th Content Payouts + Affiliation Program $10 / 5 Users, $0 Min) */}
+          {/* TAB 2: DISCOVER & FOLLOW */}
+          {activeTab === 'discover' && (
+            <CommunityDiscoveryPanel
+              token={token}
+              currentUserId={dashboard.profile.id}
+              onFollowStatsChanged={() => fetchSocialStats(dashboard.profile.id)}
+              onStartChatWithPeer={(peer) => {
+                setChatPeer(peer);
+                setActiveTab('messages');
+              }}
+            />
+          )}
+
+          {/* TAB 3: MONETIZATION (26th Content Payouts + Affiliation $10 / 5 Users, $0 Min) */}
           {activeTab === 'monetization' && (
             <div className="space-y-8">
-              {/* Creator 26th Payout Summary */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
-                <div className="rounded-2xl border border-white/10 bg-[#0B0C10] p-6">
-                  <p className="text-xs text-white/55">Available Content Balance</p>
-                  <p className="mt-2 font-display text-3xl font-extrabold tabular-nums text-white">
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                <div className="rounded-3xl border border-black/10 dark:border-white/10 bg-white dark:bg-[#0B0C10] p-5 shadow-sm dark:shadow-none">
+                  <p className="text-xs text-black/55 dark:text-white/55">
+                    Available Content Balance
+                  </p>
+                  <p className="mt-1.5 font-display text-2xl sm:text-3xl font-extrabold tabular-nums">
                     ${availableToWithdrawUsd.toFixed(2)}
                   </p>
-                  <p className="mt-1 text-xs text-white/50 tabular-nums">
+                  <p className="mt-1 text-[11px] text-black/50 dark:text-white/50 tabular-nums">
                     Gross: ${grossEarningsUsd.toFixed(2)}
-                    {pendingWithdrawalsUsd > 0 && ` · $${pendingWithdrawalsUsd.toFixed(2)} pending`}
                   </p>
                 </div>
 
-                <div className="rounded-2xl border border-white/10 bg-[#0B0C10] p-6">
-                  <p className="text-xs text-white/55">Total Paid Out (26th)</p>
-                  <p className="mt-2 font-display text-3xl font-extrabold tabular-nums text-white">
+                <div className="rounded-3xl border border-black/10 dark:border-white/10 bg-white dark:bg-[#0B0C10] p-5 shadow-sm dark:shadow-none">
+                  <p className="text-xs text-black/55 dark:text-white/55">Total Paid Out (26th)</p>
+                  <p className="mt-1.5 font-display text-2xl sm:text-3xl font-extrabold tabular-nums">
                     ${dashboard.profile.paidOutUsd.toFixed(2)}
                   </p>
-                  <p className="mt-1 text-xs text-white/50">{dashboard.profile.payoutMethod}</p>
+                  <p className="mt-1 text-[11px] text-black/50 dark:text-white/50">
+                    {dashboard.profile.payoutMethod}
+                  </p>
                 </div>
 
-                <div className="rounded-2xl border border-white/10 bg-[#0B0C10] p-6">
-                  <p className="text-xs text-white/55">Approved Views Monetized</p>
-                  <p className="mt-2 font-display text-3xl font-extrabold tabular-nums text-[#25F4EE]">
+                <div className="rounded-3xl border border-black/10 dark:border-white/10 bg-white dark:bg-[#0B0C10] p-5 shadow-sm dark:shadow-none">
+                  <p className="text-xs text-black/55 dark:text-white/55">
+                    Approved Views Monetized
+                  </p>
+                  <p className="mt-1.5 font-display text-2xl sm:text-3xl font-extrabold tabular-nums text-[#FE2C55] dark:text-[#25F4EE]">
                     {totalLiveViews.toLocaleString()}
                   </p>
-                  <p className="mt-1 text-xs text-white/50">
+                  <p className="mt-1 text-[11px] text-black/50 dark:text-white/50">
                     {dashboard.stats.approvedPosts} approved posts
                   </p>
                 </div>
 
-                <div className="rounded-2xl border border-[#FE2C55]/40 bg-[#120E14] p-6">
-                  <div className="flex items-center justify-between text-xs text-[#FE2C55]">
-                    <span>Next 26th Payout Cycle</span>
+                <div className="rounded-3xl border border-[#FE2C55]/40 bg-[#FE2C55]/10 dark:bg-[#120E14] p-5">
+                  <div className="flex items-center justify-between text-xs text-[#FE2C55] font-bold">
+                    <span>Next 26th Cycle</span>
                     <Calendar className="w-4 h-4" aria-hidden="true" />
                   </div>
-                  <p className="mt-2 font-display text-2xl font-extrabold text-white">
+                  <p className="mt-1.5 font-display text-xl sm:text-2xl font-extrabold">
                     {dashboard.payoutSchedule.nextPayoutLabel}
                   </p>
-                  <p className="mt-1 text-xs text-white/75 tabular-nums">
+                  <p className="mt-1 text-[11px] text-black/65 dark:text-white/75 tabular-nums">
                     {dashboard.payoutSchedule.daysUntilPayout} days remaining
                   </p>
                 </div>
               </div>
 
-              {/* Affiliation Program Section */}
+              {/* Affiliation Program ($10 / 5 qualified, $0 minimum withdrawal) */}
               <AffiliationMonetizationPanel token={token} />
 
               {/* Content Withdrawals (26th Monthly Cycle) */}
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-                <div className="lg:col-span-5 rounded-2xl border border-white/10 bg-[#0B0C10] p-6 sm:p-7">
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                <div className="lg:col-span-5 rounded-3xl border border-black/10 dark:border-white/10 bg-white dark:bg-[#0B0C10] p-6 shadow-sm dark:shadow-none">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
-                      <Wallet className="w-5 h-5 text-[#25F4EE]" aria-hidden="true" />
-                      <h2 className="font-display text-xl font-bold text-white">
-                        Withdraw Content Earnings (26th)
+                      <Wallet className="w-5 h-5 text-[#FE2C55] dark:text-[#25F4EE]" aria-hidden="true" />
+                      <h2 className="font-display text-lg font-bold">
+                        Withdraw Earnings (26th)
                       </h2>
                     </div>
-                    <span className="font-mono text-xs text-[#25F4EE] tabular-nums">
+                    <span className="font-mono text-xs font-bold text-[#FE2C55] dark:text-[#25F4EE] tabular-nums">
                       ${availableToWithdrawUsd.toFixed(2)}
                     </span>
                   </div>
-                  <p className="mt-1.5 text-xs text-white/65 leading-relaxed">
+                  <p className="mt-1.5 text-xs text-black/60 dark:text-white/65 leading-relaxed">
                     Choose M-Pesa, Wire Transfer, or PayPal for your 26th monthly settlement (
                     {dashboard.payoutSchedule.nextPayoutLabel}).
                   </p>
@@ -995,7 +1029,7 @@ export function CreatorNetworkPage({ token, onAuthToken, siteConfig }: CreatorNe
                       role="status"
                       className={`mt-4 rounded-xl px-4 py-3 text-xs border ${
                         wdStatusMsg.type === 'ok'
-                          ? 'bg-emerald-500/10 border-emerald-400/40 text-emerald-300'
+                          ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-800 dark:text-emerald-300'
                           : 'bg-[#FE2C55]/10 border-[#FE2C55]/40 text-[#FE2C55]'
                       }`}
                     >
@@ -1011,7 +1045,7 @@ export function CreatorNetworkPage({ token, onAuthToken, siteConfig }: CreatorNe
                       {(
                         [
                           ['mpesa', 'M-Pesa', Smartphone],
-                          ['wire_transfer', 'Wire Transfer', Landmark],
+                          ['wire_transfer', 'Wire', Landmark],
                           ['paypal', 'PayPal', Wallet],
                         ] as const
                       ).map(([key, label, Icon]) => (
@@ -1019,10 +1053,10 @@ export function CreatorNetworkPage({ token, onAuthToken, siteConfig }: CreatorNe
                           key={key}
                           type="button"
                           onClick={() => setWdMethod(key)}
-                          className={`flex items-center justify-center gap-1.5 rounded-lg border px-2.5 py-2.5 text-xs font-bold transition-colors ${
+                          className={`flex items-center justify-center gap-1.5 rounded-lg border px-2 py-2.5 text-xs font-bold transition-colors ${
                             wdMethod === key
-                              ? 'bg-[#25F4EE] text-black border-[#25F4EE]'
-                              : 'bg-[#12141A] text-white/80 border-white/15 hover:border-white/35'
+                              ? 'bg-[#0F1115] text-white border-[#0F1115] dark:bg-[#25F4EE] dark:text-black dark:border-[#25F4EE]'
+                              : 'bg-[#F7F7F8] text-black/75 border-black/15 dark:bg-[#12141A] dark:text-white/80 dark:border-white/15'
                           }`}
                         >
                           <Icon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
@@ -1033,14 +1067,14 @@ export function CreatorNetworkPage({ token, onAuthToken, siteConfig }: CreatorNe
 
                     <div>
                       <div className="flex items-center justify-between mb-1">
-                        <label htmlFor="wdAmount" className="text-xs font-semibold text-white/80">
+                        <label htmlFor="wdAmount" className="text-xs font-semibold">
                           Amount (USD) *
                         </label>
                         <button
                           type="button"
                           onClick={() => setWdAmount(availableToWithdrawUsd.toFixed(2))}
                           disabled={availableToWithdrawUsd <= 0}
-                          className="text-[11px] font-bold text-[#25F4EE] hover:underline disabled:opacity-40"
+                          className="text-[11px] font-bold text-[#FE2C55] dark:text-[#25F4EE] hover:underline disabled:opacity-40"
                         >
                           Use Max (${availableToWithdrawUsd.toFixed(2)})
                         </button>
@@ -1055,12 +1089,12 @@ export function CreatorNetworkPage({ token, onAuthToken, siteConfig }: CreatorNe
                         value={wdAmount}
                         onChange={(e) => setWdAmount(e.target.value)}
                         placeholder="0.00"
-                        className="w-full rounded-lg border border-white/15 bg-[#12141A] px-3.5 py-2.5 text-sm font-mono tabular-nums text-white focus:border-[#25F4EE] focus:outline-none"
+                        className="w-full rounded-lg border border-black/15 dark:border-white/15 bg-[#F7F7F8] dark:bg-[#12141A] px-3.5 py-2.5 text-sm font-mono tabular-nums focus:outline-none"
                       />
                     </div>
 
                     {wdMethod === 'mpesa' && (
-                      <div className="space-y-3 rounded-xl border border-white/10 bg-[#12141A] p-4">
+                      <div className="space-y-3 rounded-xl border border-black/10 dark:border-white/10 bg-[#F7F7F8] dark:bg-[#12141A] p-4">
                         <input
                           type="text"
                           required
@@ -1069,7 +1103,7 @@ export function CreatorNetworkPage({ token, onAuthToken, siteConfig }: CreatorNe
                             setWdDetails({ ...wdDetails, mpesaFullName: e.target.value })
                           }
                           placeholder="Registered M-Pesa Full Name *"
-                          className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-xs text-white"
+                          className="w-full rounded-lg border border-black/15 dark:border-white/15 bg-white dark:bg-black px-3 py-2 text-xs"
                         />
                         <input
                           type="tel"
@@ -1079,7 +1113,7 @@ export function CreatorNetworkPage({ token, onAuthToken, siteConfig }: CreatorNe
                             setWdDetails({ ...wdDetails, mpesaPhone: e.target.value })
                           }
                           placeholder="M-Pesa Phone (+254 / +255...) *"
-                          className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-xs text-white"
+                          className="w-full rounded-lg border border-black/15 dark:border-white/15 bg-white dark:bg-black px-3 py-2 text-xs"
                         />
                         <input
                           type="text"
@@ -1089,13 +1123,13 @@ export function CreatorNetworkPage({ token, onAuthToken, siteConfig }: CreatorNe
                             setWdDetails({ ...wdDetails, mpesaNetwork: e.target.value })
                           }
                           placeholder="Mobile Network / Country *"
-                          className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-xs text-white"
+                          className="w-full rounded-lg border border-black/15 dark:border-white/15 bg-white dark:bg-black px-3 py-2 text-xs"
                         />
                       </div>
                     )}
 
                     {wdMethod === 'wire_transfer' && (
-                      <div className="space-y-3 rounded-xl border border-white/10 bg-[#12141A] p-4">
+                      <div className="space-y-3 rounded-xl border border-black/10 dark:border-white/10 bg-[#F7F7F8] dark:bg-[#12141A] p-4">
                         <input
                           type="text"
                           required
@@ -1104,7 +1138,7 @@ export function CreatorNetworkPage({ token, onAuthToken, siteConfig }: CreatorNe
                             setWdDetails({ ...wdDetails, bankAccountName: e.target.value })
                           }
                           placeholder="Account Holder Name *"
-                          className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-xs text-white"
+                          className="w-full rounded-lg border border-black/15 dark:border-white/15 bg-white dark:bg-black px-3 py-2 text-xs"
                         />
                         <input
                           type="text"
@@ -1114,7 +1148,7 @@ export function CreatorNetworkPage({ token, onAuthToken, siteConfig }: CreatorNe
                             setWdDetails({ ...wdDetails, bankName: e.target.value })
                           }
                           placeholder="Bank Name *"
-                          className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-xs text-white"
+                          className="w-full rounded-lg border border-black/15 dark:border-white/15 bg-white dark:bg-black px-3 py-2 text-xs"
                         />
                         <div className="grid grid-cols-2 gap-2">
                           <input
@@ -1125,7 +1159,7 @@ export function CreatorNetworkPage({ token, onAuthToken, siteConfig }: CreatorNe
                               setWdDetails({ ...wdDetails, bankAccountNumber: e.target.value })
                             }
                             placeholder="Account / IBAN *"
-                            className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-xs font-mono text-white"
+                            className="w-full rounded-lg border border-black/15 dark:border-white/15 bg-white dark:bg-black px-3 py-2 text-xs font-mono"
                           />
                           <input
                             type="text"
@@ -1135,7 +1169,7 @@ export function CreatorNetworkPage({ token, onAuthToken, siteConfig }: CreatorNe
                               setWdDetails({ ...wdDetails, bankSwiftCode: e.target.value })
                             }
                             placeholder="SWIFT / BIC *"
-                            className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-xs font-mono text-white"
+                            className="w-full rounded-lg border border-black/15 dark:border-white/15 bg-white dark:bg-black px-3 py-2 text-xs font-mono"
                           />
                         </div>
                         <input
@@ -1146,13 +1180,13 @@ export function CreatorNetworkPage({ token, onAuthToken, siteConfig }: CreatorNe
                             setWdDetails({ ...wdDetails, bankCountry: e.target.value })
                           }
                           placeholder="Bank Country *"
-                          className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-xs text-white"
+                          className="w-full rounded-lg border border-black/15 dark:border-white/15 bg-white dark:bg-black px-3 py-2 text-xs"
                         />
                       </div>
                     )}
 
                     {wdMethod === 'paypal' && (
-                      <div className="space-y-3 rounded-xl border border-white/10 bg-[#12141A] p-4">
+                      <div className="space-y-3 rounded-xl border border-black/10 dark:border-white/10 bg-[#F7F7F8] dark:bg-[#12141A] p-4">
                         <input
                           type="email"
                           required
@@ -1161,7 +1195,7 @@ export function CreatorNetworkPage({ token, onAuthToken, siteConfig }: CreatorNe
                             setWdDetails({ ...wdDetails, paypalEmail: e.target.value })
                           }
                           placeholder="PayPal Email Address *"
-                          className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-xs text-white"
+                          className="w-full rounded-lg border border-black/15 dark:border-white/15 bg-white dark:bg-black px-3 py-2 text-xs"
                         />
                         <input
                           type="text"
@@ -1171,7 +1205,7 @@ export function CreatorNetworkPage({ token, onAuthToken, siteConfig }: CreatorNe
                             setWdDetails({ ...wdDetails, paypalAccountName: e.target.value })
                           }
                           placeholder="PayPal Account Holder Name *"
-                          className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-xs text-white"
+                          className="w-full rounded-lg border border-black/15 dark:border-white/15 bg-white dark:bg-black px-3 py-2 text-xs"
                         />
                       </div>
                     )}
@@ -1181,13 +1215,13 @@ export function CreatorNetworkPage({ token, onAuthToken, siteConfig }: CreatorNe
                       value={wdNote}
                       onChange={(e) => setWdNote(e.target.value)}
                       placeholder="Note for Admin (optional)"
-                      className="w-full rounded-lg border border-white/15 bg-[#12141A] px-3.5 py-2 text-xs text-white"
+                      className="w-full rounded-lg border border-black/15 dark:border-white/15 bg-[#F7F7F8] dark:bg-[#12141A] px-3.5 py-2 text-xs"
                     />
 
                     <button
                       type="submit"
                       disabled={wdSubmitting || isSuspended || availableToWithdrawUsd <= 0}
-                      className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-[#D91B47] px-5 py-3 text-sm font-extrabold text-white hover:bg-[#FE2C55] disabled:opacity-50 transition-colors"
+                      className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#D91B47] px-5 py-3 text-sm font-extrabold text-white hover:bg-[#FE2C55] disabled:opacity-50 transition-colors"
                     >
                       <Wallet className="w-4 h-4" aria-hidden="true" />
                       <span>
@@ -1198,21 +1232,21 @@ export function CreatorNetworkPage({ token, onAuthToken, siteConfig }: CreatorNe
                 </div>
 
                 <div className="lg:col-span-7 space-y-6">
-                  <div className="rounded-2xl border border-white/10 bg-[#0B0C10] p-6 sm:p-7">
+                  <div className="rounded-3xl border border-black/10 dark:border-white/10 bg-white dark:bg-[#0B0C10] p-6 shadow-sm dark:shadow-none">
                     <div className="flex items-center justify-between gap-2">
-                      <h2 className="font-display text-lg font-bold text-white">
+                      <h2 className="font-display text-lg font-bold">
                         Content Withdrawal Requests (26th Cycle)
                       </h2>
-                      <span className="font-mono text-xs text-white/55 tabular-nums">
+                      <span className="font-mono text-xs text-black/55 dark:text-white/55 tabular-nums">
                         {withdrawalsList.length} requests
                       </span>
                     </div>
                     {withdrawalsList.length === 0 ? (
-                      <p className="mt-4 text-xs text-white/50 py-4 border-t border-white/10">
+                      <p className="mt-4 text-xs text-black/55 dark:text-white/50 py-4 border-t border-black/10 dark:border-white/10">
                         No withdrawal requests yet.
                       </p>
                     ) : (
-                      <div className="mt-4 divide-y divide-white/10 border-t border-white/10">
+                      <div className="mt-4 divide-y divide-black/10 dark:divide-white/10 border-t border-black/10 dark:border-white/10">
                         {withdrawalsList.map((w) => (
                           <div
                             key={w.id}
@@ -1220,30 +1254,36 @@ export function CreatorNetworkPage({ token, onAuthToken, siteConfig }: CreatorNe
                           >
                             <div className="space-y-1">
                               <div className="flex flex-wrap items-center gap-2">
-                                <span className="font-mono text-white/50">{w.referenceId}</span>
+                                <span className="font-mono text-black/55 dark:text-white/50">
+                                  {w.referenceId}
+                                </span>
                                 <span aria-hidden="true">·</span>
-                                <span className="text-white/75">{w.payoutCycleLabel}</span>
+                                <span className="text-black/75 dark:text-white/75">
+                                  {w.payoutCycleLabel}
+                                </span>
                                 <span aria-hidden="true">·</span>
                                 <span
                                   className={`font-bold ${
                                     w.status === 'completed'
-                                      ? 'text-emerald-400'
+                                      ? 'text-emerald-600 dark:text-emerald-400'
                                       : w.status === 'approved'
-                                        ? 'text-[#25F4EE]'
+                                        ? 'text-cyan-700 dark:text-[#25F4EE]'
                                         : w.status === 'declined'
                                           ? 'text-[#FE2C55]'
-                                          : 'text-amber-300'
+                                          : 'text-amber-700 dark:text-amber-300'
                                   }`}
                                 >
                                   {w.status}
                                 </span>
                               </div>
-                              <p className="text-white/85 font-semibold">{formatWithdrawalDest(w)}</p>
+                              <p className="font-semibold">{formatWithdrawalDest(w)}</p>
                               {w.transactionRef && (
-                                <p className="text-emerald-300 font-mono">Tx: {w.transactionRef}</p>
+                                <p className="text-emerald-700 dark:text-emerald-300 font-mono">
+                                  Tx: {w.transactionRef}
+                                </p>
                               )}
                             </div>
-                            <p className="font-mono text-base font-bold tabular-nums text-[#25F4EE]">
+                            <p className="font-mono text-base font-bold tabular-nums text-[#0F1115] dark:text-[#25F4EE]">
                               ${w.amountUsd.toFixed(2)}
                             </p>
                           </div>
@@ -1252,27 +1292,29 @@ export function CreatorNetworkPage({ token, onAuthToken, siteConfig }: CreatorNe
                     )}
                   </div>
 
-                  <div className="rounded-2xl border border-white/10 bg-[#0B0C10] p-6 sm:p-7">
-                    <h2 className="font-display text-lg font-bold text-white">
+                  <div className="rounded-3xl border border-black/10 dark:border-white/10 bg-white dark:bg-[#0B0C10] p-6 shadow-sm dark:shadow-none">
+                    <h2 className="font-display text-lg font-bold">
                       Recorded 26th Payouts History
                     </h2>
                     {dashboard.payouts.length === 0 ? (
-                      <p className="mt-4 text-xs text-white/50 py-4 border-t border-white/10">
+                      <p className="mt-4 text-xs text-black/55 dark:text-white/50 py-4 border-t border-black/10 dark:border-white/10">
                         No payouts settled yet. Next cycle: {dashboard.payoutSchedule.nextPayoutLabel}.
                       </p>
                     ) : (
-                      <div className="mt-4 divide-y divide-white/10 border-t border-white/10">
+                      <div className="mt-4 divide-y divide-black/10 dark:divide-white/10 border-t border-black/10 dark:border-white/10">
                         {dashboard.payouts.map((pay) => (
                           <div key={pay.id} className="py-3 flex items-center justify-between text-xs">
                             <div>
-                              <p className="font-semibold text-white">{pay.payoutDateLabel}</p>
-                              <p className="text-white/55">{pay.method}</p>
+                              <p className="font-semibold">{pay.payoutDateLabel}</p>
+                              <p className="text-black/55 dark:text-white/55">{pay.method}</p>
                             </div>
                             <div className="text-right">
-                              <p className="font-mono font-bold tabular-nums text-[#25F4EE]">
+                              <p className="font-mono font-bold tabular-nums text-[#0F1115] dark:text-[#25F4EE]">
                                 ${pay.amountUsd.toFixed(2)}
                               </p>
-                              <p className="font-mono text-white/50">{pay.referenceId}</p>
+                              <p className="font-mono text-black/50 dark:text-white/50">
+                                {pay.referenceId}
+                              </p>
                             </div>
                           </div>
                         ))}
@@ -1284,28 +1326,373 @@ export function CreatorNetworkPage({ token, onAuthToken, siteConfig }: CreatorNe
             </div>
           )}
 
-          {/* TAB 3: DISCOVER & FOLLOW */}
-          {activeTab === 'discover' && (
-            <CommunityDiscoveryPanel
-              token={token}
-              currentUserId={dashboard.profile.id}
-              onFollowStatsChanged={() => fetchSocialStats(dashboard.profile.id)}
-              onStartChatWithPeer={(peer) => {
-                setChatPeer(peer);
-                setActiveTab('messages');
-              }}
-            />
+          {/* TAB 4: CHAT MEMBERSHIP & CONTACT PRIVACY SETTINGS (Lock Tab) */}
+          {activeTab === 'settings' && (
+            <div className="rounded-3xl border border-black/10 dark:border-white/10 bg-white dark:bg-[#0B0C10] p-6 sm:p-8 space-y-6 shadow-sm dark:shadow-none">
+              <div className="space-y-1.5">
+                <div className="flex items-center gap-2 text-xs font-bold text-[#FE2C55]">
+                  <ShieldCheck className="w-4 h-4" aria-hidden="true" />
+                  <span>Paid Chat Membership &amp; Contact Privacy</span>
+                </div>
+                <h2 className="font-display text-2xl font-extrabold">
+                  Control Who Can Message You &amp; Set Chat Access Fee
+                </h2>
+                <p className="text-xs text-black/65 dark:text-white/65 max-w-2xl leading-relaxed">
+                  Your phone number, email, and payout accounts remain strictly hidden from all
+                  users. Choose whether messaging you is free or requires a Paid Chat Membership
+                  verified through VYBZ Admin Escrow.
+                </p>
+              </div>
+
+              {chatSettingsMsg && (
+                <div
+                  role="status"
+                  className={`rounded-xl px-4 py-3 text-xs border ${
+                    chatSettingsMsg.type === 'ok'
+                      ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-800 dark:text-emerald-300'
+                      : 'bg-[#FE2C55]/10 border-[#FE2C55]/40 text-[#FE2C55]'
+                  }`}
+                >
+                  {chatSettingsMsg.text}
+                </div>
+              )}
+
+              <form onSubmit={handleSaveChatSettings} className="space-y-5 text-sm">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setChatSettingsForm({ ...chatSettingsForm, chatAccessMode: 'free' })
+                    }
+                    className={`rounded-2xl border p-4 text-left transition-colors ${
+                      chatSettingsForm.chatAccessMode === 'free'
+                        ? 'border-[#25F4EE] bg-[#25F4EE]/15'
+                        : 'border-black/10 dark:border-white/15 bg-[#F7F7F8] dark:bg-[#12141A]'
+                    }`}
+                  >
+                    <p className="font-display font-bold">Free Chat</p>
+                    <p className="text-xs text-black/60 dark:text-white/60 mt-1">
+                      Any artist or creator on VYBZ can message you directly. Personal numbers stay hidden.
+                    </p>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setChatSettingsForm({ ...chatSettingsForm, chatAccessMode: 'paid' })
+                    }
+                    className={`rounded-2xl border p-4 text-left transition-colors ${
+                      chatSettingsForm.chatAccessMode === 'paid'
+                        ? 'border-[#FE2C55] bg-[#FE2C55]/15'
+                        : 'border-black/10 dark:border-white/15 bg-[#F7F7F8] dark:bg-[#12141A]'
+                    }`}
+                  >
+                    <p className="font-display font-bold flex items-center gap-1.5">
+                      <Lock className="w-4 h-4 text-[#FE2C55]" aria-hidden="true" />
+                      <span>Paid Chat Membership</span>
+                    </p>
+                    <p className="text-xs text-black/60 dark:text-white/60 mt-1">
+                      Senders pay your chat fee to VYBZ Admin Escrow first; Admin confirms and opens chat.
+                    </p>
+                  </button>
+                </div>
+
+                {chatSettingsForm.chatAccessMode === 'paid' && (
+                  <div className="rounded-2xl border border-black/10 dark:border-white/15 bg-[#F7F7F8] dark:bg-[#12141A] p-5 grid grid-cols-1 sm:grid-cols-3 gap-4">
+                    <div>
+                      <label className="block text-xs font-semibold mb-1">
+                        Chat Membership Fee (USD) *
+                      </label>
+                      <input
+                        type="number"
+                        min="1"
+                        step="0.5"
+                        required
+                        value={chatSettingsForm.chatFeeUsd}
+                        onChange={(e) =>
+                          setChatSettingsForm({ ...chatSettingsForm, chatFeeUsd: e.target.value })
+                        }
+                        className="w-full rounded-lg border border-black/15 dark:border-white/15 bg-white dark:bg-black px-3 py-2 font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold mb-1">
+                        Your Private Payout Method (Admin Only)
+                      </label>
+                      <select
+                        value={chatSettingsForm.chatPayoutMethod}
+                        onChange={(e) =>
+                          setChatSettingsForm({
+                            ...chatSettingsForm,
+                            chatPayoutMethod: e.target.value,
+                          })
+                        }
+                        className="w-full rounded-lg border border-black/15 dark:border-white/15 bg-white dark:bg-black px-3 py-2"
+                      >
+                        <option value="M-Pesa">M-Pesa</option>
+                        <option value="Wire Transfer">Wire Transfer</option>
+                        <option value="PayPal">PayPal</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold mb-1">
+                        Your Payout Phone / Account (Hidden from users)
+                      </label>
+                      <input
+                        type="text"
+                        value={chatSettingsForm.chatPayoutDetails}
+                        onChange={(e) =>
+                          setChatSettingsForm({
+                            ...chatSettingsForm,
+                            chatPayoutDetails: e.target.value,
+                          })
+                        }
+                        placeholder="e.g. +2547... or PayPal email"
+                        className="w-full rounded-lg border border-black/15 dark:border-white/15 bg-white dark:bg-black px-3 py-2"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('messages')}
+                    className="rounded-xl border border-black/15 dark:border-white/15 px-4 py-2.5 text-xs font-bold hover:bg-black/5 dark:hover:bg-white/10"
+                  >
+                    Open Direct Messages Inbox ({unreadInboxCount} new)
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingChatSettings}
+                    className="rounded-xl bg-[#0F1115] text-white dark:bg-[#25F4EE] dark:text-black px-6 py-2.5 text-xs font-extrabold hover:opacity-90 disabled:opacity-50"
+                  >
+                    {savingChatSettings ? 'Saving...' : 'Save Chat & Privacy Settings'}
+                  </button>
+                </div>
+              </form>
+            </div>
           )}
 
-          {/* TAB 4: MESSAGES (1-on-1 User Chat) */}
+          {/* INBOX VIEW: DIRECT MESSAGES */}
           {activeTab === 'messages' && (
             <CommunityMessagesPanel
               token={token}
               currentUserId={dashboard.profile.id}
               initialPeer={chatPeer}
+              onThreadsUpdated={(count) => setUnreadInboxCount(count)}
             />
           )}
         </div>
+
+        {/* SUBMIT CONTENT LINK MODAL (Triggered from + Bottom Button or Upload Strip) */}
+        {showSubmitModal && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+          >
+            <div className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-3xl border border-black/10 dark:border-white/15 bg-white dark:bg-[#0B0C10] text-[#0F1115] dark:text-white p-6 space-y-5 shadow-2xl">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <h2 className="font-display text-xl font-extrabold">
+                    Submit Content Link &amp; Description
+                  </h2>
+                  <p className="mt-1 text-xs text-black/60 dark:text-white/65">
+                    Share your video or post link. Admin verifies links within 15 minutes to 24
+                    hours.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowSubmitModal(false)}
+                  aria-label="Close modal"
+                  className="rounded-lg border border-black/10 dark:border-white/15 p-1.5"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <form onSubmit={handlePostSubmit} className="space-y-4">
+                <div>
+                  <label htmlFor="postTitle" className="block text-xs font-semibold mb-1">
+                    Post / Video Title *
+                  </label>
+                  <input
+                    id="postTitle"
+                    type="text"
+                    required
+                    value={postForm.title}
+                    onChange={(e) => setPostForm({ ...postForm, title: e.target.value })}
+                    placeholder="e.g. Afrobeat Dance Challenge Video"
+                    className="w-full rounded-lg border border-black/15 dark:border-white/15 bg-[#F7F7F8] dark:bg-[#12141A] px-3.5 py-2.5 text-sm"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label htmlFor="postPlatform" className="block text-xs font-semibold mb-1">
+                      Platform *
+                    </label>
+                    <select
+                      id="postPlatform"
+                      value={postForm.platform}
+                      onChange={(e) => setPostForm({ ...postForm, platform: e.target.value })}
+                      className="w-full rounded-lg border border-black/15 dark:border-white/15 bg-[#F7F7F8] dark:bg-[#12141A] px-3.5 py-2.5 text-sm"
+                    >
+                      {PLATFORMS.map((p) => (
+                        <option key={p} value={p}>
+                          {p}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label htmlFor="songOrCampaign" className="block text-xs font-semibold mb-1">
+                      Song / Campaign Name
+                    </label>
+                    <input
+                      id="songOrCampaign"
+                      type="text"
+                      value={postForm.songOrCampaign}
+                      onChange={(e) => setPostForm({ ...postForm, songOrCampaign: e.target.value })}
+                      placeholder="Track or campaign title"
+                      className="w-full rounded-lg border border-black/15 dark:border-white/15 bg-[#F7F7F8] dark:bg-[#12141A] px-3.5 py-2.5 text-sm"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label htmlFor="contentUrl" className="block text-xs font-semibold mb-1">
+                    Published Content URL *
+                  </label>
+                  <input
+                    id="contentUrl"
+                    type="url"
+                    required
+                    value={postForm.contentUrl}
+                    onChange={(e) => setPostForm({ ...postForm, contentUrl: e.target.value })}
+                    placeholder="https://www.tiktok.com/@username/video/..."
+                    className="w-full rounded-lg border border-black/15 dark:border-white/15 bg-[#F7F7F8] dark:bg-[#12141A] px-3.5 py-2.5 text-sm"
+                  />
+                </div>
+
+                <div>
+                  <label htmlFor="postNotes" className="block text-xs font-semibold mb-1">
+                    Content Description &amp; Notes
+                  </label>
+                  <textarea
+                    id="postNotes"
+                    rows={3}
+                    value={postForm.notes}
+                    onChange={(e) => setPostForm({ ...postForm, notes: e.target.value })}
+                    placeholder="Describe your video, audience reach, or campaign details..."
+                    className="w-full rounded-lg border border-black/15 dark:border-white/15 bg-[#F7F7F8] dark:bg-[#12141A] px-3.5 py-2.5 text-sm"
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={postSubmitting || isSuspended}
+                  className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#0F1115] text-white dark:bg-[#25F4EE] dark:text-black px-5 py-3 text-sm font-extrabold hover:opacity-90 disabled:opacity-60"
+                >
+                  <Plus className="w-4 h-4" aria-hidden="true" />
+                  <span>{postSubmitting ? 'Submitting...' : 'Submit Content Link'}</span>
+                </button>
+              </form>
+            </div>
+          </div>
+        )}
+
+        {/* POST DETAIL MODAL (Triggered when clicking any 3-column grid tile) */}
+        {selectedPostModal && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+          >
+            <div className="w-full max-w-md rounded-3xl border border-black/10 dark:border-white/15 bg-white dark:bg-[#0B0C10] text-[#0F1115] dark:text-white p-6 space-y-4 shadow-2xl">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <p className="font-mono text-xs text-black/55 dark:text-white/55">
+                    {selectedPostModal.referenceId} · {selectedPostModal.platform}
+                  </p>
+                  <h3 className="mt-1 font-display text-lg font-extrabold">
+                    {selectedPostModal.title}
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedPostModal(null)}
+                  aria-label="Close post details"
+                  className="rounded-lg border border-black/10 dark:border-white/15 p-1.5"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="flex items-center justify-between rounded-xl bg-[#F7F7F8] dark:bg-[#12141A] p-3.5 text-xs">
+                <div>
+                  {selectedPostModal.status === 'approved' && (
+                    <span className="inline-flex items-center gap-1 font-bold text-emerald-700 dark:text-[#25F4EE]">
+                      <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      Approved · Counting Live
+                    </span>
+                  )}
+                  {selectedPostModal.status === 'pending_review' && (
+                    <span className="inline-flex items-center gap-1 font-bold text-amber-700 dark:text-amber-300">
+                      <Clock className="w-3.5 h-3.5" aria-hidden="true" />
+                      Pending Review (15m–24h)
+                    </span>
+                  )}
+                  {selectedPostModal.status === 'rejected' && (
+                    <span className="inline-flex items-center gap-1 font-bold text-[#FE2C55]">
+                      <XCircle className="w-3.5 h-3.5" aria-hidden="true" />
+                      Declined
+                    </span>
+                  )}
+                </div>
+                <span className="font-mono font-extrabold tabular-nums">
+                  {selectedPostModal.liveViews.toLocaleString()} views
+                </span>
+              </div>
+
+              <a
+                href={selectedPostModal.contentUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#FE2C55] dark:text-[#25F4EE] hover:underline break-all"
+              >
+                <span>{selectedPostModal.contentUrl}</span>
+                <ExternalLink className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              </a>
+
+              {selectedPostModal.notes && (
+                <p className="text-xs text-black/75 dark:text-white/75 leading-relaxed">
+                  {selectedPostModal.notes}
+                </p>
+              )}
+              {selectedPostModal.adminNote && (
+                <p className="text-xs text-black/60 dark:text-white/60 border-t border-black/10 dark:border-white/10 pt-2">
+                  Admin note: {selectedPostModal.adminNote}
+                </p>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Sticky TikTok Bottom Navigation Bar */}
+        <TikTokBottomNav
+          activeSection={bottomActiveSection}
+          unreadMessagesCount={unreadInboxCount}
+          onSelectHome={() => {
+            setActiveTab('content');
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }}
+          onSelectDiscover={() => setActiveTab('discover')}
+          onSelectSubmit={() => setShowSubmitModal(true)}
+          onSelectInbox={() => setActiveTab('messages')}
+          onSelectMe={() => setActiveTab('content')}
+        />
       </div>
     );
   }

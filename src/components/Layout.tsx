@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Menu, X, ChevronDown, CheckCircle2 } from 'lucide-react';
 import { RoutePath, SiteContentConfig } from '../types/platform';
 import { CONTACT_PLACEHOLDERS, DEFAULT_SITE_CONFIG } from '../content/platformContent';
+import { fetchJsonSafe } from '../lib/safeFetch';
 import { DobeChatWidget } from './DobeChatWidget';
 
 interface LayoutProps {
@@ -105,12 +106,14 @@ export function Layout({
     }
     setNlLoading(true);
     try {
-      const res = await fetch('/api/newsletter', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: nlEmail.trim(), name: nlName.trim(), source: 'footer' }),
-      });
-      const data = await res.json();
+      const { res, data } = await fetchJsonSafe<{ message?: string; error?: string }>(
+        '/api/newsletter',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: nlEmail.trim(), name: nlName.trim(), source: 'footer' }),
+        },
+      );
       if (!res.ok) throw new Error(data.error || 'Could not subscribe.');
       setNlStatus({
         type: 'ok',

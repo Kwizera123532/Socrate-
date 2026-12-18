@@ -387,11 +387,39 @@ export interface PublicCreatorProfile {
   disclaimer: string;
 }
 
+export type ChatAccessMode = 'free' | 'paid';
+
+export type ChatUnlockStatus = 'pending_admin' | 'approved' | 'declined';
+
 export interface ProfileMetaRecord {
   handle?: string;
   bio?: string;
   photoUrl?: string;
   photoAssetId?: string;
+  chatAccessMode?: ChatAccessMode;
+  chatFeeUsd?: number;
+  chatPayoutMethod?: string;
+  chatPayoutDetails?: string;
+}
+
+export interface ChatUnlockRequestRecord {
+  id: string;
+  referenceId: string;
+  requesterId: string;
+  requesterRole: 'creator' | 'artist';
+  requesterName: string;
+  targetUserId: string;
+  targetRole: 'creator' | 'artist';
+  targetName: string;
+  amountUsd: number;
+  method: WithdrawalMethod;
+  paymentDetails: WithdrawalPaymentDetails;
+  transactionRef?: string;
+  payerNote?: string;
+  status: ChatUnlockStatus;
+  adminNote?: string;
+  createdAt: string;
+  updatedAt?: string;
 }
 
 export interface CommunityFollowRecord {
@@ -413,6 +441,8 @@ export interface CommunityState {
   profilesMeta: Record<string, ProfileMetaRecord>;
   follows: CommunityFollowRecord[];
   messages: DirectMessageRecord[];
+  chatUnlockRequests?: ChatUnlockRequestRecord[];
+  chatPaymentInstructions?: string;
 }
 
 export interface ReferralRecord {

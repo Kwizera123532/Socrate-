@@ -12,6 +12,7 @@ import {
   authenticateCreator,
   changeAdminPasscode,
   claimFirstRunAdminPasscode,
+  clearUserMessageThread,
   completeOfficialPasswordReset,
   createAdminSectionPost,
   createArtistSubmission,
@@ -37,9 +38,11 @@ import {
   deleteInquiryRecord,
   deleteMediaAssetSafe,
   deleteNewsletterSubscriber,
+  deleteUserDirectMessage,
   getAdminOverviewData,
   getAdminSetupStatus,
   getArtistDashboardData,
+  getChatPaymentInfo,
   getCommunityUserProfile,
   getCommunityUsers,
   getCreatorDashboardData,
@@ -58,15 +61,18 @@ import {
   requestOfficialPasswordReset,
   reviewAffiliationWithdrawal,
   reviewArtistSubmission,
+  reviewChatUnlockRequest,
   reviewCreatorPost,
   reviewInquiryRecord,
   reviewWithdrawalRequest,
   saveUploadedMedia,
   sendUserDirectMessage,
+  submitChatUnlockPayment,
   toggleCommunityFollow,
   updateAdminSectionPost,
   updateArtistProfile,
   updateCategory,
+  updateChatPaymentInstructions,
   updateContactMessageRecord,
   updateCreatorProfile,
   updateFeaturedCreatorProfile,
@@ -75,6 +81,8 @@ import {
   updateSiteContentConfig,
   upsertHomepageBanner,
   verifyAdminPasscode,
+  ChatAccessMode,
+  ChatUnlockStatus,
   PostPublishStatus,
   ReviewStatus,
   SectionTarget,
@@ -450,6 +458,16 @@ async function createServer() {
         typeof req.body.photoDataUrl === 'string' && req.body.photoDataUrl.length > 0
           ? req.body.photoDataUrl
           : undefined;
+      const chatAccessMode =
+        req.body.chatAccessMode === 'paid'
+          ? ('paid' as ChatAccessMode)
+          : req.body.chatAccessMode === 'free'
+            ? ('free' as ChatAccessMode)
+            : undefined;
+      const chatFeeUsd =
+        typeof req.body.chatFeeUsd === 'number' || typeof req.body.chatFeeUsd === 'string'
+          ? Number(req.body.chatFeeUsd)
+          : undefined;
       const updated = await updateCreatorProfile(req.auth!.sub, {
         fullName: cleanText(req.body.fullName, 120) || undefined,
         stageName: cleanText(req.body.stageName, 120) || undefined,
@@ -462,6 +480,12 @@ async function createServer() {
         profileLinks: typeof req.body.profileLinks === 'string' ? cleanText(req.body.profileLinks, 800) : undefined,
         payoutMethod: typeof req.body.payoutMethod === 'string' ? cleanText(req.body.payoutMethod, 80) : undefined,
         payoutDetails: typeof req.body.payoutDetails === 'string' ? cleanText(req.body.payoutDetails, 160) : undefined,
+        chatAccessMode,
+        chatFeeUsd: chatFeeUsd !== undefined && Number.isFinite(chatFeeUsd) ? chatFeeUsd : undefined,
+        chatPayoutMethod:
+          typeof req.body.chatPayoutMethod === 'string' ? cleanText(req.body.chatPayoutMethod, 80) : undefined,
+        chatPayoutDetails:
+          typeof req.body.chatPayoutDetails === 'string' ? cleanText(req.body.chatPayoutDetails, 240) : undefined,
         photoDataUrl,
       });
       if (!updated) {
@@ -669,6 +693,16 @@ async function createServer() {
         typeof req.body.photoDataUrl === 'string' && req.body.photoDataUrl.length > 0
           ? req.body.photoDataUrl
           : undefined;
+      const chatAccessMode =
+        req.body.chatAccessMode === 'paid'
+          ? ('paid' as ChatAccessMode)
+          : req.body.chatAccessMode === 'free'
+            ? ('free' as ChatAccessMode)
+            : undefined;
+      const chatFeeUsd =
+        typeof req.body.chatFeeUsd === 'number' || typeof req.body.chatFeeUsd === 'string'
+          ? Number(req.body.chatFeeUsd)
+          : undefined;
       const updated = await updateArtistProfile(req.auth!.sub, {
         artistName: cleanText(req.body.artistName, 120) || undefined,
         stageName: cleanText(req.body.stageName, 120) || undefined,
@@ -679,6 +713,12 @@ async function createServer() {
           typeof req.body.socialLinks === 'string' ? cleanText(req.body.socialLinks, 600) : undefined,
         bio: typeof req.body.bio === 'string' ? cleanText(req.body.bio, 600) : undefined,
         handle: typeof req.body.handle === 'string' ? cleanText(req.body.handle, 40) : undefined,
+        chatAccessMode,
+        chatFeeUsd: chatFeeUsd !== undefined && Number.isFinite(chatFeeUsd) ? chatFeeUsd : undefined,
+        chatPayoutMethod:
+          typeof req.body.chatPayoutMethod === 'string' ? cleanText(req.body.chatPayoutMethod, 80) : undefined,
+        chatPayoutDetails:
+          typeof req.body.chatPayoutDetails === 'string' ? cleanText(req.body.chatPayoutDetails, 240) : undefined,
         photoDataUrl,
       });
       if (!updated) {
@@ -853,7 +893,86 @@ async function createServer() {
       const message = await sendUserDirectMessage(req.auth!.sub, recipientId, text);
       res.status(201).json({ ok: true, message });
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to send message.' });
+      const e = err as Error & { statusCode?: number; chatAccess?: unknown };
+      if (e.statusCode === 402) {
+        res.status(402).json({
+          error: e.message,
+          requiresPayment: true,
+          chatAccess: e.chatAccess,
+        });
+        return;
+      }
+      res.status(400).json({ error: e instanceof Error ? e.message : 'Unable to send message.' });
+    }
+  });
+
+  app.delete('/api/community/messages/thread/:peerId', requireAuth(['creator', 'artist']), async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    try {
+      const result = await clearUserMessageThread(req.auth!.sub, String(req.params.peerId || ''));
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.delete('/api/community/messages/:messageId', requireAuth(['creator', 'artist']), async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    try {
+      const deleted = await deleteUserDirectMessage(req.auth!.sub, String(req.params.messageId || ''));
+      if (!deleted) {
+        res.status(404).json({ error: 'Message not found or you can only delete your own messages.' });
+        return;
+      }
+      res.json({ ok: true });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get('/api/community/chat-payment-info', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const viewerId = getOptionalViewerId(req);
+      const targetUserId = cleanText(req.query.targetUserId, 80) || undefined;
+      const info = await getChatPaymentInfo(viewerId, targetUserId);
+      res.json(info);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/community/chat-unlock', requireAuth(['creator', 'artist']), async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const targetUserId = cleanText(req.body?.targetUserId, 80);
+      const method = cleanText(req.body?.method, 30) as WithdrawalMethod;
+      const transactionRef = cleanText(req.body?.transactionRef, 120);
+      const payerNote = cleanText(req.body?.payerNote, 400);
+      const rawDetails = (req.body?.paymentDetails || {}) as Record<string, unknown>;
+
+      if (!targetUserId || !['mpesa', 'wire_transfer', 'paypal'].includes(method)) {
+        res.status(400).json({ error: 'Select a valid member and payment method (M-Pesa, Wire Transfer, or PayPal).' });
+        return;
+      }
+      const validated = validateWithdrawalPaymentDetails(method, rawDetails);
+      if (validated.error || !validated.details) {
+        res.status(400).json({ error: validated.error || 'Please provide payment sender details.' });
+        return;
+      }
+
+      const requestRecord = await submitChatUnlockPayment({
+        requesterId: req.auth!.sub,
+        targetUserId,
+        method,
+        paymentDetails: validated.details,
+        transactionRef,
+        payerNote,
+      });
+
+      res.status(201).json({
+        ok: true,
+        request: requestRecord,
+        message: `Chat unlock payment (${requestRecord.referenceId}) sent to VYBZ Admin for verification.`,
+      });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to submit chat unlock payment.' });
     }
   });
 
@@ -2275,6 +2394,36 @@ async function createServer() {
     }
   });
 
+  app.patch('/api/admin/chat-unlocks/:id', requireAuth(['admin']), async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    try {
+      const id = String(req.params.id || '');
+      const status = cleanText(req.body?.status, 30) as ChatUnlockStatus;
+      if (!['pending_admin', 'approved', 'declined'].includes(status)) {
+        res.status(400).json({ error: 'Invalid chat unlock status.' });
+        return;
+      }
+      const adminNote = typeof req.body?.adminNote === 'string' ? cleanText(req.body.adminNote, 400) : undefined;
+      const updated = await reviewChatUnlockRequest(id, { status, adminNote });
+      if (!updated) {
+        res.status(404).json({ error: 'Chat unlock request not found.' });
+        return;
+      }
+      res.json({ ok: true, request: updated });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.patch('/api/admin/chat-payment-instructions', requireAuth(['admin']), async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    try {
+      const instructions = cleanText(req.body?.instructions, 1000);
+      const saved = await updateChatPaymentInstructions(instructions);
+      res.json({ ok: true, instructions: saved });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   app.post('/api/admin/users/:role/:id/reset-password', requireAuth(['admin']), async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
     try {
       const role = req.params.role === 'artist' ? 'artist' : req.params.role === 'creator' ? 'creator' : null;
@@ -2608,6 +2757,10 @@ async function createServer() {
     } catch {
       res.status(500).json({ error: 'Unable to subscribe right now.' });
     }
+  });
+
+  app.all('/api/*', (_req: Request, res: Response) => {
+    res.status(404).json({ error: 'API route not found.' });
   });
 
   app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
