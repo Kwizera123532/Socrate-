@@ -353,12 +353,28 @@ async function askDobeAssistantWorker(
     httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
   });
 
-  const interaction = await ai.interactions.create({
-    model: 'gemini-4-hydrogen',
-    input: formattedInput,
-    system_instruction: WORKER_TEAM_CONCIERGE_INSTRUCTION,
-    store: false,
-  });
+  let interaction;
+  try {
+    interaction = await ai.interactions.create({
+      model: 'gemini-3.5-flash-lite',
+      input: formattedInput,
+      system_instruction: WORKER_TEAM_CONCIERGE_INSTRUCTION,
+      store: false,
+    });
+  } catch (primaryErr) {
+    const msg = primaryErr instanceof Error ? primaryErr.message : String(primaryErr);
+    if (/\b(503|429|UNAVAILABLE|RESOURCE_EXHAUSTED|high demand)\b/i.test(msg)) {
+      interaction = await ai.interactions.create({
+        model: 'gemini-4-hydrogen',
+        input: formattedInput,
+        system_instruction: WORKER_TEAM_CONCIERGE_INSTRUCTION,
+        generation_config: { thinking_level: 'low' },
+        store: false,
+      });
+    } else {
+      throw primaryErr;
+    }
+  }
 
   const rawReply = interaction.output_text?.trim();
   if (!rawReply) {

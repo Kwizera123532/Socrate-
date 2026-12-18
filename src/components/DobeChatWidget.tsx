@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ArrowUpRight, MessageCircle, Send, ShieldCheck, X } from 'lucide-react';
 import { AppInstallButton, OfflineBanner } from './AppInstallButton';
+import { fetchJsonSafe } from '../lib/safeFetch';
 
 interface ChatMessage {
   id: string;
@@ -63,14 +64,16 @@ export function DobeChatWidget() {
     setLoading(true);
 
     try {
-      const res = await fetch('/api/dobe-chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          messages: nextMessages.map((m) => ({ role: m.role, text: m.text })),
-        }),
-      });
-      const data = await res.json();
+      const { res, data } = await fetchJsonSafe<{ reply?: string; showSupport?: boolean; error?: string }>(
+        '/api/dobe-chat',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            messages: nextMessages.map((m) => ({ role: m.role, text: m.text })),
+          }),
+        },
+      );
       if (!res.ok || !data.reply) {
         throw new Error(
           data.error || 'VYBZ Team Concierge is momentarily busy. Please try again in a moment.',

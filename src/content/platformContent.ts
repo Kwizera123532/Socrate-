@@ -265,8 +265,8 @@ export const PLATFORM_ARCHITECTURE_PHASES = [
 ];
 
 export const CONTACT_PLACEHOLDERS = {
-  email: 'hello@[vybznetwork-domain-placeholder]',
-  partnershipsEmail: 'partners@[vybznetwork-domain-placeholder]',
+  email: 'hello@vybznetwork.com',
+  partnershipsEmail: 'partners@vybznetwork.com',
   whatsapp: '+[Country Code] [Official WhatsApp Number Placeholder]',
   socials: [
     { platform: 'Instagram', handle: '@[vybznetwork_handle_placeholder]' },

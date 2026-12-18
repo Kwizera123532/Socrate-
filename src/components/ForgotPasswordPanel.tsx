@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { ArrowLeft, CheckCircle2, KeyRound, Mail } from 'lucide-react';
+import { fetchJsonSafe } from '../lib/safeFetch';
 
 interface ForgotPasswordPanelProps {
   role: 'creator' | 'artist';
@@ -33,12 +34,14 @@ export function ForgotPasswordPanel({
     }
     setLoading(true);
     try {
-      const res = await fetch('/api/auth/forgot-password', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: email.trim(), role }),
-      });
-      const data = await res.json();
+      const { res, data } = await fetchJsonSafe<{ message?: string; error?: string }>(
+        '/api/auth/forgot-password',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: email.trim(), role }),
+        },
+      );
       if (!res.ok) {
         throw new Error(data.error || 'Could not send reset code.');
       }
@@ -71,18 +74,20 @@ export function ForgotPasswordPanel({
     }
     setLoading(true);
     try {
-      const res = await fetch('/api/auth/reset-password', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          email: email.trim(),
-          role,
-          code: code.trim(),
-          newPassword,
-          confirmPassword,
-        }),
-      });
-      const data = await res.json();
+      const { res, data } = await fetchJsonSafe<{ message?: string; error?: string }>(
+        '/api/auth/reset-password',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            email: email.trim(),
+            role,
+            code: code.trim(),
+            newPassword,
+            confirmPassword,
+          }),
+        },
+      );
       if (!res.ok) {
         throw new Error(data.error || 'Could not verify code or update password.');
       }
