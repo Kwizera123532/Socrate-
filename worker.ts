@@ -380,6 +380,31 @@ function createWorkerSupabaseClient(env: Env): SupabaseClient | null {
   });
 }
 
+function inspectServiceRoleKeyFormat(rawKey: string):
+  | 'missing'
+  | 'quoted'
+  | 'contains_whitespace'
+  | 'contains_non_ascii'
+  | 'wrong_publishable_key'
+  | 'jwt'
+  | 'sb_secret'
+  | 'unknown_format' {
+  const trimmed = rawKey.trim();
+  if (!trimmed) return 'missing';
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'"))
+  ) {
+    return 'quoted';
+  }
+  if (/\s/.test(trimmed)) return 'contains_whitespace';
+  if (!/^[\x21-\x7E]+$/.test(trimmed)) return 'contains_non_ascii';
+  if (trimmed.startsWith('sb_publishable_')) return 'wrong_publishable_key';
+  if (trimmed.startsWith('sb_secret_')) return 'sb_secret';
+  if (/^eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(trimmed)) return 'jwt';
+  return 'unknown_format';
+}
+
 async function probeSupabaseHealth(env: Env): Promise<{
   ok: boolean;
   database: 'connected' | 'unconfigured' | 'error';
@@ -387,11 +412,15 @@ async function probeSupabaseHealth(env: Env): Promise<{
   storageReady: boolean;
   storageBucket: string;
   diagnosticReason: string;
+  diagnosticDetail?: string;
+  keyFormat?: string;
+  supabaseHostValid?: boolean;
 }> {
   const url = (env.SUPABASE_URL || '').trim();
   const key = (env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
   const bucket = getMediaBucketName(env);
   const sessionSecret = getConfiguredSessionSecret(env);
+  const keyFormat = inspectServiceRoleKeyFormat(env.SUPABASE_SERVICE_ROLE_KEY || '');
 
   if (!url || !key) {
     return {
@@ -401,6 +430,7 @@ async function probeSupabaseHealth(env: Env): Promise<{
       storageReady: false,
       storageBucket: bucket,
       diagnosticReason: 'missing_supabase_credentials',
+      keyFormat,
     };
   }
   if (!isValidSupabaseUrl(url)) {
@@ -411,6 +441,33 @@ async function probeSupabaseHealth(env: Env): Promise<{
       storageReady: false,
       storageBucket: bucket,
       diagnosticReason: 'invalid_supabase_url',
+      keyFormat,
+      supabaseHostValid: false,
+    };
+  }
+
+  const parsedUrl = new URL(url);
+  const supabaseHostValid =
+    (parsedUrl.hostname.endsWith('.supabase.co') || parsedUrl.hostname.endsWith('.supabase.in')) &&
+    (parsedUrl.pathname === '/' || parsedUrl.pathname === '');
+
+  if (
+    keyFormat === 'quoted' ||
+    keyFormat === 'contains_whitespace' ||
+    keyFormat === 'contains_non_ascii' ||
+    keyFormat === 'wrong_publishable_key'
+  ) {
+    return {
+      ok: false,
+      database: 'error',
+      schemaReady: false,
+      storageReady: false,
+      storageBucket: bucket,
+      diagnosticReason:
+        keyFormat === 'wrong_publishable_key' ? 'auth_error' : 'malformed_service_role_key',
+      diagnosticDetail: keyFormat,
+      keyFormat,
+      supabaseHostValid,
     };
   }
 
@@ -423,6 +480,8 @@ async function probeSupabaseHealth(env: Env): Promise<{
       storageReady: false,
       storageBucket: bucket,
       diagnosticReason: 'client_init_failed',
+      keyFormat,
+      supabaseHostValid,
     };
   }
 
@@ -435,6 +494,7 @@ async function probeSupabaseHealth(env: Env): Promise<{
     ]);
 
     const dbErr = settingsProbe.error || postsProbe.error || mediaProbe.error;
+    const dbStatus = settingsProbe.status || postsProbe.status || mediaProbe.status || 0;
     if (dbErr) {
       const msg = `${dbErr.code || ''} ${dbErr.message || ''}`.toLowerCase();
       const reason =
@@ -443,9 +503,17 @@ async function probeSupabaseHealth(env: Env): Promise<{
         msg.includes('does not exist') ||
         msg.includes('schema cache')
           ? 'schema_missing'
-          : msg.includes('jwt') || msg.includes('invalid api key') || msg.includes('unauthorized')
+          : msg.includes('jwt') ||
+              msg.includes('invalid api key') ||
+              msg.includes('unauthorized') ||
+              dbStatus === 401 ||
+              dbStatus === 403
             ? 'auth_error'
-            : 'database_error';
+            : msg.includes('invalid header') || msg.includes('headers.set')
+              ? 'malformed_service_role_key'
+              : msg.includes('typeerror') || msg.includes('fetch') || dbStatus === 0
+                ? 'upstream_network_error'
+                : 'database_error';
       return {
         ok: false,
         database: 'error',
@@ -453,6 +521,9 @@ async function probeSupabaseHealth(env: Env): Promise<{
         storageReady: !bucketProbe.error,
         storageBucket: bucket,
         diagnosticReason: reason,
+        diagnosticDetail: `status=${dbStatus}${dbErr.code ? ` code=${dbErr.code}` : ''}`,
+        keyFormat,
+        supabaseHostValid,
       };
     }
 
@@ -464,6 +535,8 @@ async function probeSupabaseHealth(env: Env): Promise<{
         storageReady: false,
         storageBucket: bucket,
         diagnosticReason: 'storage_bucket_unavailable',
+        keyFormat,
+        supabaseHostValid,
       };
     }
 
@@ -475,6 +548,8 @@ async function probeSupabaseHealth(env: Env): Promise<{
         storageReady: true,
         storageBucket: bucket,
         diagnosticReason: 'missing_session_secret',
+        keyFormat,
+        supabaseHostValid,
       };
     }
 
@@ -485,6 +560,8 @@ async function probeSupabaseHealth(env: Env): Promise<{
       storageReady: true,
       storageBucket: bucket,
       diagnosticReason: 'ready',
+      keyFormat,
+      supabaseHostValid,
     };
   } catch {
     return {
@@ -494,6 +571,8 @@ async function probeSupabaseHealth(env: Env): Promise<{
       storageReady: false,
       storageBucket: bucket,
       diagnosticReason: 'network_error',
+      keyFormat,
+      supabaseHostValid,
     };
   }
 }
@@ -1070,6 +1149,9 @@ export default {
             storageBucket: probe.storageBucket,
             storageReady: probe.storageReady,
             diagnosticReason: probe.diagnosticReason,
+            diagnosticDetail: probe.diagnosticDetail,
+            keyFormat: probe.keyFormat,
+            supabaseHostValid: probe.supabaseHostValid,
             hasSupabaseUrl: Boolean((env.SUPABASE_URL || '').trim()),
             hasServiceRoleKey: Boolean((env.SUPABASE_SERVICE_ROLE_KEY || '').trim()),
           },
