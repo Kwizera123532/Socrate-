@@ -387,6 +387,81 @@ export interface PublicCreatorProfile {
   disclaimer: string;
 }
 
+export interface ProfileMetaRecord {
+  handle?: string;
+  bio?: string;
+  photoUrl?: string;
+  photoAssetId?: string;
+}
+
+export interface CommunityFollowRecord {
+  followerId: string;
+  followingId: string;
+  createdAt: string;
+}
+
+export interface DirectMessageRecord {
+  id: string;
+  senderId: string;
+  recipientId: string;
+  text: string;
+  createdAt: string;
+  readAt?: string;
+}
+
+export interface CommunityState {
+  profilesMeta: Record<string, ProfileMetaRecord>;
+  follows: CommunityFollowRecord[];
+  messages: DirectMessageRecord[];
+}
+
+export interface ReferralRecord {
+  id: string;
+  referrerId: string;
+  referrerRole: 'creator' | 'artist';
+  referredUserId: string;
+  referredRole: 'creator' | 'artist';
+  referredName: string;
+  referredEmail: string;
+  referralCode: string;
+  createdAt: string;
+}
+
+export interface AffiliationWithdrawalRecord {
+  id: string;
+  referenceId: string;
+  userId: string;
+  userRole: 'creator' | 'artist';
+  stageName: string;
+  email: string;
+  amountUsd: number;
+  method: WithdrawalMethod;
+  paymentDetails: WithdrawalPaymentDetails;
+  note?: string;
+  status: WithdrawalStatus;
+  adminNote?: string;
+  transactionRef?: string;
+  payoutCycleLabel: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface AffiliationState {
+  referrals: ReferralRecord[];
+  withdrawals: AffiliationWithdrawalRecord[];
+}
+
+export interface PasswordResetRecord {
+  id: string;
+  email: string;
+  role: 'creator' | 'artist';
+  codeHash: string;
+  expiresAt: string;
+  attempts: number;
+  usedAt?: string;
+  createdAt: string;
+}
+
 export interface DatabaseSchema {
   adminCredential: AdminCredentialRecord | null;
   siteConfig: SiteContentConfig;

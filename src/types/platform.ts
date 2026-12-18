@@ -97,6 +97,8 @@ export interface CreatorProfile {
   ageConfirmed: boolean;
   isMinorWithGuardianConsent: boolean;
   photoUrl?: string;
+  handle?: string;
+  referralCode?: string;
   paidOutUsd: number;
   manualAdjustmentUsd: number;
   accountStatus: 'active' | 'suspended';
@@ -173,6 +175,10 @@ export interface ArtistProfile {
   country: string;
   phoneOrWhatsapp: string;
   socialLinks: string;
+  photoUrl?: string;
+  bio?: string;
+  handle?: string;
+  referralCode?: string;
   accountStatus: 'active' | 'suspended';
   adminDashboardNote?: string;
   createdAt: string;
@@ -386,4 +392,104 @@ export interface SiteContentResponse {
   categories?: CategoryItem[];
   homepageBanners?: HomepageBannerItem[];
 }
+
+export interface CommunityUserSummary {
+  id: string;
+  role: 'creator' | 'artist';
+  referenceId: string;
+  displayName: string;
+  fullName: string;
+  handle: string;
+  bio: string;
+  photoUrl?: string;
+  country: string;
+  followersCount: number;
+  followingCount: number;
+  totalViews: number;
+  postsCount: number;
+  isFollowing: boolean;
+  referralCode: string;
+  createdAt: string;
+}
+
+export interface CommunityUserContentItem {
+  id: string;
+  title: string;
+  platform: string;
+  url: string;
+  songOrCampaign?: string;
+  liveViews: number;
+  createdAt: string;
+}
+
+export interface CommunityUserDetail {
+  user: CommunityUserSummary;
+  content: CommunityUserContentItem[];
+}
+
+export interface DirectMessageRecord {
+  id: string;
+  senderId: string;
+  recipientId: string;
+  text: string;
+  createdAt: string;
+  readAt?: string;
+}
+
+export interface DirectMessageThreadSummary {
+  peer: CommunityUserSummary;
+  lastMessage: DirectMessageRecord | null;
+  unreadCount: number;
+}
+
+export interface AffiliationReferralItem {
+  id: string;
+  referredUserId: string;
+  referredRole: 'creator' | 'artist';
+  referredName: string;
+  referredEmailMasked: string;
+  status: 'signed_up' | 'pending_content' | 'qualified';
+  approvedContentCount: number;
+  totalContentCount: number;
+  createdAt: string;
+}
+
+export interface AffiliationWithdrawalItem {
+  id: string;
+  referenceId: string;
+  userId: string;
+  userRole: 'creator' | 'artist';
+  stageName: string;
+  email: string;
+  amountUsd: number;
+  method: WithdrawalMethod;
+  paymentDetails: WithdrawalPaymentDetails;
+  note?: string;
+  status: WithdrawalStatus;
+  adminNote?: string;
+  transactionRef?: string;
+  payoutCycleLabel: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface AffiliationDashboardData {
+  referralCode: string;
+  invitePath: string;
+  totalReferred: number;
+  qualifiedCount: number;
+  milestoneSize: number;
+  milestoneBonusUsd: number;
+  currentCycleProgress: number;
+  remainingForNextBonus: number;
+  milestonesEarned: number;
+  totalBonusEarnedUsd: number;
+  paidOutUsd: number;
+  pendingWithdrawalsUsd: number;
+  availableBalanceUsd: number;
+  minimumWithdrawalUsd: number;
+  referrals: AffiliationReferralItem[];
+  withdrawals: AffiliationWithdrawalItem[];
+}
+
 

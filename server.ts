@@ -5,12 +5,14 @@ import path from 'node:path';
 import fs from 'node:fs';
 import {
   UPLOAD_DIR,
+  adminSetUserPassword,
   adminUpdateArtistAccount,
   adminUpdateCreatorAccount,
   authenticateArtist,
   authenticateCreator,
   changeAdminPasscode,
   claimFirstRunAdminPasscode,
+  completeOfficialPasswordReset,
   createAdminSectionPost,
   createArtistSubmission,
   createCategory,
@@ -22,6 +24,7 @@ import {
   createIndustryPartnerInquiry,
   createNewsletterSubscriber,
   createSponsorshipInquiry,
+  createUserAffiliationWithdrawal,
   deleteAdminSectionPost,
   deleteArtistAccount,
   deleteArtistSubmission,
@@ -37,22 +40,32 @@ import {
   getAdminOverviewData,
   getAdminSetupStatus,
   getArtistDashboardData,
+  getCommunityUserProfile,
+  getCommunityUsers,
   getCreatorDashboardData,
   getPersistenceDiagnostics,
   getPublicFeaturedCreators,
   getPublicPostBySlugOrId,
   getPublicSiteContent,
+  getUserAffiliationDashboard,
+  getUserMessageThreads,
+  getUserThreadWithPeer,
   listMediaAssets,
   logSecurityEvent,
   recordMonthlyPayoutForCreator,
   registerArtistAccount,
   registerCreatorAccount,
+  requestOfficialPasswordReset,
+  reviewAffiliationWithdrawal,
   reviewArtistSubmission,
   reviewCreatorPost,
   reviewInquiryRecord,
   reviewWithdrawalRequest,
   saveUploadedMedia,
+  sendUserDirectMessage,
+  toggleCommunityFollow,
   updateAdminSectionPost,
+  updateArtistProfile,
   updateCategory,
   updateContactMessageRecord,
   updateCreatorProfile,
@@ -75,7 +88,9 @@ import {
   createSessionToken,
   getSessionSecretDiagnostics,
   requireAuth,
+  verifySessionToken,
 } from './server/auth.js';
+import { validateWithdrawalPaymentDetails } from './server/communityAffiliation.js';
 import { askDobeAssistant } from './server/dobeAi.js';
 import { fetchVideoLinkMetrics } from './server/linkMetrics.js';
 import {
@@ -312,22 +327,27 @@ async function createServer() {
     try {
       const email = cleanText(req.body.email, 160);
       const password = typeof req.body.password === 'string' ? req.body.password : '';
-      const fullName = cleanText(req.body.fullName, 120);
-      const stageName = cleanText(req.body.stageName, 120);
-      const country = cleanText(req.body.country, 100);
-      const city = cleanText(req.body.city, 100);
-      const whatsapp = cleanText(req.body.whatsapp, 60);
+      const confirmPassword =
+        typeof req.body.confirmPassword === 'string' ? req.body.confirmPassword : undefined;
+      const fullName = cleanText(req.body.fullName || req.body.name || req.body.stageName, 120);
+      const stageName = cleanText(req.body.stageName, 120) || fullName;
+      const country = cleanText(req.body.country, 100) || 'Pan-Africa';
+      const city = cleanText(req.body.city, 100) || 'Africa';
+      const whatsapp = cleanText(req.body.whatsapp, 60) || '';
       const bio = cleanText(req.body.bio, 600);
-      const platforms = cleanTextArray(req.body.platforms, 10, 50);
+      const rawPlatforms = cleanTextArray(req.body.platforms, 10, 50);
+      const platforms = rawPlatforms.length > 0 ? rawPlatforms : ['TikTok'];
       const profileLinks = cleanText(req.body.profileLinks, 800);
-      const categories = cleanTextArray(req.body.categories, 10, 60);
+      const rawCategories = cleanTextArray(req.body.categories, 10, 60);
+      const categories = rawCategories.length > 0 ? rawCategories : ['Entertainment & Culture'];
       const languages = cleanText(req.body.languages, 200);
       const payoutMethod = cleanText(req.body.payoutMethod, 80) || 'Mobile Money';
       const payoutDetails = cleanText(req.body.payoutDetails, 160);
-      const ageConfirmed = Boolean(req.body.ageConfirmed);
+      const ageConfirmed = req.body.ageConfirmed === undefined ? true : Boolean(req.body.ageConfirmed);
       const isMinorWithGuardianConsent = Boolean(req.body.isMinorWithGuardianConsent);
       const guardianName = cleanText(req.body.guardianName, 120);
       const guardianContact = cleanText(req.body.guardianContact, 120);
+      const referralCode = cleanText(req.body.referralCode, 40);
       const photoDataUrl =
         typeof req.body.photoDataUrl === 'string' && req.body.photoDataUrl.length > 0
           ? req.body.photoDataUrl
@@ -337,8 +357,12 @@ async function createServer() {
         res.status(400).json({ error: 'Valid email and password (minimum 6 characters) are required.' });
         return;
       }
-      if (!fullName || !stageName || !country || !city || !whatsapp) {
-        res.status(400).json({ error: 'Please complete your full name, stage name, country, city, and WhatsApp.' });
+      if (confirmPassword !== undefined && password !== confirmPassword) {
+        res.status(400).json({ error: 'Passwords do not match. Please confirm your password.' });
+        return;
+      }
+      if (!fullName) {
+        res.status(400).json({ error: 'Please enter your full name.' });
         return;
       }
       if (!ageConfirmed) {
@@ -347,10 +371,6 @@ async function createServer() {
       }
       if (isMinorWithGuardianConsent && (!guardianName || !guardianContact)) {
         res.status(400).json({ error: 'Guardian name and contact details are required for minor creators.' });
-        return;
-      }
-      if (platforms.length === 0 || categories.length === 0) {
-        res.status(400).json({ error: 'Select at least one platform and one content category.' });
         return;
       }
 
@@ -374,6 +394,7 @@ async function createServer() {
         guardianName: guardianName || undefined,
         guardianContact: guardianContact || undefined,
         photoDataUrl,
+        referralCode: referralCode || undefined,
       });
 
       const token = createSessionToken({
@@ -425,15 +446,23 @@ async function createServer() {
 
   app.patch('/api/creators/me', requireAuth(['creator']), async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
     try {
+      const photoDataUrl =
+        typeof req.body.photoDataUrl === 'string' && req.body.photoDataUrl.length > 0
+          ? req.body.photoDataUrl
+          : undefined;
       const updated = await updateCreatorProfile(req.auth!.sub, {
+        fullName: cleanText(req.body.fullName, 120) || undefined,
         stageName: cleanText(req.body.stageName, 120) || undefined,
+        country: cleanText(req.body.country, 100) || undefined,
         city: cleanText(req.body.city, 100) || undefined,
-        whatsapp: cleanText(req.body.whatsapp, 60) || undefined,
+        whatsapp: typeof req.body.whatsapp === 'string' ? cleanText(req.body.whatsapp, 60) : undefined,
         bio: typeof req.body.bio === 'string' ? cleanText(req.body.bio, 600) : undefined,
+        handle: typeof req.body.handle === 'string' ? cleanText(req.body.handle, 40) : undefined,
         languages: typeof req.body.languages === 'string' ? cleanText(req.body.languages, 200) : undefined,
         profileLinks: typeof req.body.profileLinks === 'string' ? cleanText(req.body.profileLinks, 800) : undefined,
         payoutMethod: typeof req.body.payoutMethod === 'string' ? cleanText(req.body.payoutMethod, 80) : undefined,
         payoutDetails: typeof req.body.payoutDetails === 'string' ? cleanText(req.body.payoutDetails, 160) : undefined,
+        photoDataUrl,
       });
       if (!updated) {
         res.status(404).json({ error: 'Creator account not found.' });
@@ -549,18 +578,29 @@ async function createServer() {
     try {
       const email = cleanText(req.body.email, 160);
       const password = typeof req.body.password === 'string' ? req.body.password : '';
-      const artistName = cleanText(req.body.artistName, 120);
-      const stageName = cleanText(req.body.stageName, 120);
-      const country = cleanText(req.body.country, 100);
-      const phoneOrWhatsapp = cleanText(req.body.phoneOrWhatsapp, 60);
+      const confirmPassword =
+        typeof req.body.confirmPassword === 'string' ? req.body.confirmPassword : undefined;
+      const artistName = cleanText(req.body.artistName || req.body.fullName || req.body.name || req.body.stageName, 120);
+      const stageName = cleanText(req.body.stageName, 120) || artistName;
+      const country = cleanText(req.body.country, 100) || 'Pan-Africa';
+      const phoneOrWhatsapp = cleanText(req.body.phoneOrWhatsapp, 60) || '';
       const socialLinks = cleanText(req.body.socialLinks, 600);
+      const referralCode = cleanText(req.body.referralCode, 40);
+      const photoDataUrl =
+        typeof req.body.photoDataUrl === 'string' && req.body.photoDataUrl.length > 0
+          ? req.body.photoDataUrl
+          : undefined;
 
       if (!EMAIL_REGEX.test(email) || password.length < 6) {
         res.status(400).json({ error: 'Valid email and password (minimum 6 characters) are required.' });
         return;
       }
-      if (!artistName || !stageName || !country || !phoneOrWhatsapp) {
-        res.status(400).json({ error: 'Please complete all required artist name, stage name, country, and phone/WhatsApp fields.' });
+      if (confirmPassword !== undefined && password !== confirmPassword) {
+        res.status(400).json({ error: 'Passwords do not match. Please confirm your password.' });
+        return;
+      }
+      if (!artistName) {
+        res.status(400).json({ error: 'Please enter your full name or stage name.' });
         return;
       }
 
@@ -572,6 +612,8 @@ async function createServer() {
         country,
         phoneOrWhatsapp,
         socialLinks,
+        photoDataUrl,
+        referralCode: referralCode || undefined,
       });
 
       const token = createSessionToken({
@@ -621,6 +663,34 @@ async function createServer() {
     }
   });
 
+  app.patch('/api/artists/me', requireAuth(['artist']), async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    try {
+      const photoDataUrl =
+        typeof req.body.photoDataUrl === 'string' && req.body.photoDataUrl.length > 0
+          ? req.body.photoDataUrl
+          : undefined;
+      const updated = await updateArtistProfile(req.auth!.sub, {
+        artistName: cleanText(req.body.artistName, 120) || undefined,
+        stageName: cleanText(req.body.stageName, 120) || undefined,
+        country: cleanText(req.body.country, 100) || undefined,
+        phoneOrWhatsapp:
+          typeof req.body.phoneOrWhatsapp === 'string' ? cleanText(req.body.phoneOrWhatsapp, 60) : undefined,
+        socialLinks:
+          typeof req.body.socialLinks === 'string' ? cleanText(req.body.socialLinks, 600) : undefined,
+        bio: typeof req.body.bio === 'string' ? cleanText(req.body.bio, 600) : undefined,
+        handle: typeof req.body.handle === 'string' ? cleanText(req.body.handle, 40) : undefined,
+        photoDataUrl,
+      });
+      if (!updated) {
+        res.status(404).json({ error: 'Artist account not found.' });
+        return;
+      }
+      res.json({ ok: true, profile: updated });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   app.post('/api/artists/me/submissions', requireAuth(['artist']), async (req: AuthenticatedRequest, res: Response) => {
     try {
       const songTitle = cleanText(req.body.songTitle, 160);
@@ -653,6 +723,185 @@ async function createServer() {
       });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to submit link.' });
+    }
+  });
+
+  // ==================== PASSWORD RECOVERY, COMMUNITY, CHAT & AFFILIATION ====================
+
+  app.post('/api/auth/forgot-password', authRateLimiter, async (req: Request, res: Response) => {
+    try {
+      const email = cleanText(req.body?.email, 160).toLowerCase();
+      const role = req.body?.role === 'artist' ? 'artist' : 'creator';
+      if (!EMAIL_REGEX.test(email)) {
+        res.status(400).json({ error: 'Please enter a valid account email address.' });
+        return;
+      }
+      const pepper = (process.env.SESSION_SECRET || process.env.SUPABASE_SERVICE_ROLE_KEY || 'vybz-reset').trim();
+      await requestOfficialPasswordReset({
+        email,
+        role,
+        resendApiKey: process.env.RESEND_API_KEY,
+        fromEmail: process.env.EMAIL_FROM,
+        appUrl: process.env.APP_URL,
+        pepper,
+      });
+      res.json({
+        ok: true,
+        message:
+          'If an account matches this email, an official 6-digit password reset code has been sent.',
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to initiate password reset.';
+      res.status(msg.includes('RESEND_API_KEY') ? 503 : 400).json({ error: msg });
+    }
+  });
+
+  app.post('/api/auth/reset-password', authRateLimiter, async (req: Request, res: Response) => {
+    try {
+      const email = cleanText(req.body?.email, 160).toLowerCase();
+      const role = req.body?.role === 'artist' ? 'artist' : 'creator';
+      const code = cleanText(req.body?.code, 16);
+      const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+      const confirmPassword =
+        typeof req.body?.confirmPassword === 'string' ? req.body.confirmPassword : newPassword;
+
+      if (!EMAIL_REGEX.test(email) || !code || newPassword.length < 6) {
+        res.status(400).json({
+          error: 'Valid email, 6-digit code, and new password (minimum 6 characters) are required.',
+        });
+        return;
+      }
+      if (newPassword !== confirmPassword) {
+        res.status(400).json({ error: 'Passwords do not match.' });
+        return;
+      }
+      const pepper = (process.env.SESSION_SECRET || process.env.SUPABASE_SERVICE_ROLE_KEY || 'vybz-reset').trim();
+      await completeOfficialPasswordReset({ email, role, code, newPassword, pepper });
+      res.json({ ok: true, message: 'Password updated successfully. You can now sign in.' });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to reset password.' });
+    }
+  });
+
+  const getOptionalViewerId = (req: Request): string | undefined => {
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) return undefined;
+    const payload = verifySessionToken(authHeader.slice(7).trim());
+    return payload?.sub;
+  };
+
+  app.get('/api/community/users', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const viewerId = getOptionalViewerId(req);
+      const q = cleanText(req.query.q, 80);
+      const users = await getCommunityUsers(viewerId, q);
+      res.json({ users });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get('/api/community/users/:id', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const viewerId = getOptionalViewerId(req);
+      const detail = await getCommunityUserProfile(String(req.params.id || ''), viewerId);
+      if (!detail) {
+        res.status(404).json({ error: 'Member profile not found.' });
+        return;
+      }
+      res.json(detail);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/community/follow/:targetId', requireAuth(['creator', 'artist']), async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const result = await toggleCommunityFollow(req.auth!.sub, String(req.params.targetId || ''));
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to update follow status.' });
+    }
+  });
+
+  app.get('/api/community/messages', requireAuth(['creator', 'artist']), async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    try {
+      const threads = await getUserMessageThreads(req.auth!.sub);
+      res.json({ threads });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get('/api/community/messages/:peerId', requireAuth(['creator', 'artist']), async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    try {
+      const data = await getUserThreadWithPeer(req.auth!.sub, String(req.params.peerId || ''));
+      if (!data) {
+        res.status(404).json({ error: 'Member conversation not found.' });
+        return;
+      }
+      res.json(data);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/community/messages', requireAuth(['creator', 'artist']), async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const recipientId = cleanText(req.body?.recipientId, 80);
+      const text = typeof req.body?.text === 'string' ? req.body.text : '';
+      const message = await sendUserDirectMessage(req.auth!.sub, recipientId, text);
+      res.status(201).json({ ok: true, message });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to send message.' });
+    }
+  });
+
+  app.get('/api/affiliation/me', requireAuth(['creator', 'artist']), async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    try {
+      const data = await getUserAffiliationDashboard(req.auth!.sub);
+      if (!data) {
+        res.status(404).json({ error: 'Account not found.' });
+        return;
+      }
+      res.json(data);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/affiliation/withdraw', requireAuth(['creator', 'artist']), async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const amountUsd = Number(req.body?.amountUsd);
+      const method = cleanText(req.body?.method, 30) as WithdrawalMethod;
+      const note = cleanText(req.body?.note, 400);
+      const rawDetails = (req.body?.paymentDetails || {}) as Record<string, unknown>;
+
+      if (!['mpesa', 'wire_transfer', 'paypal'].includes(method)) {
+        res.status(400).json({ error: 'Select M-Pesa, Wire Transfer, or PayPal.' });
+        return;
+      }
+      const validated = validateWithdrawalPaymentDetails(method, rawDetails);
+      if (validated.error || !validated.details) {
+        res.status(400).json({ error: validated.error || 'Invalid payment details.' });
+        return;
+      }
+
+      const withdrawal = await createUserAffiliationWithdrawal({
+        userId: req.auth!.sub,
+        amountUsd,
+        method,
+        paymentDetails: validated.details,
+        note,
+      });
+
+      res.status(201).json({
+        ok: true,
+        withdrawal,
+        message: `Affiliation bonus withdrawal (${withdrawal.referenceId}) submitted for immediate Admin processing.`,
+      });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to process affiliation withdrawal.' });
     }
   });
 
@@ -1999,6 +2248,48 @@ async function createServer() {
         return;
       }
       res.json({ ok: true, withdrawal: updated });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.patch('/api/admin/affiliation-withdrawals/:id', requireAuth(['admin']), async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    try {
+      const id = String(req.params.id || '');
+      const status = cleanText(req.body?.status, 30) as WithdrawalStatus;
+      if (!['pending', 'approved', 'completed', 'declined'].includes(status)) {
+        res.status(400).json({ error: 'Invalid withdrawal status.' });
+        return;
+      }
+      const adminNote = typeof req.body?.adminNote === 'string' ? cleanText(req.body.adminNote, 400) : undefined;
+      const transactionRef =
+        typeof req.body?.transactionRef === 'string' ? cleanText(req.body.transactionRef, 120) : undefined;
+      const updated = await reviewAffiliationWithdrawal(id, { status, adminNote, transactionRef });
+      if (!updated) {
+        res.status(404).json({ error: 'Affiliation withdrawal request not found.' });
+        return;
+      }
+      res.json({ ok: true, withdrawal: updated });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/admin/users/:role/:id/reset-password', requireAuth(['admin']), async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    try {
+      const role = req.params.role === 'artist' ? 'artist' : req.params.role === 'creator' ? 'creator' : null;
+      const id = String(req.params.id || '');
+      const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+      if (!role || !id || newPassword.length < 6) {
+        res.status(400).json({ error: 'Valid role, account id, and password (minimum 6 characters) are required.' });
+        return;
+      }
+      const ok = await adminSetUserPassword(role, id, newPassword);
+      if (!ok) {
+        res.status(404).json({ error: 'User account not found.' });
+        return;
+      }
+      res.json({ ok: true, message: 'User password reset successfully.' });
     } catch (err) {
       next(err);
     }

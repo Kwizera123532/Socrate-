@@ -4,9 +4,11 @@ import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import {
   AdminCredentialRecord,
   AdminSectionPost,
+  AffiliationState,
   ArtistAccountRecord,
   ArtistSubmissionRecord,
   CategoryRecord,
+  CommunityState,
   CreatorAccountRecord,
   CreatorPostRecord,
   DatabaseSchema,
@@ -14,6 +16,7 @@ import {
   HomepageBannerRecord,
   MediaAssetRecord,
   mergeSiteConfig,
+  PasswordResetRecord,
   PayoutRecord,
   PostPublishStatus,
   PublicCreatorProfile,
@@ -35,6 +38,30 @@ import {
 } from './server/security';
 import { fetchVideoLinkMetrics } from './server/linkMetrics';
 import { SupabaseRepo } from './server/supabaseRepo';
+import {
+  buildAffiliationDashboard,
+  buildCommunityUserDetail,
+  buildCommunityUsersList,
+  createAffWithdrawalRecord,
+  EMPTY_AFFILIATION_STATE,
+  EMPTY_COMMUNITY_STATE,
+  enrichArtistProfile,
+  enrichCreatorProfile,
+  findCommunityUserAccount,
+  findReferrerByCode,
+  generateSixDigitCode,
+  getDirectMessageThreads,
+  hashPasswordResetCode,
+  normalizeAffiliationState,
+  normalizeCommunityState,
+  normalizeHandle,
+  normalizePasswordResets,
+  sendPasswordResetEmailViaResend,
+  SETTING_KEY_AFFILIATION,
+  SETTING_KEY_COMMUNITY,
+  SETTING_KEY_PASSWORD_RESETS,
+  validateWithdrawalPaymentDetails,
+} from './server/communityAffiliation';
 
 interface FetcherLike {
   fetch(request: Request): Promise<Response>;
@@ -52,6 +79,8 @@ export interface Env {
   ALLOWED_ORIGINS?: string;
   GEMINI_API_KEY?: string;
   YOUTUBE_API_KEY?: string;
+  RESEND_API_KEY?: string;
+  EMAIL_FROM?: string;
 }
 
 type SessionRole = 'creator' | 'artist' | 'admin';
@@ -365,19 +394,19 @@ function getMediaBucketName(env: Env): string {
   return (env.SUPABASE_MEDIA_BUCKET || 'vybz-media').trim() || 'vybz-media';
 }
 
-function createWorkerSupabaseClient(env: Env): SupabaseClient | null {
-  const url = (env.SUPABASE_URL || '').trim();
-  const serviceRoleKey = (env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
-  if (!url || !serviceRoleKey || !isValidSupabaseUrl(url)) {
-    return null;
+function normalizeServiceRoleKey(rawKey: string): string {
+  const trimmed = rawKey.trim();
+  if (!trimmed) return '';
+  if (/\s/.test(trimmed)) {
+    const collapsed = trimmed.replace(/\s+/g, '');
+    if (
+      /^eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(collapsed) ||
+      /^sb_secret_[A-Za-z0-9_-]+$/.test(collapsed)
+    ) {
+      return collapsed;
+    }
   }
-  return createClient(url, serviceRoleKey, {
-    auth: {
-      persistSession: false,
-      autoRefreshToken: false,
-      detectSessionInUrl: false,
-    },
-  });
+  return trimmed;
 }
 
 function inspectServiceRoleKeyFormat(rawKey: string):
@@ -389,7 +418,7 @@ function inspectServiceRoleKeyFormat(rawKey: string):
   | 'jwt'
   | 'sb_secret'
   | 'unknown_format' {
-  const trimmed = rawKey.trim();
+  const trimmed = normalizeServiceRoleKey(rawKey);
   if (!trimmed) return 'missing';
   if (
     (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
@@ -405,6 +434,30 @@ function inspectServiceRoleKeyFormat(rawKey: string):
   return 'unknown_format';
 }
 
+function createWorkerSupabaseClient(env: Env): SupabaseClient | null {
+  const url = (env.SUPABASE_URL || '').trim();
+  const serviceRoleKey = normalizeServiceRoleKey(env.SUPABASE_SERVICE_ROLE_KEY || '');
+  const keyFormat = inspectServiceRoleKeyFormat(env.SUPABASE_SERVICE_ROLE_KEY || '');
+  if (
+    !url ||
+    !serviceRoleKey ||
+    !isValidSupabaseUrl(url) ||
+    keyFormat === 'quoted' ||
+    keyFormat === 'contains_whitespace' ||
+    keyFormat === 'contains_non_ascii' ||
+    keyFormat === 'wrong_publishable_key'
+  ) {
+    return null;
+  }
+  return createClient(url, serviceRoleKey, {
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
+      detectSessionInUrl: false,
+    },
+  });
+}
+
 async function probeSupabaseHealth(env: Env): Promise<{
   ok: boolean;
   database: 'connected' | 'unconfigured' | 'error';
@@ -417,7 +470,7 @@ async function probeSupabaseHealth(env: Env): Promise<{
   supabaseHostValid?: boolean;
 }> {
   const url = (env.SUPABASE_URL || '').trim();
-  const key = (env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  const key = normalizeServiceRoleKey(env.SUPABASE_SERVICE_ROLE_KEY || '');
   const bucket = getMediaBucketName(env);
   const sessionSecret = getConfiguredSessionSecret(env);
   const keyFormat = inspectServiceRoleKeyFormat(env.SUPABASE_SERVICE_ROLE_KEY || '');
@@ -1167,18 +1220,19 @@ export default {
       );
     }
 
-    // Fail closed if Supabase or SESSION_SECRET is missing — NEVER fall back to memory_ephemeral
+    // Fail closed if Supabase or SESSION_SECRET is missing/malformed — NEVER fall back to memory_ephemeral
     const supabase = createWorkerSupabaseClient(env);
     const sessionSecret = getConfiguredSessionSecret(env);
     if (!supabase || !sessionSecret) {
-      return json(
-        {
-          error:
-            'Persistent Supabase backend is not configured on this Worker. Set SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, and SESSION_SECRET.',
-        },
-        503,
-        secHeaders,
-      );
+      const keyFmt = inspectServiceRoleKeyFormat(env.SUPABASE_SERVICE_ROLE_KEY || '');
+      const errorMsg =
+        keyFmt === 'quoted' ||
+        keyFmt === 'contains_whitespace' ||
+        keyFmt === 'contains_non_ascii' ||
+        keyFmt === 'wrong_publishable_key'
+          ? `SUPABASE_SERVICE_ROLE_KEY on this Worker is invalid (${keyFmt}). Paste the exact single-line service_role secret key from Supabase Project Settings -> API without quotes or spaces.`
+          : 'Persistent Supabase backend is not configured on this Worker. Set SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, and SESSION_SECRET.';
+      return json({ error: errorMsg }, 503, secHeaders);
     }
 
     const repo = new SupabaseRepo(supabase);
@@ -1314,38 +1368,43 @@ export default {
 
         const email = cleanText(body.email, 160).toLowerCase();
         const password = typeof body.password === 'string' ? body.password : '';
-        const fullName = cleanText(body.fullName, 120);
-        const stageName = cleanText(body.stageName, 120);
-        const country = cleanText(body.country, 100);
-        const city = cleanText(body.city, 100);
-        const whatsapp = cleanText(body.whatsapp, 60);
+        const confirmPassword =
+          typeof body.confirmPassword === 'string' ? body.confirmPassword : undefined;
+        const fullName = cleanText(body.fullName || body.name || body.stageName, 120);
+        const stageName = cleanText(body.stageName, 120) || fullName;
+        const country = cleanText(body.country, 100) || 'Pan-Africa';
+        const city = cleanText(body.city, 100) || 'Africa';
+        const whatsapp = cleanText(body.whatsapp, 60) || '';
         const bio = cleanText(body.bio, 600);
-        const platforms = cleanTextArray(body.platforms, 10, 50);
+        const rawPlatforms = cleanTextArray(body.platforms, 10, 50);
+        const platforms = rawPlatforms.length > 0 ? rawPlatforms : ['TikTok'];
         const profileLinks = cleanText(body.profileLinks, 800);
-        const categories = cleanTextArray(body.categories, 10, 60);
+        const rawCategories = cleanTextArray(body.categories, 10, 60);
+        const categories = rawCategories.length > 0 ? rawCategories : ['Entertainment & Culture'];
         const languages = cleanText(body.languages, 200);
         const payoutMethod = cleanText(body.payoutMethod, 80) || 'Mobile Money';
         const payoutDetails = cleanText(body.payoutDetails, 160);
-        const ageConfirmed = Boolean(body.ageConfirmed);
+        const ageConfirmed = body.ageConfirmed === undefined ? true : Boolean(body.ageConfirmed);
         const isMinorWithGuardianConsent = Boolean(body.isMinorWithGuardianConsent);
         const guardianName = cleanText(body.guardianName, 120);
         const guardianContact = cleanText(body.guardianContact, 120);
+        const referralCode = cleanText(body.referralCode, 40);
         const photoDataUrl = typeof body.photoDataUrl === 'string' ? body.photoDataUrl : '';
 
         if (!EMAIL_REGEX.test(email) || password.length < 6) {
           return json({ error: 'Valid email and password (minimum 6 characters) are required.' }, 400, secHeaders);
         }
-        if (!fullName || !stageName || !country || !city || !whatsapp) {
-          return json({ error: 'Please complete your full name, stage name, country, city, and WhatsApp.' }, 400, secHeaders);
+        if (confirmPassword !== undefined && password !== confirmPassword) {
+          return json({ error: 'Passwords do not match. Please confirm your password.' }, 400, secHeaders);
+        }
+        if (!fullName) {
+          return json({ error: 'Please enter your full name.' }, 400, secHeaders);
         }
         if (!ageConfirmed) {
           return json({ error: 'Age confirmation or parent/guardian authorization is required.' }, 400, secHeaders);
         }
         if (isMinorWithGuardianConsent && (!guardianName || !guardianContact)) {
           return json({ error: 'Guardian name and contact details are required for minor creators.' }, 400, secHeaders);
-        }
-        if (platforms.length === 0 || categories.length === 0) {
-          return json({ error: 'Select at least one platform and one content category.' }, 400, secHeaders);
         }
 
         const db = await repo.readFullDatabase();
@@ -1398,7 +1457,42 @@ export default {
           accountStatus: 'active',
         });
 
-        const profile = sanitizeCreatorProfile(inserted);
+        const community = normalizeCommunityState(
+          await repo.getSettingJson<CommunityState>(SETTING_KEY_COMMUNITY, EMPTY_COMMUNITY_STATE),
+        );
+        community.profilesMeta[inserted.id] = {
+          ...(community.profilesMeta[inserted.id] || {}),
+          handle: normalizeHandle('', inserted.stageName || inserted.fullName, inserted.referenceId),
+          bio: inserted.bio || '',
+          photoUrl: inserted.photoUrl,
+          photoAssetId: inserted.photoAssetId,
+        };
+        await repo.saveSettingJson(SETTING_KEY_COMMUNITY, community);
+
+        if (referralCode) {
+          const referrer = findReferrerByCode(db, referralCode);
+          if (referrer && referrer.id !== inserted.id && referrer.email.toLowerCase() !== email) {
+            const aff = normalizeAffiliationState(
+              await repo.getSettingJson<AffiliationState>(SETTING_KEY_AFFILIATION, EMPTY_AFFILIATION_STATE),
+            );
+            if (!aff.referrals.some((r) => r.referredUserId === inserted.id)) {
+              aff.referrals.push({
+                id: crypto.randomUUID(),
+                referrerId: referrer.id,
+                referrerRole: referrer.role,
+                referredUserId: inserted.id,
+                referredRole: 'creator',
+                referredName: inserted.stageName || inserted.fullName,
+                referredEmail: inserted.email,
+                referralCode: referrer.referenceId,
+                createdAt: new Date().toISOString(),
+              });
+              await repo.saveSettingJson(SETTING_KEY_AFFILIATION, aff);
+            }
+          }
+        }
+
+        const profile = enrichCreatorProfile(inserted, community);
         const token = await signSessionToken(
           { sub: profile.id, role: 'creator', email: profile.email, name: profile.stageName },
           env,
@@ -1419,7 +1513,10 @@ export default {
         if (account.accountStatus === 'suspended') {
           return json({ error: 'This creator account is currently suspended. Contact VYBZ Admin.' }, 403, secHeaders);
         }
-        const profile = sanitizeCreatorProfile(account);
+        const community = normalizeCommunityState(
+          await repo.getSettingJson<CommunityState>(SETTING_KEY_COMMUNITY, EMPTY_COMMUNITY_STATE),
+        );
+        const profile = enrichCreatorProfile(account, community);
         const token = await signSessionToken(
           { sub: profile.id, role: 'creator', email: profile.email, name: profile.stageName },
           env,
@@ -1430,9 +1527,13 @@ export default {
       if (method === 'GET' && pathname === '/api/creators/me/dashboard') {
         const auth = await authenticateRequest(request, env, repo, ['creator'], secHeaders);
         if (auth instanceof Response) return auth;
-        const db = await repo.readFullDatabase();
+        const [db, rawComm] = await Promise.all([
+          repo.readFullDatabase(),
+          repo.getSettingJson<CommunityState>(SETTING_KEY_COMMUNITY, EMPTY_COMMUNITY_STATE),
+        ]);
         const account = db.creator_accounts.find((c) => c.id === auth.sub);
         if (!account) return json({ error: 'Creator account not found.' }, 404, secHeaders);
+        const community = normalizeCommunityState(rawComm);
 
         const rawPosts = db.creator_posts
           .filter((p) => p.creatorId === account.id)
@@ -1455,7 +1556,7 @@ export default {
 
         return json(
           {
-            profile: sanitizeCreatorProfile(account),
+            profile: enrichCreatorProfile(account, community),
             posts,
             stats: {
               totalPosts: posts.length,
@@ -1485,18 +1586,53 @@ export default {
         if (!body) return json({ error: 'Invalid JSON request.' }, 400, secHeaders);
 
         const patch: Record<string, unknown> = {};
+        if (cleanText(body.fullName, 120)) patch.full_name = cleanText(body.fullName, 120);
         if (cleanText(body.stageName, 120)) patch.stage_name = cleanText(body.stageName, 120);
+        if (cleanText(body.country, 100)) patch.country = cleanText(body.country, 100);
         if (cleanText(body.city, 100)) patch.city = cleanText(body.city, 100);
-        if (cleanText(body.whatsapp, 60)) patch.whatsapp = cleanText(body.whatsapp, 60);
+        if (typeof body.whatsapp === 'string') patch.whatsapp = cleanText(body.whatsapp, 60);
         if (typeof body.bio === 'string') patch.bio = cleanText(body.bio, 600);
         if (typeof body.languages === 'string') patch.languages = cleanText(body.languages, 200);
         if (typeof body.profileLinks === 'string') patch.profile_links = cleanText(body.profileLinks, 800);
         if (typeof body.payoutMethod === 'string') patch.payout_method = cleanText(body.payoutMethod, 80);
         if (typeof body.payoutDetails === 'string') patch.payout_details = cleanText(body.payoutDetails, 160);
 
+        const photoDataUrl = typeof body.photoDataUrl === 'string' ? body.photoDataUrl : '';
+        let uploadedAsset: MediaAssetRecord | undefined;
+        if (photoDataUrl) {
+          const parsed = parseDataUrlToBytes(photoDataUrl, 'image');
+          uploadedAsset = await uploadMediaToSupabase(supabase, repo, mediaBucket, {
+            bytes: parsed.bytes,
+            declaredMime: parsed.spec.mimeType,
+            hint: `creator-${auth.sub.slice(0, 8)}`,
+            altText: `${auth.name || 'Creator'} profile photo`,
+            uploadedBy: auth.email,
+            allowedKind: 'image',
+          });
+          patch.photo_url = uploadedAsset.publicUrl;
+          patch.photo_asset_id = uploadedAsset.id;
+        }
+
         const updated = await repo.updateCreatorAccount(auth.sub, patch);
         if (!updated) return json({ error: 'Creator account not found.' }, 404, secHeaders);
-        return json({ ok: true, profile: sanitizeCreatorProfile(updated) }, 200, secHeaders);
+
+        const community = normalizeCommunityState(
+          await repo.getSettingJson<CommunityState>(SETTING_KEY_COMMUNITY, EMPTY_COMMUNITY_STATE),
+        );
+        const prevMeta = community.profilesMeta[auth.sub] || {};
+        community.profilesMeta[auth.sub] = {
+          ...prevMeta,
+          handle:
+            typeof body.handle === 'string'
+              ? normalizeHandle(cleanText(body.handle, 40), updated.stageName, updated.referenceId)
+              : prevMeta.handle || normalizeHandle('', updated.stageName, updated.referenceId),
+          bio: typeof body.bio === 'string' ? cleanText(body.bio, 600) : prevMeta.bio ?? updated.bio,
+          photoUrl: uploadedAsset?.publicUrl || prevMeta.photoUrl || updated.photoUrl,
+          photoAssetId: uploadedAsset?.id || prevMeta.photoAssetId || updated.photoAssetId,
+        };
+        await repo.saveSettingJson(SETTING_KEY_COMMUNITY, community);
+
+        return json({ ok: true, profile: enrichCreatorProfile(updated, community) }, 200, secHeaders);
       }
 
       if (method === 'POST' && pathname === '/api/creators/me/posts') {
@@ -1669,26 +1805,42 @@ export default {
 
         const email = cleanText(body.email, 160).toLowerCase();
         const password = typeof body.password === 'string' ? body.password : '';
-        const artistName = cleanText(body.artistName, 120);
-        const stageName = cleanText(body.stageName, 120);
-        const country = cleanText(body.country, 100);
-        const phoneOrWhatsapp = cleanText(body.phoneOrWhatsapp, 60);
+        const confirmPassword =
+          typeof body.confirmPassword === 'string' ? body.confirmPassword : undefined;
+        const artistName = cleanText(body.artistName || body.fullName || body.name || body.stageName, 120);
+        const stageName = cleanText(body.stageName, 120) || artistName;
+        const country = cleanText(body.country, 100) || 'Pan-Africa';
+        const phoneOrWhatsapp = cleanText(body.phoneOrWhatsapp, 60) || '';
         const socialLinks = cleanText(body.socialLinks, 600);
+        const referralCode = cleanText(body.referralCode, 40);
+        const photoDataUrl = typeof body.photoDataUrl === 'string' ? body.photoDataUrl : '';
 
         if (!EMAIL_REGEX.test(email) || password.length < 6) {
           return json({ error: 'Valid email and password (minimum 6 characters) are required.' }, 400, secHeaders);
         }
-        if (!artistName || !stageName || !country || !phoneOrWhatsapp) {
-          return json(
-            { error: 'Please complete all required artist name, stage name, country, and phone/WhatsApp fields.' },
-            400,
-            secHeaders,
-          );
+        if (confirmPassword !== undefined && password !== confirmPassword) {
+          return json({ error: 'Passwords do not match. Please confirm your password.' }, 400, secHeaders);
+        }
+        if (!artistName) {
+          return json({ error: 'Please enter your full name or stage name.' }, 400, secHeaders);
         }
 
         const db = await repo.readFullDatabase();
         if (db.artist_accounts.some((a) => a.email.toLowerCase() === email)) {
           return json({ error: 'An artist account with this email already exists. Please sign in.' }, 400, secHeaders);
+        }
+
+        let uploadedAsset: MediaAssetRecord | undefined;
+        if (photoDataUrl) {
+          const parsed = parseDataUrlToBytes(photoDataUrl, 'image');
+          uploadedAsset = await uploadMediaToSupabase(supabase, repo, mediaBucket, {
+            bytes: parsed.bytes,
+            declaredMime: parsed.spec.mimeType,
+            hint: `artist-${stageName}`,
+            altText: `${stageName} profile photo`,
+            uploadedBy: email,
+            allowedKind: 'image',
+          });
         }
 
         const { hash, salt } = hashPasswordScrypt(password);
@@ -1705,7 +1857,42 @@ export default {
           accountStatus: 'active',
         });
 
-        const profile = sanitizeArtistProfile(inserted);
+        const community = normalizeCommunityState(
+          await repo.getSettingJson<CommunityState>(SETTING_KEY_COMMUNITY, EMPTY_COMMUNITY_STATE),
+        );
+        community.profilesMeta[inserted.id] = {
+          ...(community.profilesMeta[inserted.id] || {}),
+          handle: normalizeHandle('', inserted.stageName || inserted.artistName, inserted.referenceId),
+          bio: '',
+          photoUrl: uploadedAsset?.publicUrl,
+          photoAssetId: uploadedAsset?.id,
+        };
+        await repo.saveSettingJson(SETTING_KEY_COMMUNITY, community);
+
+        if (referralCode) {
+          const referrer = findReferrerByCode(db, referralCode);
+          if (referrer && referrer.id !== inserted.id && referrer.email.toLowerCase() !== email) {
+            const aff = normalizeAffiliationState(
+              await repo.getSettingJson<AffiliationState>(SETTING_KEY_AFFILIATION, EMPTY_AFFILIATION_STATE),
+            );
+            if (!aff.referrals.some((r) => r.referredUserId === inserted.id)) {
+              aff.referrals.push({
+                id: crypto.randomUUID(),
+                referrerId: referrer.id,
+                referrerRole: referrer.role,
+                referredUserId: inserted.id,
+                referredRole: 'artist',
+                referredName: inserted.stageName || inserted.artistName,
+                referredEmail: inserted.email,
+                referralCode: referrer.referenceId,
+                createdAt: new Date().toISOString(),
+              });
+              await repo.saveSettingJson(SETTING_KEY_AFFILIATION, aff);
+            }
+          }
+        }
+
+        const profile = enrichArtistProfile(inserted, community);
         const token = await signSessionToken(
           { sub: profile.id, role: 'artist', email: profile.email, name: profile.stageName },
           env,
@@ -1726,7 +1913,10 @@ export default {
         if (account.accountStatus === 'suspended') {
           return json({ error: 'This artist account is currently suspended. Contact VYBZ Admin.' }, 403, secHeaders);
         }
-        const profile = sanitizeArtistProfile(account);
+        const community = normalizeCommunityState(
+          await repo.getSettingJson<CommunityState>(SETTING_KEY_COMMUNITY, EMPTY_COMMUNITY_STATE),
+        );
+        const profile = enrichArtistProfile(account, community);
         const token = await signSessionToken(
           { sub: profile.id, role: 'artist', email: profile.email, name: profile.stageName },
           env,
@@ -1737,9 +1927,13 @@ export default {
       if (method === 'GET' && pathname === '/api/artists/me/dashboard') {
         const auth = await authenticateRequest(request, env, repo, ['artist'], secHeaders);
         if (auth instanceof Response) return auth;
-        const db = await repo.readFullDatabase();
+        const [db, rawComm] = await Promise.all([
+          repo.readFullDatabase(),
+          repo.getSettingJson<CommunityState>(SETTING_KEY_COMMUNITY, EMPTY_COMMUNITY_STATE),
+        ]);
         const artist = db.artist_accounts.find((a) => a.id === auth.sub);
         if (!artist) return json({ error: 'Artist account not found.' }, 404, secHeaders);
+        const community = normalizeCommunityState(rawComm);
 
         const submissions = db.artist_submissions
           .filter((s) => s.artistId === artist.id)
@@ -1748,7 +1942,7 @@ export default {
 
         return json(
           {
-            profile: sanitizeArtistProfile(artist),
+            profile: enrichArtistProfile(artist, community),
             submissions,
             stats: {
               totalSubmissions: submissions.length,
@@ -1760,6 +1954,62 @@ export default {
           200,
           secHeaders,
         );
+      }
+
+      if (method === 'PATCH' && pathname === '/api/artists/me') {
+        const auth = await authenticateRequest(request, env, repo, ['artist'], secHeaders);
+        if (auth instanceof Response) return auth;
+        const body = await readJsonBody(request);
+        if (!body) return json({ error: 'Invalid JSON request.' }, 400, secHeaders);
+
+        const patch: Record<string, unknown> = {};
+        if (cleanText(body.artistName, 120)) patch.artist_name = cleanText(body.artistName, 120);
+        if (cleanText(body.stageName, 120)) patch.stage_name = cleanText(body.stageName, 120);
+        if (cleanText(body.country, 100)) patch.country = cleanText(body.country, 100);
+        if (typeof body.phoneOrWhatsapp === 'string') {
+          patch.phone_or_whatsapp = cleanText(body.phoneOrWhatsapp, 60);
+        }
+        if (typeof body.socialLinks === 'string') {
+          patch.social_links = cleanText(body.socialLinks, 600);
+        }
+
+        const photoDataUrl = typeof body.photoDataUrl === 'string' ? body.photoDataUrl : '';
+        let uploadedAsset: MediaAssetRecord | undefined;
+        if (photoDataUrl) {
+          const parsed = parseDataUrlToBytes(photoDataUrl, 'image');
+          uploadedAsset = await uploadMediaToSupabase(supabase, repo, mediaBucket, {
+            bytes: parsed.bytes,
+            declaredMime: parsed.spec.mimeType,
+            hint: `artist-${auth.sub.slice(0, 8)}`,
+            altText: `${auth.name || 'Artist'} profile photo`,
+            uploadedBy: auth.email,
+            allowedKind: 'image',
+          });
+        }
+
+        const updated =
+          Object.keys(patch).length > 0
+            ? await repo.updateArtistAccount(auth.sub, patch)
+            : (await repo.readFullDatabase()).artist_accounts.find((a) => a.id === auth.sub) || null;
+        if (!updated) return json({ error: 'Artist account not found.' }, 404, secHeaders);
+
+        const community = normalizeCommunityState(
+          await repo.getSettingJson<CommunityState>(SETTING_KEY_COMMUNITY, EMPTY_COMMUNITY_STATE),
+        );
+        const prevMeta = community.profilesMeta[auth.sub] || {};
+        community.profilesMeta[auth.sub] = {
+          ...prevMeta,
+          handle:
+            typeof body.handle === 'string'
+              ? normalizeHandle(cleanText(body.handle, 40), updated.stageName, updated.referenceId)
+              : prevMeta.handle || normalizeHandle('', updated.stageName, updated.referenceId),
+          bio: typeof body.bio === 'string' ? cleanText(body.bio, 600) : prevMeta.bio || '',
+          photoUrl: uploadedAsset?.publicUrl || prevMeta.photoUrl,
+          photoAssetId: uploadedAsset?.id || prevMeta.photoAssetId,
+        };
+        await repo.saveSettingJson(SETTING_KEY_COMMUNITY, community);
+
+        return json({ ok: true, profile: enrichArtistProfile(updated, community) }, 200, secHeaders);
       }
 
       if (method === 'POST' && pathname === '/api/artists/me/submissions') {
@@ -1807,6 +2057,380 @@ export default {
             submission: { ...submission, liveViews: 0 },
             message:
               'Link sent directly to Admin. Review takes 15 minutes up to 24 hours. Live counts start immediately after Admin approval.',
+          },
+          201,
+          secHeaders,
+        );
+      }
+
+      // ==================== PASSWORD RECOVERY, COMMUNITY, CHAT & AFFILIATION ====================
+
+      if (method === 'POST' && pathname === '/api/auth/forgot-password') {
+        const body = await readJsonBody(request);
+        if (!body) return json({ error: 'Invalid JSON request.' }, 400, secHeaders);
+        const email = cleanText(body.email, 160).toLowerCase();
+        const role = body.role === 'artist' ? 'artist' : 'creator';
+        if (!EMAIL_REGEX.test(email)) {
+          return json({ error: 'Please enter a valid account email address.' }, 400, secHeaders);
+        }
+        const resendKey = (env.RESEND_API_KEY || '').trim();
+        if (!resendKey) {
+          return json(
+            {
+              error:
+                'Official email password recovery requires RESEND_API_KEY to be configured on Cloudflare Secrets. Please contact VYBZ Admin.',
+            },
+            503,
+            secHeaders,
+          );
+        }
+
+        const db = await repo.readFullDatabase();
+        const account =
+          role === 'creator'
+            ? db.creator_accounts.find((c) => c.email.toLowerCase() === email)
+            : db.artist_accounts.find((a) => a.email.toLowerCase() === email);
+
+        if (account) {
+          const pepper = (env.SESSION_SECRET || env.SUPABASE_SERVICE_ROLE_KEY || 'vybz-reset').trim();
+          const code = generateSixDigitCode();
+          const codeHash = await hashPasswordResetCode(email, role, code, pepper);
+          const now = Date.now();
+          const resets = normalizePasswordResets(
+            await repo.getSettingJson<PasswordResetRecord[]>(SETTING_KEY_PASSWORD_RESETS, []),
+          ).filter((r) => Date.parse(r.expiresAt) > now && !(r.email === email && r.role === role));
+
+          resets.push({
+            id: crypto.randomUUID(),
+            email,
+            role,
+            codeHash,
+            expiresAt: new Date(now + 15 * 60 * 1000).toISOString(),
+            attempts: 0,
+            createdAt: new Date(now).toISOString(),
+          });
+          await repo.saveSettingJson(SETTING_KEY_PASSWORD_RESETS, resets);
+
+          await sendPasswordResetEmailViaResend({
+            resendApiKey: resendKey,
+            fromEmail: (env.EMAIL_FROM || 'VYBZ NETWORK <noreply@vybznetwork.com>').trim(),
+            toEmail: account.email,
+            recipientName: account.stageName,
+            role,
+            code,
+            appUrl: env.APP_URL,
+          });
+        }
+
+        return json(
+          {
+            ok: true,
+            message:
+              'If an account matches this email, an official 6-digit password reset code has been sent.',
+          },
+          200,
+          secHeaders,
+        );
+      }
+
+      if (method === 'POST' && pathname === '/api/auth/reset-password') {
+        const body = await readJsonBody(request);
+        if (!body) return json({ error: 'Invalid JSON request.' }, 400, secHeaders);
+        const email = cleanText(body.email, 160).toLowerCase();
+        const role = body.role === 'artist' ? 'artist' : 'creator';
+        const code = cleanText(body.code, 16);
+        const newPassword = typeof body.newPassword === 'string' ? body.newPassword : '';
+        const confirmPassword =
+          typeof body.confirmPassword === 'string' ? body.confirmPassword : newPassword;
+
+        if (!EMAIL_REGEX.test(email) || !code || newPassword.length < 6) {
+          return json(
+            { error: 'Valid email, 6-digit code, and new password (minimum 6 characters) are required.' },
+            400,
+            secHeaders,
+          );
+        }
+        if (newPassword !== confirmPassword) {
+          return json({ error: 'Passwords do not match.' }, 400, secHeaders);
+        }
+
+        const pepper = (env.SESSION_SECRET || env.SUPABASE_SERVICE_ROLE_KEY || 'vybz-reset').trim();
+        const resets = normalizePasswordResets(
+          await repo.getSettingJson<PasswordResetRecord[]>(SETTING_KEY_PASSWORD_RESETS, []),
+        );
+        const entry = resets.find((r) => r.email === email && r.role === role && !r.usedAt);
+        if (!entry) {
+          return json({ error: 'No active reset request found. Please request a new code.' }, 400, secHeaders);
+        }
+        if (Date.parse(entry.expiresAt) <= Date.now()) {
+          return json({ error: 'Verification code has expired. Please request a new code.' }, 400, secHeaders);
+        }
+        if (entry.attempts >= 5) {
+          return json({ error: 'Too many invalid attempts. Please request a new code.' }, 400, secHeaders);
+        }
+
+        const submittedHash = await hashPasswordResetCode(email, role, code, pepper);
+        if (!(await timingSafeCompareStrings(submittedHash, entry.codeHash))) {
+          entry.attempts += 1;
+          await repo.saveSettingJson(SETTING_KEY_PASSWORD_RESETS, resets);
+          return json({ error: 'Invalid verification code. Please check your email and try again.' }, 400, secHeaders);
+        }
+
+        entry.usedAt = new Date().toISOString();
+        await repo.saveSettingJson(SETTING_KEY_PASSWORD_RESETS, resets);
+
+        const { hash, salt } = hashPasswordScrypt(newPassword);
+        const db = await repo.readFullDatabase();
+        if (role === 'creator') {
+          const account = db.creator_accounts.find((c) => c.email.toLowerCase() === email);
+          if (!account) return json({ error: 'Account not found.' }, 404, secHeaders);
+          await repo.updateCreatorAccount(account.id, { password_hash: hash, password_salt: salt });
+        } else {
+          const account = db.artist_accounts.find((a) => a.email.toLowerCase() === email);
+          if (!account) return json({ error: 'Account not found.' }, 404, secHeaders);
+          await repo.updateArtistAccount(account.id, { password_hash: hash, password_salt: salt });
+        }
+
+        return json({ ok: true, message: 'Password updated successfully. You can now sign in.' }, 200, secHeaders);
+      }
+
+      if (method === 'GET' && pathname === '/api/community/users') {
+        const authHeader = request.headers.get('Authorization');
+        let viewerId: string | undefined;
+        if (authHeader && authHeader.startsWith('Bearer ')) {
+          const decoded = await verifySessionToken(authHeader.slice(7).trim(), env);
+          viewerId = decoded?.sub;
+        }
+        const q = cleanText(url.searchParams.get('q'), 80);
+        const [db, rawComm] = await Promise.all([
+          repo.readFullDatabase(),
+          repo.getSettingJson<CommunityState>(SETTING_KEY_COMMUNITY, EMPTY_COMMUNITY_STATE),
+        ]);
+        const users = buildCommunityUsersList(db, normalizeCommunityState(rawComm), viewerId, q);
+        return json({ users }, 200, secHeaders);
+      }
+
+      if (method === 'GET' && pathname.startsWith('/api/community/users/')) {
+        const targetId = pathname.slice('/api/community/users/'.length);
+        const authHeader = request.headers.get('Authorization');
+        let viewerId: string | undefined;
+        if (authHeader && authHeader.startsWith('Bearer ')) {
+          const decoded = await verifySessionToken(authHeader.slice(7).trim(), env);
+          viewerId = decoded?.sub;
+        }
+        const [db, rawComm] = await Promise.all([
+          repo.readFullDatabase(),
+          repo.getSettingJson<CommunityState>(SETTING_KEY_COMMUNITY, EMPTY_COMMUNITY_STATE),
+        ]);
+        const detail = buildCommunityUserDetail(db, normalizeCommunityState(rawComm), targetId, viewerId);
+        if (!detail) return json({ error: 'Member profile not found.' }, 404, secHeaders);
+        return json(detail, 200, secHeaders);
+      }
+
+      if (method === 'POST' && pathname.startsWith('/api/community/follow/')) {
+        const auth = await authenticateRequest(request, env, repo, ['creator', 'artist'], secHeaders);
+        if (auth instanceof Response) return auth;
+        const targetId = pathname.slice('/api/community/follow/'.length);
+        if (!targetId || targetId === auth.sub) {
+          return json({ error: 'You cannot follow your own account.' }, 400, secHeaders);
+        }
+        const [db, rawComm] = await Promise.all([
+          repo.readFullDatabase(),
+          repo.getSettingJson<CommunityState>(SETTING_KEY_COMMUNITY, EMPTY_COMMUNITY_STATE),
+        ]);
+        const target = findCommunityUserAccount(db, targetId);
+        if (!target) return json({ error: 'User profile not found.' }, 404, secHeaders);
+
+        const community = normalizeCommunityState(rawComm);
+        const idx = community.follows.findIndex(
+          (f) => f.followerId === auth.sub && f.followingId === targetId,
+        );
+        let following: boolean;
+        if (idx >= 0) {
+          community.follows.splice(idx, 1);
+          following = false;
+        } else {
+          community.follows.push({
+            followerId: auth.sub,
+            followingId: targetId,
+            createdAt: new Date().toISOString(),
+          });
+          following = true;
+        }
+        await repo.saveSettingJson(SETTING_KEY_COMMUNITY, community);
+        const followersCount = community.follows.filter((f) => f.followingId === targetId).length;
+        const followingCount = community.follows.filter((f) => f.followerId === targetId).length;
+        return json({ ok: true, following, followersCount, followingCount }, 200, secHeaders);
+      }
+
+      if (method === 'GET' && pathname === '/api/community/messages') {
+        const auth = await authenticateRequest(request, env, repo, ['creator', 'artist'], secHeaders);
+        if (auth instanceof Response) return auth;
+        const [db, rawComm] = await Promise.all([
+          repo.readFullDatabase(),
+          repo.getSettingJson<CommunityState>(SETTING_KEY_COMMUNITY, EMPTY_COMMUNITY_STATE),
+        ]);
+        const threads = getDirectMessageThreads(db, normalizeCommunityState(rawComm), auth.sub);
+        return json({ threads }, 200, secHeaders);
+      }
+
+      if (method === 'GET' && pathname.startsWith('/api/community/messages/')) {
+        const auth = await authenticateRequest(request, env, repo, ['creator', 'artist'], secHeaders);
+        if (auth instanceof Response) return auth;
+        const peerId = pathname.slice('/api/community/messages/'.length);
+        const [db, rawComm] = await Promise.all([
+          repo.readFullDatabase(),
+          repo.getSettingJson<CommunityState>(SETTING_KEY_COMMUNITY, EMPTY_COMMUNITY_STATE),
+        ]);
+        const community = normalizeCommunityState(rawComm);
+        const detail = buildCommunityUserDetail(db, community, peerId, auth.sub);
+        if (!detail) return json({ error: 'Member conversation not found.' }, 404, secHeaders);
+
+        let changed = false;
+        const nowIso = new Date().toISOString();
+        const messages = community.messages
+          .filter(
+            (m) =>
+              (m.senderId === auth.sub && m.recipientId === peerId) ||
+              (m.senderId === peerId && m.recipientId === auth.sub),
+          )
+          .map((m) => {
+            if (m.senderId === peerId && m.recipientId === auth.sub && !m.readAt) {
+              changed = true;
+              return { ...m, readAt: nowIso };
+            }
+            return m;
+          })
+          .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+
+        if (changed) {
+          community.messages = community.messages.map((m) =>
+            m.senderId === peerId && m.recipientId === auth.sub && !m.readAt
+              ? { ...m, readAt: nowIso }
+              : m,
+          );
+          await repo.saveSettingJson(SETTING_KEY_COMMUNITY, community);
+        }
+
+        return json({ peer: detail.user, messages }, 200, secHeaders);
+      }
+
+      if (method === 'POST' && pathname === '/api/community/messages') {
+        const auth = await authenticateRequest(request, env, repo, ['creator', 'artist'], secHeaders);
+        if (auth instanceof Response) return auth;
+        const body = await readJsonBody(request);
+        if (!body) return json({ error: 'Invalid JSON request.' }, 400, secHeaders);
+
+        const recipientId = cleanText(body.recipientId, 80);
+        const text = typeof body.text === 'string' ? body.text.trim().slice(0, 1500) : '';
+        if (!recipientId || recipientId === auth.sub) {
+          return json({ error: 'Select another member to message.' }, 400, secHeaders);
+        }
+        if (!text) {
+          return json({ error: 'Message text cannot be empty.' }, 400, secHeaders);
+        }
+
+        const [db, rawComm] = await Promise.all([
+          repo.readFullDatabase(),
+          repo.getSettingJson<CommunityState>(SETTING_KEY_COMMUNITY, EMPTY_COMMUNITY_STATE),
+        ]);
+        const recipient = findCommunityUserAccount(db, recipientId);
+        if (!recipient) return json({ error: 'Recipient account not found.' }, 404, secHeaders);
+
+        const community = normalizeCommunityState(rawComm);
+        const message = {
+          id: crypto.randomUUID(),
+          senderId: auth.sub,
+          recipientId,
+          text,
+          createdAt: new Date().toISOString(),
+        };
+        community.messages.push(message);
+        if (community.messages.length > 5000) {
+          community.messages = community.messages.slice(-5000);
+        }
+        await repo.saveSettingJson(SETTING_KEY_COMMUNITY, community);
+        return json({ ok: true, message }, 201, secHeaders);
+      }
+
+      if (method === 'GET' && pathname === '/api/affiliation/me') {
+        const auth = await authenticateRequest(request, env, repo, ['creator', 'artist'], secHeaders);
+        if (auth instanceof Response) return auth;
+        const [db, rawAff] = await Promise.all([
+          repo.readFullDatabase(),
+          repo.getSettingJson<AffiliationState>(SETTING_KEY_AFFILIATION, EMPTY_AFFILIATION_STATE),
+        ]);
+        const account = findCommunityUserAccount(db, auth.sub);
+        if (!account) return json({ error: 'Account not found.' }, 404, secHeaders);
+        const dashboard = buildAffiliationDashboard(
+          db,
+          normalizeAffiliationState(rawAff),
+          auth.sub,
+          account.referenceId,
+        );
+        return json(dashboard, 200, secHeaders);
+      }
+
+      if (method === 'POST' && pathname === '/api/affiliation/withdraw') {
+        const auth = await authenticateRequest(request, env, repo, ['creator', 'artist'], secHeaders);
+        if (auth instanceof Response) return auth;
+        const body = await readJsonBody(request);
+        if (!body) return json({ error: 'Invalid JSON request.' }, 400, secHeaders);
+
+        const amountUsd = Number(body.amountUsd);
+        const withdrawalMethod = cleanText(body.method, 30) as WithdrawalMethod;
+        const note = cleanText(body.note, 400);
+        const rawDetails = (body.paymentDetails || {}) as Record<string, unknown>;
+
+        if (!['mpesa', 'wire_transfer', 'paypal'].includes(withdrawalMethod)) {
+          return json({ error: 'Select M-Pesa, Wire Transfer, or PayPal.' }, 400, secHeaders);
+        }
+        const validated = validateWithdrawalPaymentDetails(withdrawalMethod, rawDetails);
+        if (validated.error || !validated.details) {
+          return json({ error: validated.error || 'Invalid payment details.' }, 400, secHeaders);
+        }
+
+        const [db, rawAff] = await Promise.all([
+          repo.readFullDatabase(),
+          repo.getSettingJson<AffiliationState>(SETTING_KEY_AFFILIATION, EMPTY_AFFILIATION_STATE),
+        ]);
+        const account = findCommunityUserAccount(db, auth.sub);
+        if (!account) return json({ error: 'Account not found or suspended.' }, 404, secHeaders);
+
+        const affiliation = normalizeAffiliationState(rawAff);
+        const summary = buildAffiliationDashboard(db, affiliation, auth.sub, account.referenceId);
+        const roundedAmount = Number(amountUsd.toFixed(2));
+        if (!Number.isFinite(roundedAmount) || roundedAmount <= 0) {
+          return json({ error: 'Enter any withdrawal amount greater than $0.00.' }, 400, secHeaders);
+        }
+        if (roundedAmount > summary.availableBalanceUsd) {
+          return json(
+            {
+              error: `Requested amount ($${roundedAmount.toFixed(2)}) exceeds your available affiliation bonus ($${summary.availableBalanceUsd.toFixed(2)}).`,
+            },
+            400,
+            secHeaders,
+          );
+        }
+
+        const withdrawal = createAffWithdrawalRecord({
+          userId: account.id,
+          userRole: account.role,
+          stageName: account.stageName,
+          email: account.email,
+          amountUsd: roundedAmount,
+          method: withdrawalMethod,
+          paymentDetails: validated.details,
+          note,
+        });
+        affiliation.withdrawals.push(withdrawal);
+        await repo.saveSettingJson(SETTING_KEY_AFFILIATION, affiliation);
+
+        return json(
+          {
+            ok: true,
+            withdrawal,
+            message: `Affiliation bonus withdrawal (${withdrawal.referenceId}) submitted for immediate Admin processing.`,
           },
           201,
           secHeaders,
@@ -2172,7 +2796,13 @@ export default {
       if (method === 'GET' && pathname === '/api/admin/overview') {
         const auth = await authenticateRequest(request, env, repo, ['admin'], secHeaders);
         if (auth instanceof Response) return auth;
-        const db = await repo.readFullDatabase();
+        const [db, rawComm, rawAff] = await Promise.all([
+          repo.readFullDatabase(),
+          repo.getSettingJson<CommunityState>(SETTING_KEY_COMMUNITY, EMPTY_COMMUNITY_STATE),
+          repo.getSettingJson<AffiliationState>(SETTING_KEY_AFFILIATION, EMPTY_AFFILIATION_STATE),
+        ]);
+        const community = normalizeCommunityState(rawComm);
+        const affiliation = normalizeAffiliationState(rawAff);
 
         const artistSubmissions = db.artist_submissions
           .slice()
@@ -2197,7 +2827,7 @@ export default {
             const liveViews = posts.reduce((acc, p) => acc + p.liveViews, 0);
             const balances = computeCreatorBalances(c, rawPosts, db.withdrawal_requests);
             return {
-              ...sanitizeCreatorProfile(c),
+              ...enrichCreatorProfile(c, community),
               postCount: posts.length,
               liveViews,
               grossEarningsUsd: balances.grossEarningsUsd,
@@ -2213,7 +2843,7 @@ export default {
           .map((a) => {
             const subs = artistSubmissions.filter((s) => s.artistId === a.id);
             return {
-              ...sanitizeArtistProfile(a),
+              ...enrichArtistProfile(a, community),
               submissionCount: subs.length,
               liveViews: subs.reduce((acc, s) => acc + s.liveViews, 0),
             };
@@ -2222,14 +2852,21 @@ export default {
         const withdrawalRequests = db.withdrawal_requests
           .slice()
           .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
-        const pendingWithdrawalsCount = withdrawalRequests.filter(
-          (w) => w.status === 'pending' || w.status === 'approved',
-        ).length;
+        const affiliationWithdrawals = affiliation.withdrawals
+          .slice()
+          .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+        const pendingWithdrawalsCount =
+          withdrawalRequests.filter((w) => w.status === 'pending' || w.status === 'approved').length +
+          affiliationWithdrawals.filter((w) => w.status === 'pending' || w.status === 'approved').length;
         const pendingWithdrawalsTotalUsd = Number(
-          withdrawalRequests
-            .filter((w) => w.status === 'pending' || w.status === 'approved')
-            .reduce((acc, w) => acc + w.amountUsd, 0)
-            .toFixed(2),
+          (
+            withdrawalRequests
+              .filter((w) => w.status === 'pending' || w.status === 'approved')
+              .reduce((acc, w) => acc + w.amountUsd, 0) +
+            affiliationWithdrawals
+              .filter((w) => w.status === 'pending' || w.status === 'approved')
+              .reduce((acc, w) => acc + w.amountUsd, 0)
+          ).toFixed(2),
         );
 
         const mediaAssets = db.media_assets
@@ -2268,6 +2905,10 @@ export default {
               approvedCreatorPosts: creatorPosts.filter((p) => p.status === 'approved').length,
               pendingWithdrawals: pendingWithdrawalsCount,
               pendingWithdrawalsTotalUsd,
+              totalReferrals: affiliation.referrals.length,
+              pendingAffiliationWithdrawals: affiliationWithdrawals.filter(
+                (w) => w.status === 'pending' || w.status === 'approved',
+              ).length,
               collaborationRequests: db.collaboration_requests.length,
               partnerInquiries: db.industry_partners.length,
               sponsorInquiries: db.sponsorship_inquiries.length,
@@ -2281,6 +2922,7 @@ export default {
             artists,
             payouts: db.payouts.slice().sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)),
             withdrawalRequests,
+            affiliationWithdrawals,
             collaborationRequests: db.collaboration_requests.slice().reverse(),
             industryPartners: db.industry_partners.slice().reverse(),
             sponsorshipInquiries: db.sponsorship_inquiries.slice().reverse(),
@@ -3545,6 +4187,52 @@ export default {
           payout_recorded: payoutRecorded,
         });
         return json({ ok: true, withdrawal: updated }, 200, secHeaders);
+      }
+
+      if (method === 'PATCH' && pathname.startsWith('/api/admin/affiliation-withdrawals/')) {
+        const auth = await authenticateRequest(request, env, repo, ['admin'], secHeaders);
+        if (auth instanceof Response) return auth;
+        const id = pathname.slice('/api/admin/affiliation-withdrawals/'.length);
+        const body = await readJsonBody(request);
+        if (!body) return json({ error: 'Invalid JSON request.' }, 400, secHeaders);
+        const status = cleanText(body.status, 30) as WithdrawalStatus;
+        if (!['pending', 'approved', 'completed', 'declined'].includes(status)) {
+          return json({ error: 'Invalid withdrawal status.' }, 400, secHeaders);
+        }
+
+        const affiliation = normalizeAffiliationState(
+          await repo.getSettingJson<AffiliationState>(SETTING_KEY_AFFILIATION, EMPTY_AFFILIATION_STATE),
+        );
+        const row = affiliation.withdrawals.find((w) => w.id === id);
+        if (!row) return json({ error: 'Affiliation withdrawal request not found.' }, 404, secHeaders);
+        row.status = status;
+        if (typeof body.adminNote === 'string') row.adminNote = cleanText(body.adminNote, 400) || undefined;
+        if (typeof body.transactionRef === 'string') {
+          row.transactionRef = cleanText(body.transactionRef, 120) || undefined;
+        }
+        row.updatedAt = new Date().toISOString();
+        await repo.saveSettingJson(SETTING_KEY_AFFILIATION, affiliation);
+        return json({ ok: true, withdrawal: row }, 200, secHeaders);
+      }
+
+      if (method === 'POST' && /^\/api\/admin\/users\/(creator|artist)\/[^/]+\/reset-password$/.test(pathname)) {
+        const auth = await authenticateRequest(request, env, repo, ['admin'], secHeaders);
+        if (auth instanceof Response) return auth;
+        const parts = pathname.split('/');
+        const role = parts[4] as 'creator' | 'artist';
+        const id = parts[5] || '';
+        const body = await readJsonBody(request);
+        const newPassword = typeof body?.newPassword === 'string' ? body.newPassword : '';
+        if (!id || newPassword.length < 6) {
+          return json({ error: 'Valid account id and password (minimum 6 characters) are required.' }, 400, secHeaders);
+        }
+        const { hash, salt } = hashPasswordScrypt(newPassword);
+        const updated =
+          role === 'creator'
+            ? await repo.updateCreatorAccount(id, { password_hash: hash, password_salt: salt })
+            : await repo.updateArtistAccount(id, { password_hash: hash, password_salt: salt });
+        if (!updated) return json({ error: 'User account not found.' }, 404, secHeaders);
+        return json({ ok: true, message: 'User password reset successfully.' }, 200, secHeaders);
       }
 
       if (

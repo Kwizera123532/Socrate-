@@ -32,6 +32,7 @@ import {
 } from 'lucide-react';
 import {
   AdminSectionPost,
+  AffiliationWithdrawalItem,
   ArtistProfile,
   ArtistSubmissionItem,
   CategoryItem,
@@ -95,6 +96,8 @@ interface AdminOverviewData {
     contactMessages: number;
     unreadContactMessages: number;
     newsletterSubscribers: number;
+    totalReferrals?: number;
+    pendingAffiliationWithdrawals?: number;
   };
   artistSubmissions: ArtistSubmissionItem[];
   creatorPosts: CreatorPostItem[];
@@ -113,6 +116,7 @@ interface AdminOverviewData {
   })[];
   payouts: PayoutItem[];
   withdrawalRequests: WithdrawalRequestItem[];
+  affiliationWithdrawals?: AffiliationWithdrawalItem[];
   newsletterSubscribers: NewsletterSubscriberItem[];
   collaborationRequests: Array<{
     id: string;
@@ -502,6 +506,7 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
   // Withdrawals Review State
   const [withdrawalFilter, setWithdrawalFilter] = useState<'all' | WithdrawalStatus>('all');
   const [withdrawalTxInputs, setWithdrawalTxInputs] = useState<Record<string, string>>({});
+  const [userPasswordDrafts, setUserPasswordDrafts] = useState<Record<string, string>>({});
 
   // Creator & Artist Control Panel Drafts + Earnings Calculator
   const [creatorDrafts, setCreatorDrafts] = useState<
@@ -1692,6 +1697,60 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
       fetchOverview();
     } else {
       showError(data.error || 'Unable to update withdrawal request.');
+    }
+  };
+
+  const handleReviewAffiliationWithdrawal = async (id: string, status: WithdrawalStatus) => {
+    if (!token) return;
+    const res = await fetch(`/api/admin/affiliation-withdrawals/${id}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        status,
+        adminNote: noteInputs[`aff-${id}`] ?? undefined,
+        transactionRef: withdrawalTxInputs[`aff-${id}`] ?? undefined,
+      }),
+    });
+    const data = await res.json();
+    if (res.ok) {
+      showSuccess(
+        `Success: Affiliate withdrawal ${data.withdrawal?.referenceId || ''} marked ${status}.`,
+      );
+      fetchOverview();
+    } else {
+      showError(data.error || 'Unable to update affiliate withdrawal.');
+    }
+  };
+
+  const handleAdminResetUserPassword = async (
+    role: 'creator' | 'artist',
+    id: string,
+    label: string,
+  ) => {
+    if (!token) return;
+    const key = `${role}:${id}`;
+    const newPassword = (userPasswordDrafts[key] || '').trim();
+    if (newPassword.length < 6) {
+      showError('New password must be at least 6 characters.');
+      return;
+    }
+    const res = await fetch(`/api/admin/users/${role}/${id}/reset-password`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ newPassword }),
+    });
+    const data = await res.json();
+    if (res.ok) {
+      setUserPasswordDrafts((prev) => ({ ...prev, [key]: '' }));
+      showSuccess(`Success: Updated password for ${label}.`);
+    } else {
+      showError(data.error || 'Unable to reset user password.');
     }
   };
 
@@ -5573,6 +5632,109 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                 </div>
               );
             })()}
+            {/* Affiliation Anytime Withdrawals Queue ($0 Min) */}
+            <div className="pt-6 border-t border-white/10 space-y-4">
+              <div>
+                <h3 className="font-display text-lg font-bold text-[#25F4EE]">
+                  Affiliation Anytime Withdrawals ($0 Min · {(overview.affiliationWithdrawals || []).length})
+                </h3>
+                <p className="text-xs text-white/60 mt-0.5">
+                  Creator &amp; artist referral payouts ($10 per 5 qualified users). Approve or mark Paid immediately anytime.
+                </p>
+              </div>
+              {(!overview.affiliationWithdrawals || overview.affiliationWithdrawals.length === 0) ? (
+                <p className="text-xs text-white/55">No affiliation withdrawal requests yet.</p>
+              ) : (
+                <div className="divide-y divide-white/10">
+                  {overview.affiliationWithdrawals.map((aw) => (
+                    <div key={aw.id} className="py-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4 text-xs">
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono text-white/50">{aw.referenceId}</span>
+                          <span>·</span>
+                          <span className="font-bold text-white">{aw.stageName}</span>
+                          <span>·</span>
+                          <span className="text-white/65">{aw.userRole} · {aw.email}</span>
+                          <span>·</span>
+                          <span
+                            className={`font-bold ${
+                              aw.status === 'completed'
+                                ? 'text-emerald-400'
+                                : aw.status === 'approved'
+                                  ? 'text-[#25F4EE]'
+                                  : aw.status === 'declined'
+                                    ? 'text-[#FE2C55]'
+                                    : 'text-amber-300'
+                            }`}
+                          >
+                            {aw.status}
+                          </span>
+                        </div>
+                        <p className="text-white/80 font-mono">
+                          {aw.method === 'mpesa'
+                            ? `M-Pesa: ${aw.paymentDetails.mpesaFullName || ''} (${aw.paymentDetails.mpesaPhone || ''})`
+                            : aw.method === 'wire_transfer'
+                              ? `Wire: ${aw.paymentDetails.bankName || ''} · ${aw.paymentDetails.bankAccountNumber || ''}`
+                              : `PayPal: ${aw.paymentDetails.paypalEmail || ''}`}
+                        </p>
+                        {aw.note && <p className="text-white/55">User note: {aw.note}</p>}
+                      </div>
+                      <div className="flex flex-col sm:flex-row sm:items-center gap-2 shrink-0">
+                        <span className="font-mono text-lg font-extrabold text-[#25F4EE] mr-2">
+                          ${aw.amountUsd.toFixed(2)}
+                        </span>
+                        <input
+                          type="text"
+                          placeholder="Tx Ref"
+                          value={withdrawalTxInputs[`aff-${aw.id}`] ?? aw.transactionRef ?? ''}
+                          onChange={(e) =>
+                            setWithdrawalTxInputs({
+                              ...withdrawalTxInputs,
+                              [`aff-${aw.id}`]: e.target.value,
+                            })
+                          }
+                          className="w-28 rounded-lg border border-white/15 bg-[#12141A] px-2.5 py-1.5 font-mono text-white"
+                        />
+                        <input
+                          type="text"
+                          placeholder="Admin note"
+                          value={noteInputs[`aff-${aw.id}`] ?? aw.adminNote ?? ''}
+                          onChange={(e) =>
+                            setNoteInputs({
+                              ...noteInputs,
+                              [`aff-${aw.id}`]: e.target.value,
+                            })
+                          }
+                          className="w-32 rounded-lg border border-white/15 bg-[#12141A] px-2.5 py-1.5 text-white"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => handleReviewAffiliationWithdrawal(aw.id, 'approved')}
+                          className="rounded-lg bg-[#25F4EE] px-2.5 py-1.5 font-bold text-black"
+                        >
+                          Approve
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleReviewAffiliationWithdrawal(aw.id, 'completed')}
+                          className="rounded-lg bg-emerald-500 px-2.5 py-1.5 font-bold text-black"
+                        >
+                          Paid
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleReviewAffiliationWithdrawal(aw.id, 'declined')}
+                          className="rounded-lg border border-[#FE2C55]/50 px-2.5 py-1.5 font-bold text-[#FE2C55]"
+                        >
+                          Decline
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
             {/* 26th Payouts History Ledger */}
             <div className="pt-6 border-t border-white/10 space-y-3">
               <h3 className="font-display text-lg font-bold text-white">
@@ -5748,27 +5910,47 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                     return (
                       <div key={c.id} className="py-5 space-y-4">
                         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-                          <div className="space-y-1 text-xs">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <p className="font-display text-base font-bold text-white">
-                                {c.stageName}{' '}
-                                <span className="font-mono text-xs font-normal text-white/50">
-                                  ({c.referenceId})
+                          <div className="flex items-start gap-3 text-xs">
+                            {c.photoUrl ? (
+                              <img
+                                src={c.photoUrl}
+                                alt={c.stageName}
+                                className="w-11 h-11 rounded-full object-cover border border-[#25F4EE]/50 shrink-0"
+                              />
+                            ) : (
+                              <div className="w-11 h-11 rounded-full bg-[#181B24] border border-white/15 flex items-center justify-center font-bold text-[#25F4EE] shrink-0">
+                                {c.stageName.slice(0, 2).toUpperCase()}
+                              </div>
+                            )}
+                            <div className="space-y-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <p className="font-display text-base font-bold text-white">
+                                  {c.stageName}{' '}
+                                  <span className="font-mono text-xs font-normal text-white/50">
+                                    ({c.referenceId})
+                                  </span>
+                                </p>
+                                {c.handle && (
+                                  <span className="font-mono text-[#25F4EE]">{c.handle}</span>
+                                )}
+                                {c.referralCode && (
+                                  <span className="font-mono text-white/45">Ref: {c.referralCode}</span>
+                                )}
+                                <span
+                                  className={`font-bold ${
+                                    (c.accountStatus || 'active') === 'suspended'
+                                      ? 'text-[#FE2C55]'
+                                      : 'text-emerald-400'
+                                  }`}
+                                >
+                                  {(c.accountStatus || 'active') === 'suspended' ? 'Suspended' : 'Active'}
                                 </span>
+                              </div>
+                              <p className="text-white/70">
+                                {c.fullName} · {c.email}
+                                {c.whatsapp ? ` · ${c.whatsapp}` : ''}
+                                {c.city || c.country ? ` · ${[c.city, c.country].filter(Boolean).join(', ')}` : ''}
                               </p>
-                              <span
-                                className={`font-bold ${
-                                  (c.accountStatus || 'active') === 'suspended'
-                                    ? 'text-[#FE2C55]'
-                                    : 'text-emerald-400'
-                                }`}
-                              >
-                                {(c.accountStatus || 'active') === 'suspended' ? 'Suspended' : 'Active'}
-                              </span>
-                            </div>
-                            <p className="text-white/70">
-                              {c.fullName} · {c.email} · {c.whatsapp} · {c.city}, {c.country}
-                            </p>
                             <div className="flex flex-wrap items-center gap-2 pt-1">
                               <button
                                 type="button"
@@ -5788,6 +5970,7 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                                 <Mail className="w-3 h-3" aria-hidden="true" />
                                 <span>Email Creator</span>
                               </a>
+                            </div>
                             </div>
                           </div>
 
@@ -6060,6 +6243,30 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                             <span>Save Control</span>
                           </button>
                         </div>
+
+                        <div className="flex flex-wrap items-center gap-2 text-xs pt-1">
+                          <KeyRound className="w-3.5 h-3.5 text-white/50" aria-hidden="true" />
+                          <span className="text-white/60">Direct Password Reset:</span>
+                          <input
+                            type="password"
+                            placeholder="New password (min 6 chars)"
+                            value={userPasswordDrafts[`creator:${c.id}`] || ''}
+                            onChange={(e) =>
+                              setUserPasswordDrafts({
+                                ...userPasswordDrafts,
+                                [`creator:${c.id}`]: e.target.value,
+                              })
+                            }
+                            className="w-52 rounded-lg border border-white/15 bg-black px-3 py-1.5 text-white"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => handleAdminResetUserPassword('creator', c.id, c.stageName)}
+                            className="rounded-lg border border-white/20 px-3 py-1.5 font-bold text-white hover:border-[#25F4EE] hover:text-[#25F4EE]"
+                          >
+                            Set Password
+                          </button>
+                        </div>
                       </div>
                     );
                   })}
@@ -6093,27 +6300,47 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                   return (
                     <div key={a.id} className="py-5 space-y-3 text-xs">
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                        <div className="space-y-1">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <p className="font-display text-base font-bold text-white">
-                              {a.stageName}{' '}
-                              <span className="font-mono text-xs font-normal text-white/50">
-                                ({a.referenceId})
+                        <div className="flex items-start gap-3">
+                          {a.photoUrl ? (
+                            <img
+                              src={a.photoUrl}
+                              alt={a.stageName}
+                              className="w-11 h-11 rounded-full object-cover border border-[#FE2C55]/50 shrink-0"
+                            />
+                          ) : (
+                            <div className="w-11 h-11 rounded-full bg-[#181B24] border border-white/15 flex items-center justify-center font-bold text-[#FE2C55] shrink-0">
+                              {a.stageName.slice(0, 2).toUpperCase()}
+                            </div>
+                          )}
+                          <div className="space-y-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <p className="font-display text-base font-bold text-white">
+                                {a.stageName}{' '}
+                                <span className="font-mono text-xs font-normal text-white/50">
+                                  ({a.referenceId})
+                                </span>
+                              </p>
+                              {a.handle && (
+                                <span className="font-mono text-[#25F4EE]">{a.handle}</span>
+                              )}
+                              {a.referralCode && (
+                                <span className="font-mono text-white/45">Ref: {a.referralCode}</span>
+                              )}
+                              <span
+                                className={`font-bold ${
+                                  (a.accountStatus || 'active') === 'suspended'
+                                    ? 'text-[#FE2C55]'
+                                    : 'text-emerald-400'
+                                }`}
+                              >
+                                {(a.accountStatus || 'active') === 'suspended' ? 'Suspended' : 'Active'}
                               </span>
+                            </div>
+                            <p className="text-white/70">
+                              {a.artistName} · {a.email}
+                              {a.phoneOrWhatsapp ? ` · ${a.phoneOrWhatsapp}` : ''}
+                              {a.country ? ` · ${a.country}` : ''}
                             </p>
-                            <span
-                              className={`font-bold ${
-                                (a.accountStatus || 'active') === 'suspended'
-                                  ? 'text-[#FE2C55]'
-                                  : 'text-emerald-400'
-                              }`}
-                            >
-                              {(a.accountStatus || 'active') === 'suspended' ? 'Suspended' : 'Active'}
-                            </span>
-                          </div>
-                          <p className="text-white/70">
-                            {a.artistName} · {a.email} · {a.phoneOrWhatsapp} · {a.country}
-                          </p>
                           <div className="flex flex-wrap items-center gap-2 pt-0.5">
                             <button
                               type="button"
@@ -6133,6 +6360,7 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                               <Mail className="w-3 h-3" aria-hidden="true" />
                               <span>Email Artist</span>
                             </a>
+                          </div>
                           </div>
                         </div>
 
@@ -6293,6 +6521,30 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                         >
                           <Save className="w-3.5 h-3.5" aria-hidden="true" />
                           <span>Save Control</span>
+                        </button>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 text-xs pt-1">
+                        <KeyRound className="w-3.5 h-3.5 text-white/50" aria-hidden="true" />
+                        <span className="text-white/60">Direct Password Reset:</span>
+                        <input
+                          type="password"
+                          placeholder="New password (min 6 chars)"
+                          value={userPasswordDrafts[`artist:${a.id}`] || ''}
+                          onChange={(e) =>
+                            setUserPasswordDrafts({
+                              ...userPasswordDrafts,
+                              [`artist:${a.id}`]: e.target.value,
+                            })
+                          }
+                          className="w-52 rounded-lg border border-white/15 bg-black px-3 py-1.5 text-white"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => handleAdminResetUserPassword('artist', a.id, a.stageName)}
+                          className="rounded-lg border border-white/20 px-3 py-1.5 font-bold text-white hover:border-[#25F4EE] hover:text-[#25F4EE]"
+                        >
+                          Set Password
                         </button>
                       </div>
                     </div>

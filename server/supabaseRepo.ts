@@ -1109,4 +1109,25 @@ export class SupabaseRepo {
     const res = await this.client.from(table).delete().eq('id', id).select('id');
     return (assertOk(res, `Delete ${table}`) || []).length > 0;
   }
+
+  async getSettingJson<T>(key: string, fallback: T): Promise<T> {
+    const res = await this.client
+      .from('site_settings')
+      .select('config')
+      .eq('key', key)
+      .maybeSingle();
+    if (res.error || !res.data || res.data.config === null || res.data.config === undefined) {
+      return fallback;
+    }
+    return res.data.config as T;
+  }
+
+  async saveSettingJson(key: string, value: unknown): Promise<void> {
+    assertOk(
+      await this.client
+        .from('site_settings')
+        .upsert({ key, config: value }, { onConflict: 'key' }),
+      `Save setting ${key}`,
+    );
+  }
 }

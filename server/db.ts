@@ -46,11 +46,38 @@ import {
 import { makeSlug } from './security.js';
 import { getSupabaseAdminClient, getSupabaseConfigStatus, probeSupabaseStatus } from './supabase.js';
 import { SupabaseRepo } from './supabaseRepo.js';
+import {
+  AffiliationState,
+  AffiliationWithdrawalRecord,
+  CommunityState,
+  PasswordResetRecord,
+} from './dbTypes.js';
+import {
+  buildAffiliationDashboard,
+  buildCommunityUserDetail,
+  buildCommunityUsersList,
+  createAffWithdrawalRecord,
+  EMPTY_AFFILIATION_STATE,
+  EMPTY_COMMUNITY_STATE,
+  enrichArtistProfile,
+  enrichCreatorProfile,
+  findCommunityUserAccount,
+  findReferrerByCode,
+  generateSixDigitCode,
+  getDirectMessageThreads,
+  hashPasswordResetCode,
+  normalizeAffiliationState,
+  normalizeCommunityState,
+  normalizeHandle,
+  normalizePasswordResets,
+  sendPasswordResetEmailViaResend,
+} from './communityAffiliation.js';
 
 export * from './dbTypes.js';
 export { UPLOAD_DIR };
 
 const DB_FILE = path.join(DATA_DIR, 'vybz-network-db.json');
+const EXTRA_SETTINGS_FILE = path.join(DATA_DIR, 'vybz-extra-settings.json');
 
 const EMPTY_DB: DatabaseSchema = {
   adminCredential: null,
@@ -203,6 +230,66 @@ async function readDb(): Promise<DatabaseSchema> {
     return repo.readFullDatabase();
   }
   return readLocalDb();
+}
+
+function readLocalExtraSettings(): Record<string, unknown> {
+  ensureLocalStorage();
+  try {
+    if (!fs.existsSync(EXTRA_SETTINGS_FILE)) return {};
+    const parsed = JSON.parse(fs.readFileSync(EXTRA_SETTINGS_FILE, 'utf8'));
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeLocalExtraSettings(obj: Record<string, unknown>): void {
+  ensureLocalStorage();
+  const tempFile = `${EXTRA_SETTINGS_FILE}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  fs.writeFileSync(tempFile, JSON.stringify(obj, null, 2), 'utf8');
+  fs.renameSync(tempFile, EXTRA_SETTINGS_FILE);
+}
+
+async function getSettingJson<T>(key: string, fallback: T): Promise<T> {
+  const repo = await getRepo();
+  if (repo) {
+    return repo.getSettingJson(key, fallback);
+  }
+  const all = readLocalExtraSettings();
+  return (all[key] as T) ?? fallback;
+}
+
+async function saveSettingJson(key: string, value: unknown): Promise<void> {
+  const repo = await getRepo();
+  if (repo) {
+    await repo.saveSettingJson(key, value);
+    return;
+  }
+  await enqueueMutation(async () => {
+    const all = readLocalExtraSettings();
+    all[key] = value;
+    writeLocalExtraSettings(all);
+  });
+}
+
+async function getCommunityState(): Promise<CommunityState> {
+  return normalizeCommunityState(
+    await getSettingJson('vybz_community_state', EMPTY_COMMUNITY_STATE),
+  );
+}
+
+async function saveCommunityState(state: CommunityState): Promise<void> {
+  await saveSettingJson('vybz_community_state', state);
+}
+
+async function getAffiliationState(): Promise<AffiliationState> {
+  return normalizeAffiliationState(
+    await getSettingJson('vybz_affiliation_state', EMPTY_AFFILIATION_STATE),
+  );
+}
+
+async function saveAffiliationState(state: AffiliationState): Promise<void> {
+  await saveSettingJson('vybz_affiliation_state', state);
 }
 
 function makeRef(prefix: string): string {
@@ -692,6 +779,7 @@ export async function registerCreatorAccount(input: {
   guardianName?: string;
   guardianContact?: string;
   photoDataUrl?: string;
+  referralCode?: string;
 }) {
   const db = await readDb();
   const normalizedEmail = input.email.toLowerCase();
@@ -731,25 +819,62 @@ export async function registerCreatorAccount(input: {
     accountStatus: 'active',
   };
 
+  let created: CreatorAccountRecord;
   if (repo) {
-    const created = await repo.insertCreatorAccount(baseRecord);
-    return sanitizeCreatorProfile(created);
+    created = await repo.insertCreatorAccount(baseRecord);
+  } else {
+    created = await enqueueMutation(async () => {
+      const local = readLocalDb();
+      if (local.creator_accounts.some((c) => c.email.toLowerCase() === normalizedEmail)) {
+        throw new Error('An account with this email already exists. Please sign in.');
+      }
+      const row: CreatorAccountRecord = {
+        id: crypto.randomUUID(),
+        ...baseRecord,
+        createdAt: new Date().toISOString(),
+      };
+      local.creator_accounts.push(row);
+      writeLocalDb(local);
+      return row;
+    });
   }
 
-  return enqueueMutation(async () => {
-    const local = readLocalDb();
-    if (local.creator_accounts.some((c) => c.email.toLowerCase() === normalizedEmail)) {
-      throw new Error('An account with this email already exists. Please sign in.');
+  const community = await getCommunityState();
+  const handle = normalizeHandle('', created.stageName || created.fullName, created.referenceId);
+  community.profilesMeta[created.id] = {
+    ...(community.profilesMeta[created.id] || {}),
+    handle,
+    bio: created.bio || '',
+    photoUrl: created.photoUrl,
+    photoAssetId: created.photoAssetId,
+  };
+  await saveCommunityState(community);
+
+  if (input.referralCode) {
+    const referrer = findReferrerByCode(db, input.referralCode);
+    if (referrer && referrer.id !== created.id && referrer.email.toLowerCase() !== normalizedEmail) {
+      const aff = await getAffiliationState();
+      if (!aff.referrals.some((r) => r.referredUserId === created.id)) {
+        aff.referrals.push({
+          id: crypto.randomUUID(),
+          referrerId: referrer.id,
+          referrerRole: referrer.role,
+          referredUserId: created.id,
+          referredRole: 'creator',
+          referredName: created.stageName || created.fullName,
+          referredEmail: created.email,
+          referralCode: referrer.referenceId,
+          createdAt: new Date().toISOString(),
+        });
+        await saveAffiliationState(aff);
+      }
     }
-    const created: CreatorAccountRecord = {
-      id: crypto.randomUUID(),
-      ...baseRecord,
-      createdAt: new Date().toISOString(),
-    };
-    local.creator_accounts.push(created);
-    writeLocalDb(local);
-    return sanitizeCreatorProfile(created);
-  });
+  }
+
+  return enrichCreatorProfile(
+    { ...created, photoUrl: sanitizeCreatorProfile(created).photoUrl },
+    community,
+  );
 }
 
 export async function authenticateCreator(email: string, password: string) {
@@ -763,52 +888,98 @@ export async function authenticateCreator(email: string, password: string) {
   if ((account.accountStatus || 'active') === 'suspended') {
     throw new Error('This creator account is currently suspended. Contact VYBZ NETWORK Admin.');
   }
-  return sanitizeCreatorProfile(account);
+  const community = await getCommunityState();
+  return enrichCreatorProfile(
+    { ...account, photoUrl: sanitizeCreatorProfile(account).photoUrl },
+    community,
+  );
 }
 
 export async function updateCreatorProfile(
   creatorId: string,
   updates: {
+    fullName?: string;
     stageName?: string;
+    country?: string;
     city?: string;
     whatsapp?: string;
     bio?: string;
+    handle?: string;
     languages?: string;
     profileLinks?: string;
     payoutMethod?: string;
     payoutDetails?: string;
+    photoDataUrl?: string;
   },
 ) {
+  const uploadedPhoto = updates.photoDataUrl
+    ? await savePhotoUpload(updates.photoDataUrl, updates.stageName || `creator-${creatorId.slice(0, 6)}`)
+    : {};
+
   const repo = await getRepo();
+  let updatedRecord: CreatorAccountRecord | null = null;
   if (repo) {
     const patch: Record<string, unknown> = {};
+    if (updates.fullName) patch.full_name = updates.fullName;
     if (updates.stageName) patch.stage_name = updates.stageName;
+    if (updates.country) patch.country = updates.country;
     if (updates.city) patch.city = updates.city;
-    if (updates.whatsapp) patch.whatsapp = updates.whatsapp;
+    if (updates.whatsapp !== undefined) patch.whatsapp = updates.whatsapp;
     if (updates.bio !== undefined) patch.bio = updates.bio;
     if (updates.languages !== undefined) patch.languages = updates.languages;
     if (updates.profileLinks !== undefined) patch.profile_links = updates.profileLinks;
     if (updates.payoutMethod !== undefined) patch.payout_method = updates.payoutMethod;
     if (updates.payoutDetails !== undefined) patch.payout_details = updates.payoutDetails;
-    const updated = await repo.updateCreatorAccount(creatorId, patch);
-    return updated ? sanitizeCreatorProfile(updated) : null;
+    if (uploadedPhoto.publicUrl) {
+      patch.photo_url = uploadedPhoto.publicUrl;
+      patch.photo_asset_id = uploadedPhoto.assetId || null;
+    }
+    updatedRecord = await repo.updateCreatorAccount(creatorId, patch);
+  } else {
+    updatedRecord = await enqueueMutation(async () => {
+      const db = readLocalDb();
+      const account = db.creator_accounts.find((c) => c.id === creatorId);
+      if (!account) return null;
+      if (updates.fullName) account.fullName = updates.fullName;
+      if (updates.stageName) account.stageName = updates.stageName;
+      if (updates.country) account.country = updates.country;
+      if (updates.city) account.city = updates.city;
+      if (updates.whatsapp !== undefined) account.whatsapp = updates.whatsapp;
+      if (updates.bio !== undefined) account.bio = updates.bio;
+      if (updates.languages !== undefined) account.languages = updates.languages;
+      if (updates.profileLinks !== undefined) account.profileLinks = updates.profileLinks;
+      if (updates.payoutMethod !== undefined) account.payoutMethod = updates.payoutMethod;
+      if (updates.payoutDetails !== undefined) account.payoutDetails = updates.payoutDetails;
+      if (uploadedPhoto.publicUrl) {
+        account.photoUrl = uploadedPhoto.publicUrl;
+        account.photoAssetId = uploadedPhoto.assetId;
+        account.photoFilename = uploadedPhoto.filename;
+      }
+      writeLocalDb(db);
+      return account;
+    });
   }
 
-  return enqueueMutation(async () => {
-    const db = readLocalDb();
-    const account = db.creator_accounts.find((c) => c.id === creatorId);
-    if (!account) return null;
-    if (updates.stageName) account.stageName = updates.stageName;
-    if (updates.city) account.city = updates.city;
-    if (updates.whatsapp) account.whatsapp = updates.whatsapp;
-    if (updates.bio !== undefined) account.bio = updates.bio;
-    if (updates.languages !== undefined) account.languages = updates.languages;
-    if (updates.profileLinks !== undefined) account.profileLinks = updates.profileLinks;
-    if (updates.payoutMethod !== undefined) account.payoutMethod = updates.payoutMethod;
-    if (updates.payoutDetails !== undefined) account.payoutDetails = updates.payoutDetails;
-    writeLocalDb(db);
-    return sanitizeCreatorProfile(account);
-  });
+  if (!updatedRecord) return null;
+
+  const community = await getCommunityState();
+  const prevMeta = community.profilesMeta[creatorId] || {};
+  community.profilesMeta[creatorId] = {
+    ...prevMeta,
+    handle:
+      updates.handle !== undefined
+        ? normalizeHandle(updates.handle, updatedRecord.stageName, updatedRecord.referenceId)
+        : prevMeta.handle || normalizeHandle('', updatedRecord.stageName, updatedRecord.referenceId),
+    bio: updates.bio !== undefined ? updates.bio : prevMeta.bio ?? updatedRecord.bio,
+    photoUrl: uploadedPhoto.publicUrl || prevMeta.photoUrl || updatedRecord.photoUrl,
+    photoAssetId: uploadedPhoto.assetId || prevMeta.photoAssetId || updatedRecord.photoAssetId,
+  };
+  await saveCommunityState(community);
+
+  return enrichCreatorProfile(
+    { ...updatedRecord, photoUrl: sanitizeCreatorProfile(updatedRecord).photoUrl },
+    community,
+  );
 }
 
 export async function createCreatorPost(input: {
@@ -884,8 +1055,13 @@ export async function getCreatorDashboardData(creatorId: string) {
     .filter((w) => w.creatorId === creatorId)
     .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
 
+  const community = await getCommunityState();
+
   return {
-    profile: sanitizeCreatorProfile(account),
+    profile: enrichCreatorProfile(
+      { ...account, photoUrl: sanitizeCreatorProfile(account).photoUrl },
+      community,
+    ),
     posts,
     stats: {
       totalPosts: posts.length,
@@ -990,6 +1166,8 @@ export async function registerArtistAccount(input: {
   country: string;
   phoneOrWhatsapp: string;
   socialLinks: string;
+  photoDataUrl?: string;
+  referralCode?: string;
 }) {
   const db = await readDb();
   const normalizedEmail = input.email.toLowerCase();
@@ -997,6 +1175,7 @@ export async function registerArtistAccount(input: {
     throw new Error('An artist account with this email already exists. Please sign in.');
   }
   const { hash, salt } = hashPassword(input.password);
+  const uploadedPhoto = await savePhotoUpload(input.photoDataUrl, input.stageName || input.artistName);
   const base: Omit<ArtistAccountRecord, 'id' | 'createdAt'> = {
     referenceId: makeRef('ART'),
     email: normalizedEmail,
@@ -1011,24 +1190,59 @@ export async function registerArtistAccount(input: {
   };
 
   const repo = await getRepo();
+  let created: ArtistAccountRecord;
   if (repo) {
-    return sanitizeArtistProfile(await repo.insertArtistAccount(base));
+    created = await repo.insertArtistAccount(base);
+  } else {
+    created = await enqueueMutation(async () => {
+      const local = readLocalDb();
+      if (local.artist_accounts.some((a) => a.email.toLowerCase() === normalizedEmail)) {
+        throw new Error('An artist account with this email already exists. Please sign in.');
+      }
+      const record: ArtistAccountRecord = {
+        id: crypto.randomUUID(),
+        ...base,
+        createdAt: new Date().toISOString(),
+      };
+      local.artist_accounts.push(record);
+      writeLocalDb(local);
+      return record;
+    });
   }
 
-  return enqueueMutation(async () => {
-    const local = readLocalDb();
-    if (local.artist_accounts.some((a) => a.email.toLowerCase() === normalizedEmail)) {
-      throw new Error('An artist account with this email already exists. Please sign in.');
+  const community = await getCommunityState();
+  const handle = normalizeHandle('', created.stageName || created.artistName, created.referenceId);
+  community.profilesMeta[created.id] = {
+    ...(community.profilesMeta[created.id] || {}),
+    handle,
+    bio: '',
+    photoUrl: uploadedPhoto.publicUrl,
+    photoAssetId: uploadedPhoto.assetId,
+  };
+  await saveCommunityState(community);
+
+  if (input.referralCode) {
+    const referrer = findReferrerByCode(db, input.referralCode);
+    if (referrer && referrer.id !== created.id && referrer.email.toLowerCase() !== normalizedEmail) {
+      const aff = await getAffiliationState();
+      if (!aff.referrals.some((r) => r.referredUserId === created.id)) {
+        aff.referrals.push({
+          id: crypto.randomUUID(),
+          referrerId: referrer.id,
+          referrerRole: referrer.role,
+          referredUserId: created.id,
+          referredRole: 'artist',
+          referredName: created.stageName || created.artistName,
+          referredEmail: created.email,
+          referralCode: referrer.referenceId,
+          createdAt: new Date().toISOString(),
+        });
+        await saveAffiliationState(aff);
+      }
     }
-    const record: ArtistAccountRecord = {
-      id: crypto.randomUUID(),
-      ...base,
-      createdAt: new Date().toISOString(),
-    };
-    local.artist_accounts.push(record);
-    writeLocalDb(local);
-    return sanitizeArtistProfile(record);
-  });
+  }
+
+  return enrichArtistProfile(created, community);
 }
 
 export async function authenticateArtist(email: string, password: string) {
@@ -1042,7 +1256,69 @@ export async function authenticateArtist(email: string, password: string) {
   if ((account.accountStatus || 'active') === 'suspended') {
     throw new Error('This artist account is currently suspended. Contact VYBZ NETWORK Admin.');
   }
-  return sanitizeArtistProfile(account);
+  const community = await getCommunityState();
+  return enrichArtistProfile(account, community);
+}
+
+export async function updateArtistProfile(
+  artistId: string,
+  updates: {
+    artistName?: string;
+    stageName?: string;
+    country?: string;
+    phoneOrWhatsapp?: string;
+    socialLinks?: string;
+    bio?: string;
+    handle?: string;
+    photoDataUrl?: string;
+  },
+) {
+  const uploadedPhoto = updates.photoDataUrl
+    ? await savePhotoUpload(updates.photoDataUrl, updates.stageName || `artist-${artistId.slice(0, 6)}`)
+    : {};
+
+  const repo = await getRepo();
+  let updatedRecord: ArtistAccountRecord | null = null;
+  if (repo) {
+    const patch: Record<string, unknown> = {};
+    if (updates.artistName) patch.artist_name = updates.artistName;
+    if (updates.stageName) patch.stage_name = updates.stageName;
+    if (updates.country) patch.country = updates.country;
+    if (updates.phoneOrWhatsapp !== undefined) patch.phone_or_whatsapp = updates.phoneOrWhatsapp;
+    if (updates.socialLinks !== undefined) patch.social_links = updates.socialLinks;
+    updatedRecord = await repo.updateArtistAccount(artistId, patch);
+  } else {
+    updatedRecord = await enqueueMutation(async () => {
+      const db = readLocalDb();
+      const artist = db.artist_accounts.find((a) => a.id === artistId);
+      if (!artist) return null;
+      if (updates.artistName) artist.artistName = updates.artistName;
+      if (updates.stageName) artist.stageName = updates.stageName;
+      if (updates.country) artist.country = updates.country;
+      if (updates.phoneOrWhatsapp !== undefined) artist.phoneOrWhatsapp = updates.phoneOrWhatsapp;
+      if (updates.socialLinks !== undefined) artist.socialLinks = updates.socialLinks;
+      writeLocalDb(db);
+      return artist;
+    });
+  }
+
+  if (!updatedRecord) return null;
+
+  const community = await getCommunityState();
+  const prevMeta = community.profilesMeta[artistId] || {};
+  community.profilesMeta[artistId] = {
+    ...prevMeta,
+    handle:
+      updates.handle !== undefined
+        ? normalizeHandle(updates.handle, updatedRecord.stageName, updatedRecord.referenceId)
+        : prevMeta.handle || normalizeHandle('', updatedRecord.stageName, updatedRecord.referenceId),
+    bio: updates.bio !== undefined ? updates.bio : prevMeta.bio || '',
+    photoUrl: uploadedPhoto.publicUrl || prevMeta.photoUrl,
+    photoAssetId: uploadedPhoto.assetId || prevMeta.photoAssetId,
+  };
+  await saveCommunityState(community);
+
+  return enrichArtistProfile(updatedRecord, community);
 }
 
 export async function createArtistSubmission(input: {
@@ -1106,9 +1382,10 @@ export async function getArtistDashboardData(artistId: string) {
     }));
 
   const totalLiveViews = submissions.reduce((acc, s) => acc + s.liveViews, 0);
+  const community = await getCommunityState();
 
   return {
-    profile: sanitizeArtistProfile(artist),
+    profile: enrichArtistProfile(artist, community),
     submissions,
     stats: {
       totalSubmissions: submissions.length,
@@ -1122,7 +1399,11 @@ export async function getArtistDashboardData(artistId: string) {
 // ---------- ADMIN OVERVIEW & PUBLIC CONTENT ----------
 
 export async function getAdminOverviewData() {
-  const db = await readDb();
+  const [db, community, affiliation] = await Promise.all([
+    readDb(),
+    getCommunityState(),
+    getAffiliationState(),
+  ]);
 
   const artistSubmissions = db.artist_submissions
     .slice()
@@ -1150,7 +1431,10 @@ export async function getAdminOverviewData() {
       const liveViews = posts.reduce((acc, p) => acc + p.liveViews, 0);
       const balances = computeCreatorBalances(c, rawPosts, db.withdrawal_requests);
       return {
-        ...sanitizeCreatorProfile(c),
+        ...enrichCreatorProfile(
+          { ...c, photoUrl: sanitizeCreatorProfile(c).photoUrl },
+          community,
+        ),
         postCount: posts.length,
         liveViews,
         grossEarningsUsd: balances.grossEarningsUsd,
@@ -1167,7 +1451,7 @@ export async function getAdminOverviewData() {
       const subs = artistSubmissions.filter((s) => s.artistId === a.id);
       const liveViews = subs.reduce((acc, s) => acc + s.liveViews, 0);
       return {
-        ...sanitizeArtistProfile(a),
+        ...enrichArtistProfile(a, community),
         submissionCount: subs.length,
         liveViews,
       };
@@ -1176,14 +1460,21 @@ export async function getAdminOverviewData() {
   const withdrawalRequests = db.withdrawal_requests
     .slice()
     .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
-  const pendingWithdrawalsCount = withdrawalRequests.filter(
-    (w) => w.status === 'pending' || w.status === 'approved',
-  ).length;
+  const affiliationWithdrawals = affiliation.withdrawals
+    .slice()
+    .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+  const pendingWithdrawalsCount =
+    withdrawalRequests.filter((w) => w.status === 'pending' || w.status === 'approved').length +
+    affiliationWithdrawals.filter((w) => w.status === 'pending' || w.status === 'approved').length;
   const pendingWithdrawalsTotalUsd = Number(
-    withdrawalRequests
-      .filter((w) => w.status === 'pending' || w.status === 'approved')
-      .reduce((acc, w) => acc + w.amountUsd, 0)
-      .toFixed(2),
+    (
+      withdrawalRequests
+        .filter((w) => w.status === 'pending' || w.status === 'approved')
+        .reduce((acc, w) => acc + w.amountUsd, 0) +
+      affiliationWithdrawals
+        .filter((w) => w.status === 'pending' || w.status === 'approved')
+        .reduce((acc, w) => acc + w.amountUsd, 0)
+    ).toFixed(2),
   );
 
   const mediaAssets = db.media_assets
@@ -1215,6 +1506,10 @@ export async function getAdminOverviewData() {
       approvedCreatorPosts: creatorPosts.filter((p) => p.status === 'approved').length,
       pendingWithdrawals: pendingWithdrawalsCount,
       pendingWithdrawalsTotalUsd,
+      totalReferrals: affiliation.referrals.length,
+      pendingAffiliationWithdrawals: affiliationWithdrawals.filter(
+        (w) => w.status === 'pending' || w.status === 'approved',
+      ).length,
       collaborationRequests: db.collaboration_requests.length,
       partnerInquiries: db.industry_partners.length,
       sponsorInquiries: db.sponsorship_inquiries.length,
@@ -1228,6 +1523,7 @@ export async function getAdminOverviewData() {
     artists,
     payouts: db.payouts.slice().sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)),
     withdrawalRequests,
+    affiliationWithdrawals,
     collaborationRequests: db.collaboration_requests.slice().reverse(),
     industryPartners: db.industry_partners.slice().reverse(),
     sponsorshipInquiries: db.sponsorship_inquiries.slice().reverse(),
@@ -2704,5 +3000,354 @@ export async function createContactMessage(input: {
     });
     writeLocalDb(db);
     return { referenceId, createdAt: now };
+  });
+}
+
+// ---------- COMMUNITY (TIKTOK PROFILES, FOLLOW, CHAT), AFFILIATION & PASSWORD RESET ----------
+
+export async function getCommunityUsers(viewerId?: string, query?: string) {
+  const [db, community] = await Promise.all([readDb(), getCommunityState()]);
+  return buildCommunityUsersList(db, community, viewerId, query);
+}
+
+export async function getCommunityUserProfile(targetId: string, viewerId?: string) {
+  const [db, community] = await Promise.all([readDb(), getCommunityState()]);
+  return buildCommunityUserDetail(db, community, targetId, viewerId);
+}
+
+export async function toggleCommunityFollow(followerId: string, targetId: string) {
+  if (!followerId || !targetId || followerId === targetId) {
+    throw new Error('You cannot follow your own account.');
+  }
+  const [db, community] = await Promise.all([readDb(), getCommunityState()]);
+  const target = findCommunityUserAccount(db, targetId);
+  if (!target) {
+    throw new Error('User profile not found.');
+  }
+
+  const idx = community.follows.findIndex(
+    (f) => f.followerId === followerId && f.followingId === targetId,
+  );
+  let following: boolean;
+  if (idx >= 0) {
+    community.follows.splice(idx, 1);
+    following = false;
+  } else {
+    community.follows.push({
+      followerId,
+      followingId: targetId,
+      createdAt: new Date().toISOString(),
+    });
+    following = true;
+  }
+
+  await saveCommunityState(community);
+  const followersCount = community.follows.filter((f) => f.followingId === targetId).length;
+  const followingCount = community.follows.filter((f) => f.followerId === targetId).length;
+  return { following, followersCount, followingCount };
+}
+
+export async function getUserMessageThreads(viewerId: string) {
+  const [db, community] = await Promise.all([readDb(), getCommunityState()]);
+  return getDirectMessageThreads(db, community, viewerId);
+}
+
+export async function getUserThreadWithPeer(viewerId: string, peerId: string) {
+  const [db, community] = await Promise.all([readDb(), getCommunityState()]);
+  const detail = buildCommunityUserDetail(db, community, peerId, viewerId);
+  if (!detail) return null;
+
+  let changed = false;
+  const nowIso = new Date().toISOString();
+  const messages = community.messages
+    .filter(
+      (m) =>
+        (m.senderId === viewerId && m.recipientId === peerId) ||
+        (m.senderId === peerId && m.recipientId === viewerId),
+    )
+    .map((m) => {
+      if (m.senderId === peerId && m.recipientId === viewerId && !m.readAt) {
+        changed = true;
+        return { ...m, readAt: nowIso };
+      }
+      return m;
+    })
+    .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+
+  if (changed) {
+    community.messages = community.messages.map((m) =>
+      m.senderId === peerId && m.recipientId === viewerId && !m.readAt
+        ? { ...m, readAt: nowIso }
+        : m,
+    );
+    await saveCommunityState(community);
+  }
+
+  return { peer: detail.user, messages };
+}
+
+export async function sendUserDirectMessage(senderId: string, recipientId: string, text: string) {
+  if (!senderId || !recipientId || senderId === recipientId) {
+    throw new Error('Select another member to message.');
+  }
+  const cleanMsg = text.trim().slice(0, 1500);
+  if (!cleanMsg) {
+    throw new Error('Message text cannot be empty.');
+  }
+
+  const [db, community] = await Promise.all([readDb(), getCommunityState()]);
+  const sender = findCommunityUserAccount(db, senderId);
+  const recipient = findCommunityUserAccount(db, recipientId);
+  if (!sender || !recipient) {
+    throw new Error('Recipient account not found.');
+  }
+
+  const msg = {
+    id: crypto.randomUUID(),
+    senderId,
+    recipientId,
+    text: cleanMsg,
+    createdAt: new Date().toISOString(),
+  };
+
+  community.messages.push(msg);
+  if (community.messages.length > 5000) {
+    community.messages = community.messages.slice(-5000);
+  }
+  await saveCommunityState(community);
+  return msg;
+}
+
+export async function getUserAffiliationDashboard(userId: string) {
+  const [db, affiliation] = await Promise.all([readDb(), getAffiliationState()]);
+  const account = findCommunityUserAccount(db, userId);
+  if (!account) return null;
+  return buildAffiliationDashboard(db, affiliation, userId, account.referenceId);
+}
+
+export async function createUserAffiliationWithdrawal(input: {
+  userId: string;
+  amountUsd: number;
+  method: WithdrawalMethod;
+  paymentDetails: WithdrawalPaymentDetails;
+  note?: string;
+}): Promise<AffiliationWithdrawalRecord> {
+  const [db, affiliation] = await Promise.all([readDb(), getAffiliationState()]);
+  const account = findCommunityUserAccount(db, input.userId);
+  if (!account) {
+    throw new Error('Account not found or suspended.');
+  }
+
+  const summary = buildAffiliationDashboard(db, affiliation, input.userId, account.referenceId);
+  const roundedAmount = Number(input.amountUsd.toFixed(2));
+  if (!Number.isFinite(roundedAmount) || roundedAmount <= 0) {
+    throw new Error('Enter any withdrawal amount greater than $0.00.');
+  }
+  if (roundedAmount > summary.availableBalanceUsd) {
+    throw new Error(
+      `Requested amount ($${roundedAmount.toFixed(2)}) exceeds your available affiliation bonus ($${summary.availableBalanceUsd.toFixed(2)}).`,
+    );
+  }
+
+  const record = createAffWithdrawalRecord({
+    userId: account.id,
+    userRole: account.role,
+    stageName: account.stageName,
+    email: account.email,
+    amountUsd: roundedAmount,
+    method: input.method,
+    paymentDetails: input.paymentDetails,
+    note: input.note,
+  });
+
+  affiliation.withdrawals.push(record);
+  await saveAffiliationState(affiliation);
+  return record;
+}
+
+export async function reviewAffiliationWithdrawal(
+  id: string,
+  decision: {
+    status: WithdrawalStatus;
+    adminNote?: string;
+    transactionRef?: string;
+  },
+): Promise<AffiliationWithdrawalRecord | null> {
+  const affiliation = await getAffiliationState();
+  const row = affiliation.withdrawals.find((w) => w.id === id);
+  if (!row) return null;
+  row.status = decision.status;
+  if (decision.adminNote !== undefined) row.adminNote = decision.adminNote || undefined;
+  if (decision.transactionRef !== undefined) row.transactionRef = decision.transactionRef || undefined;
+  row.updatedAt = new Date().toISOString();
+  await saveAffiliationState(affiliation);
+  return row;
+}
+
+export async function requestOfficialPasswordReset(input: {
+  email: string;
+  role: 'creator' | 'artist';
+  resendApiKey?: string;
+  fromEmail?: string;
+  appUrl?: string;
+  pepper: string;
+}) {
+  if (!input.resendApiKey || !input.resendApiKey.trim()) {
+    throw new Error(
+      'Official email password recovery requires RESEND_API_KEY to be configured on the server. Please contact VYBZ Admin.',
+    );
+  }
+
+  const normalizedEmail = input.email.trim().toLowerCase();
+  const db = await readDb();
+  const account =
+    input.role === 'creator'
+      ? db.creator_accounts.find((c) => c.email.toLowerCase() === normalizedEmail)
+      : db.artist_accounts.find((a) => a.email.toLowerCase() === normalizedEmail);
+
+  if (!account) {
+    return;
+  }
+
+  const code = generateSixDigitCode();
+  const codeHash = await hashPasswordResetCode(normalizedEmail, input.role, code, input.pepper);
+  const now = Date.now();
+  const resets = normalizePasswordResets(
+    await getSettingJson<PasswordResetRecord[]>('vybz_password_resets', []),
+  ).filter((r) => Date.parse(r.expiresAt) > now && !(r.email === normalizedEmail && r.role === input.role));
+
+  resets.push({
+    id: crypto.randomUUID(),
+    email: normalizedEmail,
+    role: input.role,
+    codeHash,
+    expiresAt: new Date(now + 15 * 60 * 1000).toISOString(),
+    attempts: 0,
+    createdAt: new Date(now).toISOString(),
+  });
+
+  await saveSettingJson('vybz_password_resets', resets);
+
+  await sendPasswordResetEmailViaResend({
+    resendApiKey: input.resendApiKey.trim(),
+    fromEmail: (input.fromEmail || 'VYBZ NETWORK <noreply@vybznetwork.com>').trim(),
+    toEmail: account.email,
+    recipientName: account.stageName,
+    role: input.role,
+    code,
+    appUrl: input.appUrl,
+  });
+}
+
+export async function completeOfficialPasswordReset(input: {
+  email: string;
+  role: 'creator' | 'artist';
+  code: string;
+  newPassword: string;
+  pepper: string;
+}) {
+  const normalizedEmail = input.email.trim().toLowerCase();
+  const resets = normalizePasswordResets(
+    await getSettingJson<PasswordResetRecord[]>('vybz_password_resets', []),
+  );
+  const entry = resets.find(
+    (r) => r.email === normalizedEmail && r.role === input.role && !r.usedAt,
+  );
+  if (!entry) {
+    throw new Error('No active reset request found. Please request a new code.');
+  }
+  if (Date.parse(entry.expiresAt) <= Date.now()) {
+    throw new Error('Verification code has expired. Please request a new code.');
+  }
+  if (entry.attempts >= 5) {
+    throw new Error('Too many invalid attempts. Please request a new code.');
+  }
+
+  const submittedHash = await hashPasswordResetCode(
+    normalizedEmail,
+    input.role,
+    input.code,
+    input.pepper,
+  );
+  if (!timingSafeCompareStrings(submittedHash, entry.codeHash)) {
+    entry.attempts += 1;
+    await saveSettingJson('vybz_password_resets', resets);
+    throw new Error('Invalid verification code. Please check your email and try again.');
+  }
+
+  entry.usedAt = new Date().toISOString();
+  await saveSettingJson('vybz_password_resets', resets);
+
+  const { hash, salt } = hashPassword(input.newPassword);
+  const db = await readDb();
+  const repo = await getRepo();
+
+  if (input.role === 'creator') {
+    const account = db.creator_accounts.find((c) => c.email.toLowerCase() === normalizedEmail);
+    if (!account) throw new Error('Account not found.');
+    if (repo) {
+      await repo.updateCreatorAccount(account.id, { password_hash: hash, password_salt: salt });
+      return;
+    }
+    await enqueueMutation(async () => {
+      const local = readLocalDb();
+      const target = local.creator_accounts.find((c) => c.id === account.id);
+      if (target) {
+        target.passwordHash = hash;
+        target.passwordSalt = salt;
+        writeLocalDb(local);
+      }
+    });
+  } else {
+    const account = db.artist_accounts.find((a) => a.email.toLowerCase() === normalizedEmail);
+    if (!account) throw new Error('Account not found.');
+    if (repo) {
+      await repo.updateArtistAccount(account.id, { password_hash: hash, password_salt: salt });
+      return;
+    }
+    await enqueueMutation(async () => {
+      const local = readLocalDb();
+      const target = local.artist_accounts.find((a) => a.id === account.id);
+      if (target) {
+        target.passwordHash = hash;
+        target.passwordSalt = salt;
+        writeLocalDb(local);
+      }
+    });
+  }
+}
+
+export async function adminSetUserPassword(
+  role: 'creator' | 'artist',
+  id: string,
+  newPassword: string,
+): Promise<boolean> {
+  const { hash, salt } = hashPassword(newPassword);
+  const repo = await getRepo();
+  if (repo) {
+    if (role === 'creator') {
+      return Boolean(
+        await repo.updateCreatorAccount(id, { password_hash: hash, password_salt: salt }),
+      );
+    }
+    return Boolean(await repo.updateArtistAccount(id, { password_hash: hash, password_salt: salt }));
+  }
+
+  return enqueueMutation(async () => {
+    const local = readLocalDb();
+    if (role === 'creator') {
+      const target = local.creator_accounts.find((c) => c.id === id);
+      if (!target) return false;
+      target.passwordHash = hash;
+      target.passwordSalt = salt;
+      writeLocalDb(local);
+      return true;
+    }
+    const target = local.artist_accounts.find((a) => a.id === id);
+    if (!target) return false;
+    target.passwordHash = hash;
+    target.passwordSalt = salt;
+    writeLocalDb(local);
+    return true;
   });
 }

@@ -77,7 +77,20 @@ export default function App() {
   useDocumentMeta(route);
 
   useEffect(() => {
+    const captureRefFromUrl = () => {
+      try {
+        const params = new URLSearchParams(window.location.search);
+        const ref = params.get('ref')?.trim();
+        if (ref) {
+          sessionStorage.setItem('vybz_referral_code', ref.toUpperCase());
+        }
+      } catch {
+        // Ignore storage errors in restricted iframes
+      }
+    };
+    captureRefFromUrl();
     const onPopState = () => {
+      captureRefFromUrl();
       setRoute(resolveRoute(window.location.pathname));
     };
     window.addEventListener('popstate', onPopState);
