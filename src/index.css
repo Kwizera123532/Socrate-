@@ -62,3 +62,65 @@
   }
 }
 
+/* 3D Layered Membership Package Cards */
+.vybz-3d-stage {
+  perspective: 1200px;
+}
+
+.vybz-3d-card {
+  position: relative;
+  transform-style: preserve-3d;
+  transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 260ms ease, border-color 260ms ease;
+  will-change: transform;
+}
+
+.vybz-3d-card:hover {
+  transform: translate3d(0, -6px, 0) rotateX(2.5deg) rotateY(-1.8deg);
+}
+
+.vybz-3d-card[data-popular="true"] {
+  transform: translate3d(0, -3px, 0);
+}
+
+.vybz-3d-card[data-popular="true"]:hover {
+  transform: translate3d(0, -8px, 0) rotateX(2deg) rotateY(-1.5deg);
+}
+
+.vybz-3d-plinth-slate {
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.08) inset,
+    0 8px 0 -2px #141822,
+    0 18px 34px -14px rgba(0, 0, 0, 0.55);
+}
+
+.vybz-3d-plinth-cyan {
+  box-shadow:
+    0 1px 0 rgba(37, 244, 238, 0.35) inset,
+    0 8px 0 -2px #0b3c41,
+    0 22px 40px -14px rgba(37, 244, 238, 0.25);
+}
+
+.vybz-3d-plinth-crimson {
+  box-shadow:
+    0 1px 0 rgba(254, 44, 85, 0.4) inset,
+    0 8px 0 -2px #4a0e1d,
+    0 24px 44px -14px rgba(254, 44, 85, 0.3);
+}
+
+.vybz-3d-plinth-gold {
+  box-shadow:
+    0 1px 0 rgba(245, 158, 11, 0.42) inset,
+    0 8px 0 -2px #472e08,
+    0 22px 42px -14px rgba(245, 158, 11, 0.25);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vybz-3d-card,
+  .vybz-3d-card:hover,
+  .vybz-3d-card[data-popular="true"],
+  .vybz-3d-card[data-popular="true"]:hover {
+    transform: none;
+    transition: none;
+  }
+}
+

@@ -147,6 +147,9 @@ export default function App() {
       window.history.pushState({}, '', path);
     }
     setRoute(path);
+    if (path === '/' || path === '/featured-creators') {
+      loadPublicCreators();
+    }
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -188,6 +191,8 @@ export default function App() {
             token={creatorToken}
             onAuthToken={setCreatorToken}
             siteConfig={siteConfig}
+            onProfileUpdated={loadPublicCreators}
+            onNavigate={navigate}
           />
         );
       case '/featured-creators':

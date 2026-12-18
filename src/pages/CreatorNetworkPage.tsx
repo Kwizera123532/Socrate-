@@ -5,11 +5,13 @@ import {
   Calendar,
   CheckCircle2,
   Clock,
+  Crown,
   ExternalLink,
   Grid3X3,
   Heart,
   Landmark,
   Lock,
+  MessageCircle,
   Play,
   Plus,
   PlusCircle,
@@ -27,12 +29,15 @@ import {
   CreatorDashboardData,
   CreatorPostItem,
   DirectMessageThreadSummary,
+  RoutePath,
   SiteContentConfig,
   WithdrawalMethod,
   WithdrawalRequestItem,
 } from '../types/platform';
 import { EditorialImage } from '../components/EditorialImage';
 import { ForgotPasswordPanel } from '../components/ForgotPasswordPanel';
+import { VerifiedBadge } from '../components/VerifiedBadge';
+import { Packages3DModal, Packages3DShowcase } from '../components/Packages3DSection';
 import {
   AffiliationMonetizationPanel,
   CommunityDiscoveryPanel,
@@ -45,6 +50,8 @@ interface CreatorNetworkPageProps {
   token: string | null;
   onAuthToken: (token: string | null) => void;
   siteConfig?: SiteContentConfig;
+  onProfileUpdated?: () => void;
+  onNavigate?: (path: RoutePath) => void;
 }
 
 const PLATFORMS = ['TikTok', 'Instagram', 'YouTube', 'Facebook', 'Snapchat', 'X (Twitter)'];
@@ -70,7 +77,13 @@ function readInitialReferralCode(): string {
   }
 }
 
-export function CreatorNetworkPage({ token, onAuthToken, siteConfig }: CreatorNetworkPageProps) {
+export function CreatorNetworkPage({
+  token,
+  onAuthToken,
+  siteConfig,
+  onProfileUpdated,
+  onNavigate,
+}: CreatorNetworkPageProps) {
   const pageCopy = siteConfig?.pages?.creatorNetwork ?? DEFAULT_SITE_CONFIG.pages.creatorNetwork;
   const { theme } = useVybzTheme();
   const [authTab, setAuthTab] = useState<'register' | 'login'>('register');
@@ -98,6 +111,7 @@ export function CreatorNetworkPage({ token, onAuthToken, siteConfig }: CreatorNe
   >('content');
   const [chatPeer, setChatPeer] = useState<CommunityUserSummary | null>(null);
   const [showSubmitModal, setShowSubmitModal] = useState(false);
+  const [showPackageGateModal, setShowPackageGateModal] = useState(false);
   const [selectedPostModal, setSelectedPostModal] = useState<CreatorPostItem | null>(null);
 
   const [editingProfile, setEditingProfile] = useState(false);
@@ -371,6 +385,7 @@ export function CreatorNetworkPage({ token, onAuthToken, siteConfig }: CreatorNe
       setEditingProfile(false);
       setEditMessage('Profile details saved permanently.');
       fetchDashboard();
+      onProfileUpdated?.();
     } catch (err) {
       setEditMessage(err instanceof Error ? err.message : 'Unable to save profile right now.');
     } finally {
@@ -438,6 +453,7 @@ export function CreatorNetworkPage({ token, onAuthToken, siteConfig }: CreatorNe
     }
     setEditMessage('Official profile photo updated.');
     fetchDashboard();
+    onProfileUpdated?.();
   };
 
   const handlePostSubmit = async (e: React.FormEvent) => {
@@ -453,17 +469,29 @@ export function CreatorNetworkPage({ token, onAuthToken, siteConfig }: CreatorNe
     }
     setPostSubmitting(true);
     try {
-      const { res, data } = await fetchJsonSafe<{ error?: string; message?: string }>(
-        '/api/creators/me/posts',
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify(postForm),
+      const { res, data } = await fetchJsonSafe<{
+        error?: string;
+        message?: string;
+        requiresPackage?: boolean;
+      }>('/api/creators/me/posts', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
         },
-      );
+        body: JSON.stringify(postForm),
+      });
+      if (res.status === 402 || data.requiresPackage) {
+        setShowSubmitModal(false);
+        setShowPackageGateModal(true);
+        setPostStatusMsg({
+          type: 'err',
+          text:
+            data.error ||
+            'Choose an Access Package first (Free 35% Fee or Paid 100% Earnings + Open Chat) before submitting links.',
+        });
+        return;
+      }
       if (!res.ok) throw new Error(data.error || 'Could not submit post.');
       setPostStatusMsg({
         type: 'ok',
@@ -584,7 +612,15 @@ export function CreatorNetworkPage({ token, onAuthToken, siteConfig }: CreatorNe
       computedPosts.reduce((acc, p) => acc + p.earningsUsd, 0).toFixed(2),
     );
     const manualAdjustmentUsd = Number(dashboard.profile.manualAdjustmentUsd || 0);
-    const grossEarningsUsd = Number(Math.max(0, postEarningsUsd + manualAdjustmentUsd).toFixed(2));
+    const grossBeforeFeeUsd = Number(
+      Math.max(0, postEarningsUsd + manualAdjustmentUsd).toFixed(2),
+    );
+    const pkgSummary = dashboard.profile.packageSummary;
+    const platformFeePercent = Number(
+      dashboard.stats.platformFeePercent ?? pkgSummary?.platformFeePercent ?? 35,
+    );
+    const platformFeeUsd = Number(((grossBeforeFeeUsd * platformFeePercent) / 100).toFixed(2));
+    const grossEarningsUsd = Number(Math.max(0, grossBeforeFeeUsd - platformFeeUsd).toFixed(2));
     const pendingBalanceUsd = Number(
       Math.max(0, grossEarningsUsd - dashboard.profile.paidOutUsd).toFixed(2),
     );
@@ -594,6 +630,14 @@ export function CreatorNetworkPage({ token, onAuthToken, siteConfig }: CreatorNe
     );
     const withdrawalsList = dashboard.withdrawals || [];
     const isSuspended = dashboard.profile.accountStatus === 'suspended';
+
+    const openSubmitOrPackageGate = () => {
+      if (!pkgSummary?.hasSelectedPackage) {
+        setShowPackageGateModal(true);
+        return;
+      }
+      setShowSubmitModal(true);
+    };
 
     const bottomActiveSection =
       activeTab === 'discover'
@@ -628,6 +672,8 @@ export function CreatorNetworkPage({ token, onAuthToken, siteConfig }: CreatorNe
             followingCount={socialStats.followingCount}
             followersCount={socialStats.followersCount}
             totalViews={totalLiveViews}
+            isVerified={Boolean(dashboard.profile.isVerified)}
+            packageSummary={pkgSummary}
             chatAccessMode={dashboard.profile.chatAccessMode === 'paid' ? 'paid' : 'free'}
             chatFeeUsd={dashboard.profile.chatFeeUsd || 0}
             syncing={dashLoading}
@@ -638,9 +684,76 @@ export function CreatorNetworkPage({ token, onAuthToken, siteConfig }: CreatorNe
             onUploadPhoto={handleUploadProfilePhoto}
             onOpenDiscover={() => setActiveTab('discover')}
             onOpenMonetization={() => setActiveTab('monetization')}
-            onOpenSubmit={() => setShowSubmitModal(true)}
+            onOpenSubmit={openSubmitOrPackageGate}
             onOpenChatSettings={() => setActiveTab('settings')}
           />
+
+          {/* Official Admin Verification & Homepage Slide Status */}
+          {!isSuspended && (
+            <div
+              className={`rounded-2xl border px-4 sm:px-5 py-3.5 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                dashboard.profile.isVerified
+                  ? 'border-[#1D9BF0]/40 bg-[#1D9BF0]/10 text-[#0F1115] dark:text-white'
+                  : dashboard.profile.slideVerificationStatus === 'rejected'
+                    ? 'border-[#FE2C55]/40 bg-[#FE2C55]/10 text-[#0F1115] dark:text-white'
+                    : 'border-amber-500/35 bg-amber-500/10 text-[#0F1115] dark:text-white'
+              }`}
+            >
+              <div className="flex items-start sm:items-center gap-2.5">
+                {dashboard.profile.isVerified ? (
+                  <VerifiedBadge size="lg" />
+                ) : dashboard.profile.slideVerificationStatus === 'rejected' ? (
+                  <XCircle className="w-4 h-4 text-[#FE2C55] shrink-0 mt-0.5 sm:mt-0" aria-hidden="true" />
+                ) : (
+                  <Clock className="w-4 h-4 text-amber-500 shrink-0 mt-0.5 sm:mt-0" aria-hidden="true" />
+                )}
+                <div>
+                  {dashboard.profile.isVerified ? (
+                    <>
+                      <p className="font-bold text-[#1D9BF0] inline-flex items-center gap-1.5">
+                        <span>Blue Tick Verified · Live on Homepage Slide</span>
+                      </p>
+                      <p className="text-[11px] text-black/65 dark:text-white/70 mt-0.5">
+                        Your creator profile, photo, and bio appear automatically on the VYBZ Homepage Slide &amp; Featured Creators showcase.
+                      </p>
+                    </>
+                  ) : dashboard.profile.slideVerificationStatus === 'rejected' ? (
+                    <>
+                      <p className="font-bold text-[#FE2C55]">
+                        Slide Verification Hidden — Action Needed
+                      </p>
+                      <p className="text-[11px] text-black/70 dark:text-white/75 mt-0.5">
+                        {dashboard.profile.verificationNote ||
+                          'Your profile is currently hidden from the public slide. Upload a clear photo and complete your bio, then contact VYBZ Admin for review.'}
+                      </p>
+                    </>
+                  ) : (
+                    <>
+                      <p className="font-bold text-amber-700 dark:text-amber-300">
+                        Pending Admin Verification · Hidden from Public Slide
+                      </p>
+                      <p className="text-[11px] text-black/70 dark:text-white/75 mt-0.5">
+                        Once Admin approves your account, you receive a Blue Tick verification badge and go live immediately on the Homepage Slide.
+                        {!dashboard.profile.photoUrl || !dashboard.profile.bio
+                          ? ' Upload a profile photo and add your bio so your card is ready!'
+                          : ''}
+                      </p>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              {dashboard.profile.isVerified && onNavigate && (
+                <button
+                  type="button"
+                  onClick={() => onNavigate('/featured-creators')}
+                  className="rounded-lg bg-[#1D9BF0] px-3.5 py-1.5 text-[11px] font-extrabold text-white hover:opacity-90 shrink-0 self-start sm:self-center"
+                >
+                  View Featured Showcase
+                </button>
+              )}
+            </div>
+          )}
 
           {editMessage && (
             <div
@@ -794,7 +907,7 @@ export function CreatorNetworkPage({ token, onAuthToken, siteConfig }: CreatorNe
                 ['content', 'Posts Grid', Grid3X3],
                 ['discover', 'Discover', Bookmark],
                 ['monetization', 'Monetization', Heart],
-                ['settings', 'Chat & Privacy', Lock],
+                ['settings', 'Packages & Chat', Crown],
               ] as const
             ).map(([key, label, Icon]) => {
               const active = activeTab === key;
@@ -832,13 +945,15 @@ export function CreatorNetworkPage({ token, onAuthToken, siteConfig }: CreatorNe
                     aria-hidden="true"
                   />
                   <p className="text-xs sm:text-sm font-medium text-black/75 dark:text-white/80 truncate">
-                    Submit content links to track live views &amp; qualify for 26th payouts
+                    {!pkgSummary?.hasSelectedPackage
+                      ? 'Choose a 3D Package first (Free 35% Fee or Paid 100% + Open Chat) to upload links'
+                      : 'Submit content links to track live views & qualify for 26th payouts'}
                   </p>
                 </div>
                 <button
                   type="button"
                   disabled={isSuspended}
-                  onClick={() => setShowSubmitModal(true)}
+                  onClick={openSubmitOrPackageGate}
                   className="rounded-full bg-[#0F1115] text-white dark:bg-[#25F4EE] dark:text-black px-4 py-1.5 text-xs font-extrabold hover:opacity-90 disabled:opacity-50 shrink-0"
                 >
                   Upload
@@ -942,6 +1057,8 @@ export function CreatorNetworkPage({ token, onAuthToken, siteConfig }: CreatorNe
             <CommunityDiscoveryPanel
               token={token}
               currentUserId={dashboard.profile.id}
+              packageSummary={pkgSummary}
+              onPackageUpdated={fetchDashboard}
               onFollowStatsChanged={() => fetchSocialStats(dashboard.profile.id)}
               onStartChatWithPeer={(peer) => {
                 setChatPeer(peer);
@@ -961,9 +1078,28 @@ export function CreatorNetworkPage({ token, onAuthToken, siteConfig }: CreatorNe
                   <p className="mt-1.5 font-display text-2xl sm:text-3xl font-extrabold tabular-nums">
                     ${availableToWithdrawUsd.toFixed(2)}
                   </p>
-                  <p className="mt-1 text-[11px] text-black/50 dark:text-white/50 tabular-nums">
-                    Gross: ${grossEarningsUsd.toFixed(2)}
+                  <p className="mt-1 text-[11px] text-black/55 dark:text-white/55 tabular-nums">
+                    Net: ${grossEarningsUsd.toFixed(2)}{' '}
+                    {platformFeePercent > 0 ? (
+                      <span className="text-[#FE2C55] font-semibold">
+                        (-{platformFeePercent}% Free fee · ${grossBeforeFeeUsd.toFixed(2)} gross)
+                      </span>
+                    ) : (
+                      <span className="text-emerald-600 dark:text-[#25F4EE] font-semibold">
+                        (100% Payout · 0% Fee)
+                      </span>
+                    )}
                   </p>
+                  {platformFeePercent > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('settings')}
+                      className="mt-2 inline-flex items-center gap-1 text-[11px] font-bold text-[#FE2C55] dark:text-[#25F4EE] hover:underline"
+                    >
+                      <Crown className="w-3 h-3" aria-hidden="true" />
+                      <span>Upgrade to keep 100% + Open Chat</span>
+                    </button>
+                  )}
                 </div>
 
                 <div className="rounded-3xl border border-black/10 dark:border-white/10 bg-white dark:bg-[#0B0C10] p-5 shadow-sm dark:shadow-none">
@@ -1326,150 +1462,45 @@ export function CreatorNetworkPage({ token, onAuthToken, siteConfig }: CreatorNe
             </div>
           )}
 
-          {/* TAB 4: CHAT MEMBERSHIP & CONTACT PRIVACY SETTINGS (Lock Tab) */}
+          {/* TAB 4: 3D ACCESS PACKAGES & OPEN CHAT */}
           {activeTab === 'settings' && (
-            <div className="rounded-3xl border border-black/10 dark:border-white/10 bg-white dark:bg-[#0B0C10] p-6 sm:p-8 space-y-6 shadow-sm dark:shadow-none">
-              <div className="space-y-1.5">
-                <div className="flex items-center gap-2 text-xs font-bold text-[#FE2C55]">
-                  <ShieldCheck className="w-4 h-4" aria-hidden="true" />
-                  <span>Paid Chat Membership &amp; Contact Privacy</span>
+            <div className="rounded-3xl border border-black/10 dark:border-white/10 bg-white dark:bg-[#0B0C10] p-5 sm:p-8 space-y-6 shadow-sm dark:shadow-none">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-black/10 dark:border-white/10 pb-5">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2 text-xs font-bold text-[#FE2C55] dark:text-[#25F4EE]">
+                    <ShieldCheck className="w-4 h-4" aria-hidden="true" />
+                    <span>3D Membership Packages · 100% Payout &amp; Open Chat</span>
+                  </div>
+                  <h2 className="font-display text-2xl font-extrabold">
+                    {pkgSummary?.hasSelectedPackage
+                      ? `Active Package: ${pkgSummary.packageName}`
+                      : 'Choose Your 3D VYBZ Package'}
+                  </h2>
+                  <p className="text-xs text-black/65 dark:text-white/65 max-w-2xl leading-relaxed">
+                    Free accounts deduct <strong>35% per payout</strong> and keep 1-on-1 Direct Chat
+                    locked. Upgrade to any Paid Package to keep <strong>100% earnings</strong> and
+                    unlock <strong>Open Chat across all Creators &amp; Artists</strong>.
+                  </p>
                 </div>
-                <h2 className="font-display text-2xl font-extrabold">
-                  Control Who Can Message You &amp; Set Chat Access Fee
-                </h2>
-                <p className="text-xs text-black/65 dark:text-white/65 max-w-2xl leading-relaxed">
-                  Your phone number, email, and payout accounts remain strictly hidden from all
-                  users. Choose whether messaging you is free or requires a Paid Chat Membership
-                  verified through VYBZ Admin Escrow.
-                </p>
+
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('messages')}
+                  className="inline-flex items-center gap-2 rounded-xl border border-black/15 dark:border-white/15 bg-[#F7F7F8] dark:bg-[#12141A] px-4 py-2.5 text-xs font-bold hover:border-[#25F4EE] shrink-0"
+                >
+                  <MessageCircle className="w-4 h-4 text-[#25F4EE]" aria-hidden="true" />
+                  <span>Direct Messages Inbox ({unreadInboxCount} new)</span>
+                </button>
               </div>
 
-              {chatSettingsMsg && (
-                <div
-                  role="status"
-                  className={`rounded-xl px-4 py-3 text-xs border ${
-                    chatSettingsMsg.type === 'ok'
-                      ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-800 dark:text-emerald-300'
-                      : 'bg-[#FE2C55]/10 border-[#FE2C55]/40 text-[#FE2C55]'
-                  }`}
-                >
-                  {chatSettingsMsg.text}
-                </div>
-              )}
-
-              <form onSubmit={handleSaveChatSettings} className="space-y-5 text-sm">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setChatSettingsForm({ ...chatSettingsForm, chatAccessMode: 'free' })
-                    }
-                    className={`rounded-2xl border p-4 text-left transition-colors ${
-                      chatSettingsForm.chatAccessMode === 'free'
-                        ? 'border-[#25F4EE] bg-[#25F4EE]/15'
-                        : 'border-black/10 dark:border-white/15 bg-[#F7F7F8] dark:bg-[#12141A]'
-                    }`}
-                  >
-                    <p className="font-display font-bold">Free Chat</p>
-                    <p className="text-xs text-black/60 dark:text-white/60 mt-1">
-                      Any artist or creator on VYBZ can message you directly. Personal numbers stay hidden.
-                    </p>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setChatSettingsForm({ ...chatSettingsForm, chatAccessMode: 'paid' })
-                    }
-                    className={`rounded-2xl border p-4 text-left transition-colors ${
-                      chatSettingsForm.chatAccessMode === 'paid'
-                        ? 'border-[#FE2C55] bg-[#FE2C55]/15'
-                        : 'border-black/10 dark:border-white/15 bg-[#F7F7F8] dark:bg-[#12141A]'
-                    }`}
-                  >
-                    <p className="font-display font-bold flex items-center gap-1.5">
-                      <Lock className="w-4 h-4 text-[#FE2C55]" aria-hidden="true" />
-                      <span>Paid Chat Membership</span>
-                    </p>
-                    <p className="text-xs text-black/60 dark:text-white/60 mt-1">
-                      Senders pay your chat fee to VYBZ Admin Escrow first; Admin confirms and opens chat.
-                    </p>
-                  </button>
-                </div>
-
-                {chatSettingsForm.chatAccessMode === 'paid' && (
-                  <div className="rounded-2xl border border-black/10 dark:border-white/15 bg-[#F7F7F8] dark:bg-[#12141A] p-5 grid grid-cols-1 sm:grid-cols-3 gap-4">
-                    <div>
-                      <label className="block text-xs font-semibold mb-1">
-                        Chat Membership Fee (USD) *
-                      </label>
-                      <input
-                        type="number"
-                        min="1"
-                        step="0.5"
-                        required
-                        value={chatSettingsForm.chatFeeUsd}
-                        onChange={(e) =>
-                          setChatSettingsForm({ ...chatSettingsForm, chatFeeUsd: e.target.value })
-                        }
-                        className="w-full rounded-lg border border-black/15 dark:border-white/15 bg-white dark:bg-black px-3 py-2 font-mono"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-semibold mb-1">
-                        Your Private Payout Method (Admin Only)
-                      </label>
-                      <select
-                        value={chatSettingsForm.chatPayoutMethod}
-                        onChange={(e) =>
-                          setChatSettingsForm({
-                            ...chatSettingsForm,
-                            chatPayoutMethod: e.target.value,
-                          })
-                        }
-                        className="w-full rounded-lg border border-black/15 dark:border-white/15 bg-white dark:bg-black px-3 py-2"
-                      >
-                        <option value="M-Pesa">M-Pesa</option>
-                        <option value="Wire Transfer">Wire Transfer</option>
-                        <option value="PayPal">PayPal</option>
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block text-xs font-semibold mb-1">
-                        Your Payout Phone / Account (Hidden from users)
-                      </label>
-                      <input
-                        type="text"
-                        value={chatSettingsForm.chatPayoutDetails}
-                        onChange={(e) =>
-                          setChatSettingsForm({
-                            ...chatSettingsForm,
-                            chatPayoutDetails: e.target.value,
-                          })
-                        }
-                        placeholder="e.g. +2547... or PayPal email"
-                        className="w-full rounded-lg border border-black/15 dark:border-white/15 bg-white dark:bg-black px-3 py-2"
-                      />
-                    </div>
-                  </div>
-                )}
-
-                <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('messages')}
-                    className="rounded-xl border border-black/15 dark:border-white/15 px-4 py-2.5 text-xs font-bold hover:bg-black/5 dark:hover:bg-white/10"
-                  >
-                    Open Direct Messages Inbox ({unreadInboxCount} new)
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={savingChatSettings}
-                    className="rounded-xl bg-[#0F1115] text-white dark:bg-[#25F4EE] dark:text-black px-6 py-2.5 text-xs font-extrabold hover:opacity-90 disabled:opacity-50"
-                  >
-                    {savingChatSettings ? 'Saving...' : 'Save Chat & Privacy Settings'}
-                  </button>
-                </div>
-              </form>
+              <Packages3DShowcase
+                token={token}
+                currentSummary={pkgSummary}
+                onUpdated={() => {
+                  fetchDashboard();
+                  onProfileUpdated?.();
+                }}
+              />
             </div>
           )}
 
@@ -1478,6 +1509,8 @@ export function CreatorNetworkPage({ token, onAuthToken, siteConfig }: CreatorNe
             <CommunityMessagesPanel
               token={token}
               currentUserId={dashboard.profile.id}
+              packageSummary={pkgSummary}
+              onPackageUpdated={fetchDashboard}
               initialPeer={chatPeer}
               onThreadsUpdated={(count) => setUnreadInboxCount(count)}
             />
@@ -1680,6 +1713,22 @@ export function CreatorNetworkPage({ token, onAuthToken, siteConfig }: CreatorNe
           </div>
         )}
 
+        {showPackageGateModal && (
+          <Packages3DModal
+            token={token}
+            currentSummary={pkgSummary}
+            requireForActionLabel="submit content links and unlock creator payouts"
+            onClose={() => setShowPackageGateModal(false)}
+            onSelectCompleted={(pickedTier) => {
+              fetchDashboard();
+              onProfileUpdated?.();
+              if (pickedTier === 'free') {
+                setShowSubmitModal(true);
+              }
+            }}
+          />
+        )}
+
         {/* Sticky TikTok Bottom Navigation Bar */}
         <TikTokBottomNav
           activeSection={bottomActiveSection}
@@ -1689,7 +1738,7 @@ export function CreatorNetworkPage({ token, onAuthToken, siteConfig }: CreatorNe
             window.scrollTo({ top: 0, behavior: 'smooth' });
           }}
           onSelectDiscover={() => setActiveTab('discover')}
-          onSelectSubmit={() => setShowSubmitModal(true)}
+          onSelectSubmit={openSubmitOrPackageGate}
           onSelectInbox={() => setActiveTab('messages')}
           onSelectMe={() => setActiveTab('content')}
         />

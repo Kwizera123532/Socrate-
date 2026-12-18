@@ -29,6 +29,7 @@ import {
   SectionTarget,
   SecurityAuditLogRecord,
   SiteContentConfig,
+  SlideVerificationStatus,
   WithdrawalMethod,
   WithdrawalPaymentDetails,
   WithdrawalRequestRecord,
@@ -53,8 +54,22 @@ import {
   ChatUnlockRequestRecord,
   ChatUnlockStatus,
   CommunityState,
+  PackageChatOverrideMode,
+  PackageOrderRecord,
+  PackageOrderStatus,
+  PackagePlanRecord,
+  PackagesState,
+  PackageTierId,
   PasswordResetRecord,
 } from './dbTypes.js';
+import {
+  DEFAULT_PACKAGES_STATE,
+  isValidPackageTierId,
+  normalizePackagePlans,
+  normalizePackagesState,
+  resolveUserPackageSummary,
+  SETTING_KEY_PACKAGES,
+} from './packages.js';
 import {
   buildAffiliationDashboard,
   buildCommunityUserDetail,
@@ -297,6 +312,16 @@ async function getAffiliationState(): Promise<AffiliationState> {
 
 async function saveAffiliationState(state: AffiliationState): Promise<void> {
   await saveSettingJson('vybz_affiliation_state', state);
+}
+
+async function getPackagesState(): Promise<PackagesState> {
+  return normalizePackagesState(
+    await getSettingJson(SETTING_KEY_PACKAGES, DEFAULT_PACKAGES_STATE),
+  );
+}
+
+async function savePackagesState(state: PackagesState): Promise<void> {
+  await saveSettingJson(SETTING_KEY_PACKAGES, state);
 }
 
 function makeRef(prefix: string): string {
@@ -754,10 +779,14 @@ function computeCreatorBalances(
   account: CreatorAccountRecord,
   posts: CreatorPostRecord[],
   withdrawals: WithdrawalRequestRecord[],
+  platformFeePercent = 35,
 ) {
   const postEarningsUsd = posts.reduce((acc, p) => acc + computePostEarningsUsd(p), 0);
   const manualAdjustmentUsd = Number((account.manualAdjustmentUsd || 0).toFixed(2));
-  const grossEarningsUsd = Number(Math.max(0, postEarningsUsd + manualAdjustmentUsd).toFixed(2));
+  const grossBeforeFeeUsd = Number(Math.max(0, postEarningsUsd + manualAdjustmentUsd).toFixed(2));
+  const safeFeePercent = Math.max(0, Math.min(95, Number(platformFeePercent || 0)));
+  const platformFeeUsd = Number((grossBeforeFeeUsd * (safeFeePercent / 100)).toFixed(2));
+  const grossEarningsUsd = Number(Math.max(0, grossBeforeFeeUsd - platformFeeUsd).toFixed(2));
   const pendingBalanceUsd = Number(Math.max(0, grossEarningsUsd - account.paidOutUsd).toFixed(2));
   const pendingWithdrawalsUsd = Number(
     withdrawals
@@ -769,6 +798,9 @@ function computeCreatorBalances(
     Math.max(0, pendingBalanceUsd - pendingWithdrawalsUsd).toFixed(2),
   );
   return {
+    grossBeforeFeeUsd,
+    platformFeePercent: safeFeePercent,
+    platformFeeUsd,
     manualAdjustmentUsd,
     grossEarningsUsd,
     pendingBalanceUsd,
@@ -865,6 +897,8 @@ export async function registerCreatorAccount(input: {
     bio: created.bio || '',
     photoUrl: created.photoUrl,
     photoAssetId: created.photoAssetId,
+    slideVerificationStatus: 'pending',
+    isVerified: false,
   };
   await saveCommunityState(community);
 
@@ -906,10 +940,14 @@ export async function authenticateCreator(email: string, password: string) {
   if ((account.accountStatus || 'active') === 'suspended') {
     throw new Error('This creator account is currently suspended. Contact VYBZ NETWORK Admin.');
   }
-  const community = await getCommunityState();
+  const [community, packagesState] = await Promise.all([
+    getCommunityState(),
+    getPackagesState(),
+  ]);
   return enrichCreatorProfile(
     { ...account, photoUrl: sanitizeCreatorProfile(account).photoUrl },
     community,
+    packagesState,
   );
 }
 
@@ -1020,6 +1058,7 @@ export async function updateCreatorProfile(
   return enrichCreatorProfile(
     { ...updatedRecord, photoUrl: sanitizeCreatorProfile(updatedRecord).photoUrl },
     community,
+    await getPackagesState(),
   );
 }
 
@@ -1031,10 +1070,24 @@ export async function createCreatorPost(input: {
   songOrCampaign: string;
   notes: string;
 }) {
-  const db = await readDb();
+  const [db, community, packagesState] = await Promise.all([
+    readDb(),
+    getCommunityState(),
+    getPackagesState(),
+  ]);
   const account = db.creator_accounts.find((c) => c.id === input.creatorId);
   if (!account) {
     throw new Error('Creator account not found.');
+  }
+
+  const pkg = resolveUserPackageSummary(packagesState, community, account.id);
+  if (!pkg.hasSelectedPackage) {
+    const err = new Error(
+      'Please choose one of the 4 Creator Packages (Free with 35% fee or a Paid Package for 100% earnings & open chat) before submitting your content link.',
+    ) as Error & { statusCode?: number; requiresPackage?: boolean };
+    err.statusCode = 402;
+    err.requiresPackage = true;
+    throw err;
   }
 
   const basePost: Omit<CreatorPostRecord, 'id' | 'createdAt'> = {
@@ -1074,13 +1127,15 @@ export async function createCreatorPost(input: {
 
 export async function getCreatorDashboardData(creatorId: string) {
   const repo = await getRepo();
-  const [db, community] = await Promise.all([
+  const [db, community, packagesState] = await Promise.all([
     repo ? repo.readCreatorDashboardTables() : Promise.resolve(readLocalDb()),
     getCommunityState(),
+    getPackagesState(),
   ]);
   const account = db.creator_accounts.find((c) => c.id === creatorId);
   if (!account) return null;
 
+  const pkg = resolveUserPackageSummary(packagesState, community, account.id);
   const rawPosts = db.creator_posts
     .filter((p) => p.creatorId === creatorId)
     .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
@@ -1092,7 +1147,12 @@ export async function getCreatorDashboardData(creatorId: string) {
   }));
 
   const totalLiveViews = posts.reduce((acc, p) => acc + p.liveViews, 0);
-  const balances = computeCreatorBalances(account, rawPosts, db.withdrawal_requests);
+  const balances = computeCreatorBalances(
+    account,
+    rawPosts,
+    db.withdrawal_requests,
+    pkg.platformFeePercent,
+  );
   const payouts = db.payouts
     .filter((pay) => pay.creatorId === creatorId)
     .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
@@ -1104,6 +1164,7 @@ export async function getCreatorDashboardData(creatorId: string) {
     profile: enrichCreatorProfile(
       { ...account, photoUrl: sanitizeCreatorProfile(account).photoUrl },
       community,
+      packagesState,
     ),
     posts,
     stats: {
@@ -1111,6 +1172,9 @@ export async function getCreatorDashboardData(creatorId: string) {
       approvedPosts: posts.filter((p) => p.status === 'approved').length,
       pendingPosts: posts.filter((p) => p.status === 'pending_review').length,
       totalLiveViews,
+      grossBeforeFeeUsd: balances.grossBeforeFeeUsd,
+      platformFeePercent: balances.platformFeePercent,
+      platformFeeUsd: balances.platformFeeUsd,
       grossEarningsUsd: balances.grossEarningsUsd,
       manualAdjustmentUsd: balances.manualAdjustmentUsd,
       paidOutUsd: account.paidOutUsd,
@@ -1131,7 +1195,11 @@ export async function createCreatorWithdrawalRequest(input: {
   paymentDetails: WithdrawalPaymentDetails;
   creatorNote?: string;
 }): Promise<WithdrawalRequestRecord> {
-  const db = await readDb();
+  const [db, community, packagesState] = await Promise.all([
+    readDb(),
+    getCommunityState(),
+    getPackagesState(),
+  ]);
   const account = db.creator_accounts.find((c) => c.id === input.creatorId);
   if (!account) {
     throw new Error('Creator account not found.');
@@ -1139,8 +1207,14 @@ export async function createCreatorWithdrawalRequest(input: {
   if (account.accountStatus === 'suspended') {
     throw new Error('This creator account is currently paused. Contact VYBZ Admin for assistance.');
   }
+  const pkg = resolveUserPackageSummary(packagesState, community, account.id);
   const creatorPosts = db.creator_posts.filter((p) => p.creatorId === account.id);
-  const balances = computeCreatorBalances(account, creatorPosts, db.withdrawal_requests);
+  const balances = computeCreatorBalances(
+    account,
+    creatorPosts,
+    db.withdrawal_requests,
+    pkg.platformFeePercent,
+  );
   const roundedAmount = Number(input.amountUsd.toFixed(2));
   if (!Number.isFinite(roundedAmount) || roundedAmount <= 0) {
     throw new Error('Enter a withdrawal amount greater than $0.00.');
@@ -1299,8 +1373,11 @@ export async function authenticateArtist(email: string, password: string) {
   if ((account.accountStatus || 'active') === 'suspended') {
     throw new Error('This artist account is currently suspended. Contact VYBZ NETWORK Admin.');
   }
-  const community = await getCommunityState();
-  return enrichArtistProfile(account, community);
+  const [community, packagesState] = await Promise.all([
+    getCommunityState(),
+    getPackagesState(),
+  ]);
+  return enrichArtistProfile(account, community, packagesState);
 }
 
 export async function updateArtistProfile(
@@ -1384,7 +1461,7 @@ export async function updateArtistProfile(
   };
   await saveCommunityState(community);
 
-  return enrichArtistProfile(updatedRecord, community);
+  return enrichArtistProfile(updatedRecord, community, await getPackagesState());
 }
 
 export async function createArtistSubmission(input: {
@@ -1395,11 +1472,26 @@ export async function createArtistSubmission(input: {
   objective: string;
   notes: string;
 }) {
-  const db = await readCommunityDb();
+  const [db, community, packagesState] = await Promise.all([
+    readCommunityDb(),
+    getCommunityState(),
+    getPackagesState(),
+  ]);
   const artist = db.artist_accounts.find((a) => a.id === input.artistId);
   if (!artist) {
     throw new Error('Artist account not found.');
   }
+
+  const pkg = resolveUserPackageSummary(packagesState, community, artist.id);
+  if (!pkg.hasSelectedPackage) {
+    const err = new Error(
+      'Please choose one of the 4 Access Packages (Free with 35% fee or a Paid Package for 100% value & open chat) before submitting your music link.',
+    ) as Error & { statusCode?: number; requiresPackage?: boolean };
+    err.statusCode = 402;
+    err.requiresPackage = true;
+    throw err;
+  }
+
   const base: Omit<ArtistSubmissionRecord, 'id' | 'createdAt'> = {
     referenceId: makeRef('LNK'),
     artistId: artist.id,
@@ -1436,9 +1528,10 @@ export async function createArtistSubmission(input: {
 
 export async function getArtistDashboardData(artistId: string) {
   const repo = await getRepo();
-  const [db, community] = await Promise.all([
+  const [db, community, packagesState] = await Promise.all([
     repo ? repo.readArtistDashboardTables() : Promise.resolve(readLocalDb()),
     getCommunityState(),
+    getPackagesState(),
   ]);
   const artist = db.artist_accounts.find((a) => a.id === artistId);
   if (!artist) return null;
@@ -1454,7 +1547,7 @@ export async function getArtistDashboardData(artistId: string) {
   const totalLiveViews = submissions.reduce((acc, s) => acc + s.liveViews, 0);
 
   return {
-    profile: enrichArtistProfile(artist, community),
+    profile: enrichArtistProfile(artist, community, packagesState),
     submissions,
     stats: {
       totalSubmissions: submissions.length,
@@ -1468,10 +1561,11 @@ export async function getArtistDashboardData(artistId: string) {
 // ---------- ADMIN OVERVIEW & PUBLIC CONTENT ----------
 
 export async function getAdminOverviewData() {
-  const [db, community, affiliation] = await Promise.all([
+  const [db, community, affiliation, packagesState] = await Promise.all([
     readDb(),
     getCommunityState(),
     getAffiliationState(),
+    getPackagesState(),
   ]);
 
   const artistSubmissions = db.artist_submissions
@@ -1495,17 +1589,27 @@ export async function getAdminOverviewData() {
     .slice()
     .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
     .map((c) => {
+      const pkg = resolveUserPackageSummary(packagesState, community, c.id);
       const rawPosts = db.creator_posts.filter((p) => p.creatorId === c.id);
       const posts = creatorPosts.filter((p) => p.creatorId === c.id);
       const liveViews = posts.reduce((acc, p) => acc + p.liveViews, 0);
-      const balances = computeCreatorBalances(c, rawPosts, db.withdrawal_requests);
+      const balances = computeCreatorBalances(
+        c,
+        rawPosts,
+        db.withdrawal_requests,
+        pkg.platformFeePercent,
+      );
       return {
         ...enrichCreatorProfile(
           { ...c, photoUrl: sanitizeCreatorProfile(c).photoUrl },
           community,
+          packagesState,
         ),
         postCount: posts.length,
         liveViews,
+        grossBeforeFeeUsd: balances.grossBeforeFeeUsd,
+        platformFeePercent: balances.platformFeePercent,
+        platformFeeUsd: balances.platformFeeUsd,
         grossEarningsUsd: balances.grossEarningsUsd,
         pendingBalanceUsd: balances.pendingBalanceUsd,
         pendingWithdrawalsUsd: balances.pendingWithdrawalsUsd,
@@ -1520,7 +1624,7 @@ export async function getAdminOverviewData() {
       const subs = artistSubmissions.filter((s) => s.artistId === a.id);
       const liveViews = subs.reduce((acc, s) => acc + s.liveViews, 0);
       return {
-        ...enrichArtistProfile(a, community),
+        ...enrichArtistProfile(a, community, packagesState),
         submissionCount: subs.length,
         liveViews,
       };
@@ -1532,6 +1636,10 @@ export async function getAdminOverviewData() {
   const affiliationWithdrawals = affiliation.withdrawals
     .slice()
     .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+  const packageOrders = packagesState.orders
+    .slice()
+    .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+  const pendingPackageOrders = packageOrders.filter((o) => o.status === 'pending_admin').length;
   const chatUnlockRequests = (community.chatUnlockRequests || [])
     .slice()
     .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
@@ -1564,7 +1672,10 @@ export async function getAdminOverviewData() {
     categories: db.categories,
     mediaAssets,
     homepageBanners: db.homepage_banners.slice().sort((a, b) => a.sortOrder - b.sortOrder),
-    featuredCreators: db.featured_creators,
+    featuredCreators: db.featured_creators.map((fc) => ({
+      ...fc,
+      isVerified: Boolean(community.profilesMeta[`fc:${fc.id}`]?.isVerified),
+    })),
     sectionPosts: db.section_posts
       .slice()
       .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)),
@@ -1572,6 +1683,10 @@ export async function getAdminOverviewData() {
     payoutSchedule: getNext26thPayoutInfo(),
     summary: {
       totalCreators: creators.length,
+      pendingCreatorVerifications: creators.filter(
+        (c) => (c.slideVerificationStatus || 'pending') === 'pending',
+      ).length,
+      verifiedCreatorsCount: creators.filter((c) => Boolean(c.isVerified)).length,
       totalArtists: artists.length,
       pendingArtistLinks: artistSubmissions.filter((s) => s.status === 'pending_review').length,
       approvedArtistLinks: artistSubmissions.filter((s) => s.status === 'approved').length,
@@ -1584,6 +1699,10 @@ export async function getAdminOverviewData() {
         (w) => w.status === 'pending' || w.status === 'approved',
       ).length,
       pendingChatUnlocks,
+      pendingPackageOrders,
+      paidPackageMembersCount:
+        creators.filter((c) => Boolean(c.packageSummary?.isPaidPackage)).length +
+        artists.filter((a) => Boolean(a.packageSummary?.isPaidPackage)).length,
       collaborationRequests: db.collaboration_requests.length,
       partnerInquiries: db.industry_partners.length,
       sponsorInquiries: db.sponsorship_inquiries.length,
@@ -1591,6 +1710,9 @@ export async function getAdminOverviewData() {
       unreadContactMessages: db.contact_messages.filter((m) => m.status === 'received').length,
       newsletterSubscribers: db.newsletter_subscribers.length,
     },
+    packagePlans: packagesState.plans,
+    packageOrders,
+    packagePaymentInstructions: packagesState.paymentInstructions,
     artistSubmissions,
     creatorPosts,
     creators,
@@ -1636,9 +1758,92 @@ export async function getPublicPostBySlugOrId(slugOrId: string): Promise<AdminSe
   return post || null;
 }
 
+function pickPortraitTone(id: string): 'gold' | 'cobalt' | 'ember' | 'stone' {
+  const tones: Array<'cobalt' | 'gold' | 'ember'> = ['cobalt', 'gold', 'ember'];
+  let sum = 0;
+  for (let i = 0; i < id.length; i += 1) {
+    sum += id.charCodeAt(i);
+  }
+  return tones[sum % tones.length];
+}
+
 export async function getPublicFeaturedCreators(): Promise<PublicCreatorProfile[]> {
-  const db = await readDb();
-  return db.featured_creators;
+  const [db, community] = await Promise.all([readDb(), getCommunityState()]);
+
+  // Build live slide profiles exclusively from Admin-verified active Creator accounts.
+  // Pending, rejected, or suspended creator accounts stay strictly hidden from public slide & directory.
+  const verifiedAccountProfiles: PublicCreatorProfile[] = db.creator_accounts
+    .slice()
+    .map((account) => {
+      const sanitized = sanitizeCreatorProfile(account);
+      const enriched = enrichCreatorProfile({ ...account, photoUrl: sanitized.photoUrl }, community);
+      return { account, enriched };
+    })
+    .filter(({ enriched }) => enriched.slideVerificationStatus === 'approved' && enriched.isVerified)
+    .sort((a, b) => {
+      const tA = Date.parse(a.enriched.verifiedAt || a.enriched.createdAt) || 0;
+      const tB = Date.parse(b.enriched.verifiedAt || b.enriched.createdAt) || 0;
+      return tB - tA;
+    })
+    .map(({ account, enriched }) => {
+      const approvedPosts = db.creator_posts.filter(
+        (p) => p.creatorId === account.id && p.status === 'approved',
+      );
+      const totalLiveViews = approvedPosts.reduce((acc, p) => acc + computeLiveViews(p), 0);
+      const categories =
+        Array.isArray(enriched.categories) && enriched.categories.length > 0
+          ? enriched.categories
+          : ['Entertainment'];
+      const platforms =
+        Array.isArray(enriched.platforms) && enriched.platforms.length > 0
+          ? enriched.platforms
+          : ['TikTok'];
+      const locationLabel = [enriched.city, enriched.country]
+        .filter((part) => part && part.trim() && part.trim().toLowerCase() !== 'africa')
+        .join(', ');
+
+      return {
+        id: `creator-${account.id}`,
+        sourceCreatorId: account.id,
+        slug: enriched.handle || makeSlug(enriched.stageName, 'creator'),
+        name: enriched.stageName || enriched.fullName,
+        primaryRole: categories.slice(0, 2).join(' / ') || 'Verified Creator',
+        categories,
+        isIllustrativeSample: false,
+        isVerified: true,
+        imageUrl: enriched.photoUrl || undefined,
+        portraitTone: pickPortraitTone(account.id),
+        countryLabel: locationLabel || enriched.country || 'Pan-Africa',
+        audienceStatsLabel:
+          totalLiveViews > 0
+            ? `${totalLiveViews.toLocaleString()} live views · ${platforms.join(', ')}`
+            : `${platforms.join(', ')} · Verified VYBZ Creator`,
+        languagesLabel: enriched.languages || 'Multilingual',
+        previousCampaignsLabel:
+          approvedPosts.length > 0
+            ? `${approvedPosts.length} approved VYBZ campaign${approvedPosts.length === 1 ? '' : 's'}`
+            : 'Verified VYBZ Creator Network',
+        portfolioSummary:
+          (enriched.bio || '').trim() ||
+          `${enriched.stageName || enriched.fullName} — Verified African content creator on VYBZ NETWORK (${platforms.join(', ')}).`,
+        availableFormats: [
+          ...platforms.slice(0, 2).map((pl) => `${pl} Music Promotion`),
+          'Custom Brand & Music Collaboration',
+        ],
+        safeguardingNote: enriched.isMinorWithGuardianConsent
+          ? 'Parent/guardian safeguarded profile coordinated through VYBZ NETWORK Admin.'
+          : 'Verified directly by VYBZ NETWORK Admin. Collaboration inquiries reviewed individually.',
+        disclaimer:
+          'Verified VYBZ NETWORK Creator Profile. Collaboration inquiries reviewed individually.',
+      };
+    });
+
+  const manualFeaturedProfiles: PublicCreatorProfile[] = db.featured_creators.map((fc) => ({
+    ...fc,
+    isVerified: Boolean(community.profilesMeta[`fc:${fc.id}`]?.isVerified),
+  }));
+
+  return [...verifiedAccountProfiles, ...manualFeaturedProfiles];
 }
 
 // ---------- FEATURED CREATORS CRUD ----------
@@ -1648,6 +1853,7 @@ export async function createFeaturedCreatorProfile(input: {
   primaryRole: string;
   categories: string[];
   isIllustrativeSample?: boolean;
+  isVerified?: boolean;
   mediaAssetId?: string;
   imageUrl?: string;
   portraitTone?: 'gold' | 'cobalt' | 'ember' | 'stone';
@@ -1687,20 +1893,31 @@ export async function createFeaturedCreatorProfile(input: {
   };
 
   const repo = await getRepo();
+  let created: PublicCreatorProfile;
   if (repo) {
-    return repo.insertFeaturedCreator(baseProfile);
+    created = await repo.insertFeaturedCreator(baseProfile);
+  } else {
+    created = await enqueueMutation(async () => {
+      const db = readLocalDb();
+      const profile: PublicCreatorProfile = {
+        id: `featured-${crypto.randomUUID().slice(0, 8)}`,
+        ...baseProfile,
+      };
+      db.featured_creators.push(profile);
+      writeLocalDb(db);
+      return profile;
+    });
   }
 
-  return enqueueMutation(async () => {
-    const db = readLocalDb();
-    const profile: PublicCreatorProfile = {
-      id: `featured-${crypto.randomUUID().slice(0, 8)}`,
-      ...baseProfile,
-    };
-    db.featured_creators.push(profile);
-    writeLocalDb(db);
-    return profile;
-  });
+  const shouldVerify = typeof input.isVerified === 'boolean' ? input.isVerified : !isSample;
+  const community = await getCommunityState();
+  community.profilesMeta[`fc:${created.id}`] = {
+    ...(community.profilesMeta[`fc:${created.id}`] || {}),
+    isVerified: shouldVerify,
+    verifiedAt: shouldVerify ? new Date().toISOString() : undefined,
+  };
+  await saveCommunityState(community);
+  return { ...created, isVerified: shouldVerify };
 }
 
 export async function updateFeaturedCreatorProfile(
@@ -1710,6 +1927,7 @@ export async function updateFeaturedCreatorProfile(
     primaryRole: string;
     categories: string[];
     isIllustrativeSample: boolean;
+    isVerified: boolean;
     mediaAssetId: string;
     imageUrl: string;
     portraitTone: 'gold' | 'cobalt' | 'ember' | 'stone';
@@ -1725,60 +1943,88 @@ export async function updateFeaturedCreatorProfile(
 ): Promise<PublicCreatorProfile | null> {
   const normalizedIsSample =
     typeof updates.isIllustrativeSample === 'boolean' ? updates.isIllustrativeSample : false;
+  const { isVerified: desiredVerified, ...recordUpdates } = updates;
+
   const repo = await getRepo();
+  let updated: PublicCreatorProfile | null = null;
   if (repo) {
-    return repo.updateFeaturedCreator(id, {
-      ...updates,
+    updated = await repo.updateFeaturedCreator(id, {
+      ...recordUpdates,
       isIllustrativeSample: normalizedIsSample,
+    });
+  } else {
+    updated = await enqueueMutation(async () => {
+      const db = readLocalDb();
+      const target = db.featured_creators.find((c) => c.id === id);
+      if (!target) return null;
+      if (updates.name) target.name = updates.name;
+      if (updates.primaryRole) target.primaryRole = updates.primaryRole;
+      if (updates.categories && updates.categories.length > 0) target.categories = updates.categories;
+      target.isIllustrativeSample = normalizedIsSample;
+      if (updates.mediaAssetId !== undefined) target.mediaAssetId = updates.mediaAssetId || undefined;
+      if (updates.imageUrl !== undefined) target.imageUrl = updates.imageUrl || undefined;
+      if (updates.portraitTone) target.portraitTone = updates.portraitTone;
+      if (updates.countryLabel !== undefined) target.countryLabel = updates.countryLabel;
+      if (updates.audienceStatsLabel !== undefined) target.audienceStatsLabel = updates.audienceStatsLabel;
+      if (updates.languagesLabel !== undefined) target.languagesLabel = updates.languagesLabel;
+      if (updates.previousCampaignsLabel !== undefined) {
+        target.previousCampaignsLabel = updates.previousCampaignsLabel;
+      }
+      if (updates.portfolioSummary !== undefined) target.portfolioSummary = updates.portfolioSummary;
+      if (updates.availableFormats && updates.availableFormats.length > 0) {
+        target.availableFormats = updates.availableFormats;
+      }
+      if (updates.safeguardingNote !== undefined) target.safeguardingNote = updates.safeguardingNote || undefined;
+      if (updates.disclaimer !== undefined) {
+        target.disclaimer = updates.disclaimer;
+      } else if (!normalizedIsSample && target.disclaimer.toLowerCase().includes('illustrative sample')) {
+        target.disclaimer =
+          'Featured creator profile managed by VYBZ NETWORK Admin. Collaboration inquiries reviewed individually.';
+      }
+      writeLocalDb(db);
+      return target;
     });
   }
 
-  return enqueueMutation(async () => {
-    const db = readLocalDb();
-    const target = db.featured_creators.find((c) => c.id === id);
-    if (!target) return null;
-    if (updates.name) target.name = updates.name;
-    if (updates.primaryRole) target.primaryRole = updates.primaryRole;
-    if (updates.categories && updates.categories.length > 0) target.categories = updates.categories;
-    target.isIllustrativeSample = normalizedIsSample;
-    if (updates.mediaAssetId !== undefined) target.mediaAssetId = updates.mediaAssetId || undefined;
-    if (updates.imageUrl !== undefined) target.imageUrl = updates.imageUrl || undefined;
-    if (updates.portraitTone) target.portraitTone = updates.portraitTone;
-    if (updates.countryLabel !== undefined) target.countryLabel = updates.countryLabel;
-    if (updates.audienceStatsLabel !== undefined) target.audienceStatsLabel = updates.audienceStatsLabel;
-    if (updates.languagesLabel !== undefined) target.languagesLabel = updates.languagesLabel;
-    if (updates.previousCampaignsLabel !== undefined) {
-      target.previousCampaignsLabel = updates.previousCampaignsLabel;
-    }
-    if (updates.portfolioSummary !== undefined) target.portfolioSummary = updates.portfolioSummary;
-    if (updates.availableFormats && updates.availableFormats.length > 0) {
-      target.availableFormats = updates.availableFormats;
-    }
-    if (updates.safeguardingNote !== undefined) target.safeguardingNote = updates.safeguardingNote || undefined;
-    if (updates.disclaimer !== undefined) {
-      target.disclaimer = updates.disclaimer;
-    } else if (!normalizedIsSample && target.disclaimer.toLowerCase().includes('illustrative sample')) {
-      target.disclaimer =
-        'Featured creator profile managed by VYBZ NETWORK Admin. Collaboration inquiries reviewed individually.';
-    }
-    writeLocalDb(db);
-    return target;
-  });
+  if (!updated) return null;
+  const community = await getCommunityState();
+  const prevMeta = community.profilesMeta[`fc:${id}`] || {};
+  const nextVerified =
+    typeof desiredVerified === 'boolean' ? desiredVerified : Boolean(prevMeta.isVerified);
+  if (typeof desiredVerified === 'boolean') {
+    community.profilesMeta[`fc:${id}`] = {
+      ...prevMeta,
+      isVerified: nextVerified,
+      verifiedAt: nextVerified ? prevMeta.verifiedAt || new Date().toISOString() : undefined,
+    };
+    await saveCommunityState(community);
+  }
+  return { ...updated, isVerified: nextVerified };
 }
 
 export async function deleteFeaturedCreatorProfile(id: string): Promise<boolean> {
   const repo = await getRepo();
+  let deleted = false;
   if (repo) {
-    return repo.deleteFeaturedCreator(id);
+    deleted = await repo.deleteFeaturedCreator(id);
+  } else {
+    deleted = await enqueueMutation(async () => {
+      const db = readLocalDb();
+      const before = db.featured_creators.length;
+      db.featured_creators = db.featured_creators.filter((c) => c.id !== id);
+      if (db.featured_creators.length === before) return false;
+      writeLocalDb(db);
+      return true;
+    });
   }
-  return enqueueMutation(async () => {
-    const db = readLocalDb();
-    const before = db.featured_creators.length;
-    db.featured_creators = db.featured_creators.filter((c) => c.id !== id);
-    if (db.featured_creators.length === before) return false;
-    writeLocalDb(db);
-    return true;
-  });
+  if (deleted) {
+    const community = await getCommunityState();
+    if (community.profilesMeta[`fc:${id}`]) {
+      delete community.profilesMeta[`fc:${id}`];
+      await saveCommunityState(community);
+    }
+  }
+  return deleted;
 }
 
 // ---------- SITE CONFIG, CATEGORIES, BANNERS & SECTION POSTS ----------
@@ -2413,16 +2659,28 @@ export async function deleteCreatorPost(postId: string): Promise<boolean> {
 
 export async function deleteCreatorAccount(creatorId: string): Promise<boolean> {
   const repo = await getRepo();
-  if (repo) return repo.deleteCreatorAccount(creatorId);
-  return enqueueMutation(async () => {
-    const db = readLocalDb();
-    const before = db.creator_accounts.length;
-    db.creator_accounts = db.creator_accounts.filter((c) => c.id !== creatorId);
-    if (db.creator_accounts.length === before) return false;
-    db.creator_posts = db.creator_posts.filter((p) => p.creatorId !== creatorId);
-    writeLocalDb(db);
-    return true;
-  });
+  let deleted = false;
+  if (repo) {
+    deleted = await repo.deleteCreatorAccount(creatorId);
+  } else {
+    deleted = await enqueueMutation(async () => {
+      const db = readLocalDb();
+      const before = db.creator_accounts.length;
+      db.creator_accounts = db.creator_accounts.filter((c) => c.id !== creatorId);
+      if (db.creator_accounts.length === before) return false;
+      db.creator_posts = db.creator_posts.filter((p) => p.creatorId !== creatorId);
+      writeLocalDb(db);
+      return true;
+    });
+  }
+  if (deleted) {
+    const community = await getCommunityState();
+    if (community.profilesMeta[creatorId]) {
+      delete community.profilesMeta[creatorId];
+      await saveCommunityState(community);
+    }
+  }
+  return deleted;
 }
 
 export async function deleteArtistAccount(artistId: string): Promise<boolean> {
@@ -2664,9 +2922,12 @@ export async function adminUpdateCreatorAccount(
     profileLinks?: string;
     payoutMethod?: string;
     payoutDetails?: string;
+    slideVerificationStatus?: SlideVerificationStatus;
+    verificationNote?: string;
   },
 ) {
   const repo = await getRepo();
+  let updatedRecord: CreatorAccountRecord | null = null;
   if (repo) {
     const patch: Record<string, unknown> = {};
     if (typeof updates.manualAdjustmentUsd === 'number' && Number.isFinite(updates.manualAdjustmentUsd)) {
@@ -2691,39 +2952,113 @@ export async function adminUpdateCreatorAccount(
     if (updates.profileLinks !== undefined) patch.profile_links = updates.profileLinks;
     if (updates.payoutMethod !== undefined) patch.payout_method = updates.payoutMethod;
     if (updates.payoutDetails !== undefined) patch.payout_details = updates.payoutDetails;
-    const updated = await repo.updateCreatorAccount(creatorId, patch);
-    return updated ? sanitizeCreatorProfile(updated) : null;
+    updatedRecord = await repo.updateCreatorAccount(creatorId, patch);
+  } else {
+    updatedRecord = await enqueueMutation(async () => {
+      const db = readLocalDb();
+      const creator = db.creator_accounts.find((c) => c.id === creatorId);
+      if (!creator) return null;
+      if (typeof updates.manualAdjustmentUsd === 'number' && Number.isFinite(updates.manualAdjustmentUsd)) {
+        creator.manualAdjustmentUsd = Number(updates.manualAdjustmentUsd.toFixed(2));
+      }
+      if (updates.accountStatus === 'active' || updates.accountStatus === 'suspended') {
+        creator.accountStatus = updates.accountStatus;
+      }
+      if (updates.adminDashboardNote !== undefined) {
+        creator.adminDashboardNote = updates.adminDashboardNote || undefined;
+      }
+      if (updates.stageName) creator.stageName = updates.stageName;
+      if (updates.fullName) creator.fullName = updates.fullName;
+      if (updates.email) creator.email = updates.email.toLowerCase();
+      if (updates.country !== undefined) creator.country = updates.country;
+      if (updates.city !== undefined) creator.city = updates.city;
+      if (updates.whatsapp !== undefined) creator.whatsapp = updates.whatsapp;
+      if (updates.bio !== undefined) creator.bio = updates.bio;
+      if (updates.platforms !== undefined) creator.platforms = updates.platforms;
+      if (updates.categories !== undefined) creator.categories = updates.categories;
+      if (updates.languages !== undefined) creator.languages = updates.languages;
+      if (updates.profileLinks !== undefined) creator.profileLinks = updates.profileLinks;
+      if (updates.payoutMethod !== undefined) creator.payoutMethod = updates.payoutMethod;
+      if (updates.payoutDetails !== undefined) creator.payoutDetails = updates.payoutDetails;
+      writeLocalDb(db);
+      return creator;
+    });
   }
 
-  return enqueueMutation(async () => {
-    const db = readLocalDb();
-    const creator = db.creator_accounts.find((c) => c.id === creatorId);
-    if (!creator) return null;
-    if (typeof updates.manualAdjustmentUsd === 'number' && Number.isFinite(updates.manualAdjustmentUsd)) {
-      creator.manualAdjustmentUsd = Number(updates.manualAdjustmentUsd.toFixed(2));
+  if (!updatedRecord) return null;
+
+  const community = await getCommunityState();
+  const prevMeta = community.profilesMeta[creatorId] || {};
+  let metaDirty = false;
+  const nextMeta = { ...prevMeta };
+
+  if (updates.bio !== undefined) {
+    nextMeta.bio = updates.bio;
+    metaDirty = true;
+  }
+  if (updates.slideVerificationStatus && ['pending', 'approved', 'rejected'].includes(updates.slideVerificationStatus)) {
+    nextMeta.slideVerificationStatus = updates.slideVerificationStatus;
+    nextMeta.isVerified = updates.slideVerificationStatus === 'approved';
+    nextMeta.verifiedAt =
+      updates.slideVerificationStatus === 'approved'
+        ? prevMeta.verifiedAt || new Date().toISOString()
+        : undefined;
+    metaDirty = true;
+  }
+  if (updates.verificationNote !== undefined) {
+    nextMeta.verificationNote = updates.verificationNote || undefined;
+    metaDirty = true;
+  }
+  if (metaDirty) {
+    community.profilesMeta[creatorId] = nextMeta;
+    await saveCommunityState(community);
+  }
+
+  return enrichCreatorProfile(
+    { ...updatedRecord, photoUrl: sanitizeCreatorProfile(updatedRecord).photoUrl },
+    community,
+  );
+}
+
+export async function adminReviewCreatorVerification(
+  creatorId: string,
+  decision: {
+    status: SlideVerificationStatus;
+    note?: string;
+  },
+) {
+  const db = await readDb();
+  const account = db.creator_accounts.find((c) => c.id === creatorId);
+  if (!account) return null;
+
+  // Approving a creator onto the slide also ensures account access is active.
+  let activeAccount = account;
+  if (decision.status === 'approved' && (account.accountStatus || 'active') === 'suspended') {
+    const reactivated = await adminUpdateCreatorAccount(creatorId, { accountStatus: 'active' });
+    if (reactivated) {
+      activeAccount = { ...account, accountStatus: 'active' };
     }
-    if (updates.accountStatus === 'active' || updates.accountStatus === 'suspended') {
-      creator.accountStatus = updates.accountStatus;
-    }
-    if (updates.adminDashboardNote !== undefined) {
-      creator.adminDashboardNote = updates.adminDashboardNote || undefined;
-    }
-    if (updates.stageName) creator.stageName = updates.stageName;
-    if (updates.fullName) creator.fullName = updates.fullName;
-    if (updates.email) creator.email = updates.email.toLowerCase();
-    if (updates.country !== undefined) creator.country = updates.country;
-    if (updates.city !== undefined) creator.city = updates.city;
-    if (updates.whatsapp !== undefined) creator.whatsapp = updates.whatsapp;
-    if (updates.bio !== undefined) creator.bio = updates.bio;
-    if (updates.platforms !== undefined) creator.platforms = updates.platforms;
-    if (updates.categories !== undefined) creator.categories = updates.categories;
-    if (updates.languages !== undefined) creator.languages = updates.languages;
-    if (updates.profileLinks !== undefined) creator.profileLinks = updates.profileLinks;
-    if (updates.payoutMethod !== undefined) creator.payoutMethod = updates.payoutMethod;
-    if (updates.payoutDetails !== undefined) creator.payoutDetails = updates.payoutDetails;
-    writeLocalDb(db);
-    return sanitizeCreatorProfile(creator);
-  });
+  }
+
+  const community = await getCommunityState();
+  const prevMeta = community.profilesMeta[creatorId] || {};
+  const isApproved = decision.status === 'approved';
+  community.profilesMeta[creatorId] = {
+    ...prevMeta,
+    handle: prevMeta.handle || normalizeHandle('', activeAccount.stageName || activeAccount.fullName, activeAccount.referenceId),
+    bio: prevMeta.bio !== undefined ? prevMeta.bio : activeAccount.bio,
+    photoUrl: prevMeta.photoUrl || sanitizeCreatorProfile(activeAccount).photoUrl,
+    slideVerificationStatus: decision.status,
+    isVerified: isApproved,
+    verifiedAt: isApproved ? prevMeta.verifiedAt || new Date().toISOString() : undefined,
+    verificationNote: decision.note !== undefined ? decision.note || undefined : prevMeta.verificationNote,
+  };
+  await saveCommunityState(community);
+
+  return enrichCreatorProfile(
+    { ...activeAccount, photoUrl: sanitizeCreatorProfile(activeAccount).photoUrl },
+    community,
+  );
 }
 
 export async function adminUpdateArtistAccount(
@@ -2878,12 +3213,22 @@ export async function reviewWithdrawalRequest(
 }
 
 export async function recordMonthlyPayoutForCreator(creatorId: string) {
-  const db = await readDb();
+  const [db, community, packagesState] = await Promise.all([
+    readDb(),
+    getCommunityState(),
+    getPackagesState(),
+  ]);
   const creator = db.creator_accounts.find((c) => c.id === creatorId);
   if (!creator) return null;
 
+  const pkg = resolveUserPackageSummary(packagesState, community, creator.id);
   const creatorPosts = db.creator_posts.filter((p) => p.creatorId === creatorId);
-  const balances = computeCreatorBalances(creator, creatorPosts, db.withdrawal_requests);
+  const balances = computeCreatorBalances(
+    creator,
+    creatorPosts,
+    db.withdrawal_requests,
+    pkg.platformFeePercent,
+  );
   const amountDue = balances.availableToWithdrawUsd;
   if (amountDue <= 0) {
     throw new Error('No available unpaid balance due for this creator.');
@@ -3103,13 +3448,21 @@ export async function createContactMessage(input: {
 // ---------- COMMUNITY (TIKTOK PROFILES, FOLLOW, CHAT), AFFILIATION & PASSWORD RESET ----------
 
 export async function getCommunityUsers(viewerId?: string, query?: string) {
-  const [db, community] = await Promise.all([readCommunityDb(), getCommunityState()]);
-  return buildCommunityUsersList(db, community, viewerId, query);
+  const [db, community, packagesState] = await Promise.all([
+    readCommunityDb(),
+    getCommunityState(),
+    getPackagesState(),
+  ]);
+  return buildCommunityUsersList(db, community, viewerId, query, packagesState);
 }
 
 export async function getCommunityUserProfile(targetId: string, viewerId?: string) {
-  const [db, community] = await Promise.all([readCommunityDb(), getCommunityState()]);
-  return buildCommunityUserDetail(db, community, targetId, viewerId);
+  const [db, community, packagesState] = await Promise.all([
+    readCommunityDb(),
+    getCommunityState(),
+    getPackagesState(),
+  ]);
+  return buildCommunityUserDetail(db, community, targetId, viewerId, packagesState);
 }
 
 export async function toggleCommunityFollow(followerId: string, targetId: string) {
@@ -3150,8 +3503,12 @@ export async function getUserMessageThreads(viewerId: string) {
 }
 
 export async function getUserThreadWithPeer(viewerId: string, peerId: string) {
-  const [db, community] = await Promise.all([readCommunityDb(), getCommunityState()]);
-  const detail = buildCommunityUserDetail(db, community, peerId, viewerId);
+  const [db, community, packagesState] = await Promise.all([
+    readCommunityDb(),
+    getCommunityState(),
+    getPackagesState(),
+  ]);
+  const detail = buildCommunityUserDetail(db, community, peerId, viewerId, packagesState);
   if (!detail) return null;
 
   let changed = false;
@@ -3180,7 +3537,7 @@ export async function getUserThreadWithPeer(viewerId: string, peerId: string) {
     await saveCommunityState(community);
   }
 
-  const chatAccess = getChatPairAccess(community, viewerId, peerId);
+  const chatAccess = getChatPairAccess(community, viewerId, peerId, packagesState);
   return { peer: detail.user, messages, chatAccess };
 }
 
@@ -3193,21 +3550,30 @@ export async function sendUserDirectMessage(senderId: string, recipientId: strin
     throw new Error('Message text cannot be empty.');
   }
 
-  const [db, community] = await Promise.all([readCommunityDb(), getCommunityState()]);
+  const [db, community, packagesState] = await Promise.all([
+    readCommunityDb(),
+    getCommunityState(),
+    getPackagesState(),
+  ]);
   const sender = findCommunityUserAccount(db, senderId);
   const recipient = findCommunityUserAccount(db, recipientId);
   if (!sender || !recipient) {
     throw new Error('Recipient account not found.');
   }
 
-  const chatAccess = getChatPairAccess(community, senderId, recipientId);
+  const chatAccess = getChatPairAccess(community, senderId, recipientId, packagesState);
   if (!chatAccess.allowed) {
     const err = new Error(
       chatAccess.status === 'pending_admin'
-        ? `Your chat membership payment ($${chatAccess.feeUsd.toFixed(2)}) for ${recipient.stageName} is pending Admin confirmation.`
-        : `${recipient.stageName} requires a $${chatAccess.feeUsd.toFixed(2)} Chat Membership fee paid through VYBZ Admin Escrow before messaging.`,
-    ) as Error & { statusCode?: number; chatAccess?: typeof chatAccess };
+        ? `Your package upgrade payment ($${chatAccess.feeUsd.toFixed(2)}) is awaiting Admin verification. Open Chat unlocks immediately after approval.`
+        : 'Direct 1-on-1 chat is closed on the Free tier. Choose a Paid Package to unlock open chat with all creators & artists and keep 100% earnings.',
+    ) as Error & {
+      statusCode?: number;
+      requiresPackageUpgrade?: boolean;
+      chatAccess?: typeof chatAccess;
+    };
     err.statusCode = 402;
+    err.requiresPackageUpgrade = true;
     err.chatAccess = chatAccess;
     throw err;
   }
@@ -3246,10 +3612,10 @@ export async function clearUserMessageThread(actorId: string, peerId: string) {
 }
 
 export async function getChatPaymentInfo(viewerId?: string, targetUserId?: string) {
-  const community = await getCommunityState();
-  const instructions = community.chatPaymentInstructions || DEFAULT_CHAT_PAYMENT_INSTRUCTIONS;
+  const [community, packagesState] = await Promise.all([getCommunityState(), getPackagesState()]);
+  const instructions = packagesState.paymentInstructions || community.chatPaymentInstructions || DEFAULT_CHAT_PAYMENT_INSTRUCTIONS;
   const pairAccess =
-    viewerId && targetUserId ? getChatPairAccess(community, viewerId, targetUserId) : null;
+    viewerId && targetUserId ? getChatPairAccess(community, viewerId, targetUserId, packagesState) : null;
   const myRequests = viewerId
     ? (community.chatUnlockRequests || []).filter((r) => r.requesterId === viewerId)
     : [];
@@ -3560,3 +3926,213 @@ export async function adminSetUserPassword(
     return true;
   });
 }
+
+// ---------- 4-TIER PACKAGES, 35% FEE CUT & OPEN CHAT MANAGEMENT ----------
+
+export async function getPublicPackagesData(viewerId?: string) {
+  const [packagesState, community] = await Promise.all([
+    getPackagesState(),
+    getCommunityState(),
+  ]);
+  return {
+    plans: packagesState.plans,
+    paymentInstructions: packagesState.paymentInstructions,
+    myPackage: viewerId ? resolveUserPackageSummary(packagesState, community, viewerId) : null,
+  };
+}
+
+export async function selectFreePackageForUser(userId: string) {
+  const [db, community, packagesState] = await Promise.all([
+    readCommunityDb(),
+    getCommunityState(),
+    getPackagesState(),
+  ]);
+  const account = findCommunityUserAccount(db, userId);
+  if (!account) {
+    throw new Error('Member account not found or suspended.');
+  }
+
+  const freePlan = packagesState.plans.find((p) => p.id === 'free');
+  if (!freePlan || !freePlan.isActive) {
+    throw new Error('The Free tier is currently disabled by Admin. Please choose a Paid package.');
+  }
+
+  const prevMeta = community.profilesMeta[userId] || {};
+  community.profilesMeta[userId] = {
+    ...prevMeta,
+    selectedPackageId: 'free',
+    packageActivatedAt: new Date().toISOString(),
+  };
+  await saveCommunityState(community);
+
+  return resolveUserPackageSummary(packagesState, community, userId);
+}
+
+export async function submitPackageUpgradeOrder(input: {
+  userId: string;
+  packageId: PackageTierId;
+  method: WithdrawalMethod;
+  paymentDetails: WithdrawalPaymentDetails;
+  transactionRef?: string;
+  payerNote?: string;
+}): Promise<PackageOrderRecord> {
+  const [db, community, packagesState] = await Promise.all([
+    readCommunityDb(),
+    getCommunityState(),
+    getPackagesState(),
+  ]);
+  const account = findCommunityUserAccount(db, input.userId);
+  if (!account) {
+    throw new Error('Member account not found or suspended.');
+  }
+
+  const plan = packagesState.plans.find((p) => p.id === input.packageId);
+  if (!plan || !plan.isActive || plan.id === 'free' || plan.priceUsd <= 0) {
+    throw new Error('Please choose a valid active Paid package.');
+  }
+
+  const alreadyPending = packagesState.orders.find(
+    (o) =>
+      o.userId === account.id &&
+      o.packageId === plan.id &&
+      o.status === 'pending_admin',
+  );
+  if (alreadyPending) {
+    throw new Error(
+      `You already have a pending upgrade payment (${alreadyPending.referenceId}) for ${plan.name} awaiting Admin confirmation.`,
+    );
+  }
+
+  const order: PackageOrderRecord = {
+    id: crypto.randomUUID(),
+    referenceId: makeRef('PKG'),
+    userId: account.id,
+    userRole: account.role,
+    userName: account.stageName,
+    userEmail: account.email,
+    packageId: plan.id,
+    packageName: plan.name,
+    amountUsd: plan.priceUsd,
+    method: input.method,
+    paymentDetails: input.paymentDetails,
+    transactionRef: input.transactionRef || undefined,
+    payerNote: input.payerNote || undefined,
+    status: 'pending_admin',
+    createdAt: new Date().toISOString(),
+  };
+
+  packagesState.orders.push(order);
+  if (packagesState.orders.length > 2000) {
+    packagesState.orders = packagesState.orders.slice(-2000);
+  }
+  await savePackagesState(packagesState);
+  return order;
+}
+
+export async function adminUpdatePackageConfig(input: {
+  plans?: Partial<PackagePlanRecord>[];
+  paymentInstructions?: string;
+}) {
+  const packagesState = await getPackagesState();
+  if (Array.isArray(input.plans) && input.plans.length > 0) {
+    const merged = packagesState.plans.map((existing) => {
+      const incoming = input.plans!.find((p) => p && p.id === existing.id);
+      return incoming ? { ...existing, ...incoming, id: existing.id } : existing;
+    });
+    packagesState.plans = normalizePackagePlans(merged);
+  }
+  if (typeof input.paymentInstructions === 'string') {
+    packagesState.paymentInstructions = input.paymentInstructions.trim() || packagesState.paymentInstructions;
+  }
+  await savePackagesState(packagesState);
+  return packagesState;
+}
+
+export async function adminReviewPackageOrder(
+  orderId: string,
+  decision: { status: PackageOrderStatus; adminNote?: string },
+) {
+  const packagesState = await getPackagesState();
+  const order = packagesState.orders.find((o) => o.id === orderId);
+  if (!order) return null;
+
+  order.status = decision.status;
+  if (decision.adminNote !== undefined) order.adminNote = decision.adminNote || undefined;
+  order.updatedAt = new Date().toISOString();
+  await savePackagesState(packagesState);
+
+  if (decision.status === 'approved') {
+    const community = await getCommunityState();
+    const prevMeta = community.profilesMeta[order.userId] || {};
+    community.profilesMeta[order.userId] = {
+      ...prevMeta,
+      selectedPackageId: order.packageId,
+      packageActivatedAt: new Date().toISOString(),
+      chatOverrideMode: prevMeta.chatOverrideMode === 'locked' ? 'auto' : prevMeta.chatOverrideMode,
+    };
+    await saveCommunityState(community);
+  }
+
+  return order;
+}
+
+export async function adminUpdateUserPackageControl(
+  role: 'creator' | 'artist',
+  userId: string,
+  updates: {
+    packageId?: PackageTierId | null;
+    chatOverrideMode?: PackageChatOverrideMode;
+    platformFeeOverridePercent?: number | null;
+  },
+) {
+  const [db, community, packagesState] = await Promise.all([
+    readDb(),
+    getCommunityState(),
+    getPackagesState(),
+  ]);
+  const exists =
+    role === 'creator'
+      ? db.creator_accounts.some((c) => c.id === userId)
+      : db.artist_accounts.some((a) => a.id === userId);
+  if (!exists) return null;
+
+  const prevMeta = community.profilesMeta[userId] || {};
+  const nextMeta = { ...prevMeta };
+
+  if (updates.packageId !== undefined) {
+    if (updates.packageId === null) {
+      delete nextMeta.selectedPackageId;
+      delete nextMeta.packageActivatedAt;
+    } else if (isValidPackageTierId(updates.packageId)) {
+      nextMeta.selectedPackageId = updates.packageId;
+      nextMeta.packageActivatedAt = new Date().toISOString();
+    }
+  }
+
+  if (
+    updates.chatOverrideMode === 'auto' ||
+    updates.chatOverrideMode === 'open' ||
+    updates.chatOverrideMode === 'locked'
+  ) {
+    nextMeta.chatOverrideMode = updates.chatOverrideMode;
+  }
+
+  if (updates.platformFeeOverridePercent !== undefined) {
+    if (updates.platformFeeOverridePercent === null) {
+      delete nextMeta.platformFeeOverridePercent;
+    } else if (
+      typeof updates.platformFeeOverridePercent === 'number' &&
+      Number.isFinite(updates.platformFeeOverridePercent) &&
+      updates.platformFeeOverridePercent >= 0 &&
+      updates.platformFeeOverridePercent <= 95
+    ) {
+      nextMeta.platformFeeOverridePercent = Number(updates.platformFeeOverridePercent.toFixed(2));
+    }
+  }
+
+  community.profilesMeta[userId] = nextMeta;
+  await saveCommunityState(community);
+
+  return resolveUserPackageSummary(packagesState, community, userId);
+}
+

@@ -8,11 +8,19 @@ import {
   CreatorAccountRecord,
   DatabaseSchema,
   DirectMessageRecord,
+  PackagesState,
+  PackageTierId,
   PasswordResetRecord,
   ReviewStatus,
+  SlideVerificationStatus,
+  UserPackageSummary,
   WithdrawalMethod,
   WithdrawalPaymentDetails,
 } from './dbTypes.js';
+import {
+  DEFAULT_PACKAGES_STATE,
+  resolveUserPackageSummary,
+} from './packages.js';
 import { cleanText } from './security.js';
 
 export const SETTING_KEY_COMMUNITY = 'vybz_community_state';
@@ -139,64 +147,64 @@ export function getChatPairAccess(
   community: CommunityState,
   viewerId: string | undefined,
   targetUserId: string,
+  packagesState: PackagesState = DEFAULT_PACKAGES_STATE,
 ): {
   allowed: boolean;
   status: 'unlocked' | 'payment_required' | 'pending_admin';
   feeUsd: number;
   instructions: string;
 } {
-  const instructions = community.chatPaymentInstructions || DEFAULT_CHAT_PAYMENT_INSTRUCTIONS;
+  const instructions = packagesState.paymentInstructions || community.chatPaymentInstructions || DEFAULT_CHAT_PAYMENT_INSTRUCTIONS;
   if (!viewerId || viewerId === targetUserId) {
     return { allowed: true, status: 'unlocked', feeUsd: 0, instructions };
   }
-  const targetSettings = getProfileChatSettings(community, targetUserId);
-  const viewerSettings = getProfileChatSettings(community, viewerId);
 
-  const requests = Array.isArray(community.chatUnlockRequests) ? community.chatUnlockRequests : [];
-  const hasApprovedUnlock = requests.some(
-    (r) =>
-      r.status === 'approved' &&
-      ((r.requesterId === viewerId && r.targetUserId === targetUserId) ||
-        (r.requesterId === targetUserId && r.targetUserId === viewerId)),
-  );
-  if (hasApprovedUnlock) {
-    return { allowed: true, status: 'unlocked', feeUsd: targetSettings.chatFeeUsd, instructions };
-  }
-
-  // If viewer already paid or target is free, allow unless target requires paid membership from viewer.
-  // Also allow target to initiate or reply freely if viewer doesn't have paid gate, or if target is free.
-  if (targetSettings.chatAccessMode !== 'paid' || targetSettings.chatFeeUsd <= 0) {
+  const viewerPkg = resolveUserPackageSummary(packagesState, community, viewerId);
+  if (viewerPkg.chatEnabled) {
     return { allowed: true, status: 'unlocked', feeUsd: 0, instructions };
   }
 
-  const hasPendingFromViewer = requests.some(
-    (r) =>
-      r.status === 'pending_admin' &&
-      r.requesterId === viewerId &&
-      r.targetUserId === targetUserId,
-  );
-  if (hasPendingFromViewer) {
-    return { allowed: false, status: 'pending_admin', feeUsd: targetSettings.chatFeeUsd, instructions };
+  if (viewerPkg.pendingOrder) {
+    return {
+      allowed: false,
+      status: 'pending_admin',
+      feeUsd: viewerPkg.pendingOrder.amountUsd,
+      instructions,
+    };
   }
 
-  // Edge case: if target already sent a message to viewer first, treat conversation as open unless viewer hasn't unlocked
-  const targetInitiated = community.messages.some(
-    (m) => m.senderId === targetUserId && m.recipientId === viewerId,
+  const paidPlans = packagesState.plans.filter(
+    (p) => p.isActive && p.id !== 'free' && p.chatEnabled && p.priceUsd > 0,
   );
-  if (targetInitiated && viewerSettings.chatAccessMode === 'free') {
-    return { allowed: true, status: 'unlocked', feeUsd: 0, instructions };
-  }
+  const lowestPaidPrice =
+    paidPlans.length > 0 ? Math.min(...paidPlans.map((p) => p.priceUsd)) : 15;
 
-  return { allowed: false, status: 'payment_required', feeUsd: targetSettings.chatFeeUsd, instructions };
+  return {
+    allowed: false,
+    status: 'payment_required',
+    feeUsd: lowestPaidPrice,
+    instructions,
+  };
 }
 
 export function enrichCreatorProfile(
   creator: CreatorAccountRecord,
   community: CommunityState,
+  packagesState: PackagesState = DEFAULT_PACKAGES_STATE,
 ) {
   const meta = community.profilesMeta[creator.id] || {};
   const chat = getProfileChatSettings(community, creator.id);
   const handle = normalizeHandle(meta.handle || '', creator.stageName || creator.fullName, creator.referenceId);
+  const slideVerificationStatus: SlideVerificationStatus = meta.slideVerificationStatus || 'pending';
+  const isVerified =
+    slideVerificationStatus === 'approved' &&
+    meta.isVerified !== false &&
+    (creator.accountStatus || 'active') !== 'suspended';
+  const packageSummary: UserPackageSummary = resolveUserPackageSummary(
+    packagesState,
+    community,
+    creator.id,
+  );
   return {
     id: creator.id,
     referenceId: creator.referenceId,
@@ -218,7 +226,7 @@ export function enrichCreatorProfile(
     photoUrl: meta.photoUrl || creator.photoUrl,
     handle,
     referralCode: getReferralCodeForUser(creator.referenceId),
-    chatAccessMode: chat.chatAccessMode,
+    chatAccessMode: packageSummary.chatEnabled ? ('free' as ChatAccessMode) : chat.chatAccessMode,
     chatFeeUsd: chat.chatFeeUsd,
     chatPayoutMethod: chat.chatPayoutMethod,
     chatPayoutDetails: chat.chatPayoutDetails,
@@ -226,6 +234,11 @@ export function enrichCreatorProfile(
     manualAdjustmentUsd: creator.manualAdjustmentUsd || 0,
     accountStatus: creator.accountStatus || 'active',
     adminDashboardNote: creator.adminDashboardNote,
+    slideVerificationStatus,
+    isVerified,
+    verifiedAt: meta.verifiedAt,
+    verificationNote: meta.verificationNote,
+    packageSummary,
     createdAt: creator.createdAt,
   };
 }
@@ -233,10 +246,16 @@ export function enrichCreatorProfile(
 export function enrichArtistProfile(
   artist: ArtistAccountRecord,
   community: CommunityState,
+  packagesState: PackagesState = DEFAULT_PACKAGES_STATE,
 ) {
   const meta = community.profilesMeta[artist.id] || {};
   const chat = getProfileChatSettings(community, artist.id);
   const handle = normalizeHandle(meta.handle || '', artist.stageName || artist.artistName, artist.referenceId);
+  const packageSummary: UserPackageSummary = resolveUserPackageSummary(
+    packagesState,
+    community,
+    artist.id,
+  );
   return {
     id: artist.id,
     referenceId: artist.referenceId,
@@ -250,12 +269,13 @@ export function enrichArtistProfile(
     bio: meta.bio || '',
     handle,
     referralCode: getReferralCodeForUser(artist.referenceId),
-    chatAccessMode: chat.chatAccessMode,
+    chatAccessMode: packageSummary.chatEnabled ? ('free' as ChatAccessMode) : chat.chatAccessMode,
     chatFeeUsd: chat.chatFeeUsd,
     chatPayoutMethod: chat.chatPayoutMethod,
     chatPayoutDetails: chat.chatPayoutDetails,
     accountStatus: artist.accountStatus || 'active',
     adminDashboardNote: artist.adminDashboardNote,
+    packageSummary,
     createdAt: artist.createdAt,
   };
 }
@@ -280,6 +300,11 @@ export interface CommunityUserSummaryDto {
   chatAccessMode: ChatAccessMode;
   chatFeeUsd: number;
   chatUnlockStatus?: 'unlocked' | 'payment_required' | 'pending_admin';
+  chatEnabled?: boolean;
+  packageId?: PackageTierId | null;
+  packageName?: string;
+  isPaidPackage?: boolean;
+  isVerified?: boolean;
   createdAt: string;
 }
 
@@ -288,6 +313,7 @@ export function buildCommunityUsersList(
   community: CommunityState,
   viewerId?: string,
   searchQuery?: string,
+  packagesState: PackagesState = DEFAULT_PACKAGES_STATE,
 ): CommunityUserSummaryDto[] {
   const q = (searchQuery || '').trim().toLowerCase();
   const followsByTarget = new Map<string, number>();
@@ -306,10 +332,10 @@ export function buildCommunityUsersList(
 
   for (const c of db.creator_accounts) {
     if ((c.accountStatus || 'active') === 'suspended') continue;
-    const enriched = enrichCreatorProfile(c, community);
+    const enriched = enrichCreatorProfile(c, community, packagesState);
     const approvedPosts = db.creator_posts.filter((p) => p.creatorId === c.id && p.status === 'approved');
     const totalViews = approvedPosts.reduce((acc, p) => acc + computeLiveViewsGeneric(p), 0);
-    const pairAccess = getChatPairAccess(community, viewerId, c.id);
+    const pairAccess = getChatPairAccess(community, viewerId, c.id, packagesState);
     users.push({
       id: c.id,
       role: 'creator',
@@ -326,19 +352,24 @@ export function buildCommunityUsersList(
       postsCount: approvedPosts.length,
       isFollowing: viewerFollowSet.has(c.id),
       referralCode: enriched.referralCode,
-      chatAccessMode: enriched.chatAccessMode,
-      chatFeeUsd: enriched.chatFeeUsd,
+      chatAccessMode: pairAccess.allowed ? 'free' : 'paid',
+      chatFeeUsd: pairAccess.feeUsd,
       chatUnlockStatus: viewerId ? pairAccess.status : undefined,
+      chatEnabled: enriched.packageSummary.chatEnabled,
+      packageId: enriched.packageSummary.packageId,
+      packageName: enriched.packageSummary.packageName,
+      isPaidPackage: enriched.packageSummary.isPaidPackage,
+      isVerified: enriched.isVerified,
       createdAt: c.createdAt,
     });
   }
 
   for (const a of db.artist_accounts) {
     if ((a.accountStatus || 'active') === 'suspended') continue;
-    const enriched = enrichArtistProfile(a, community);
+    const enriched = enrichArtistProfile(a, community, packagesState);
     const approvedSubs = db.artist_submissions.filter((s) => s.artistId === a.id && s.status === 'approved');
     const totalViews = approvedSubs.reduce((acc, s) => acc + computeLiveViewsGeneric(s), 0);
-    const pairAccess = getChatPairAccess(community, viewerId, a.id);
+    const pairAccess = getChatPairAccess(community, viewerId, a.id, packagesState);
     users.push({
       id: a.id,
       role: 'artist',
@@ -355,9 +386,14 @@ export function buildCommunityUsersList(
       postsCount: approvedSubs.length,
       isFollowing: viewerFollowSet.has(a.id),
       referralCode: enriched.referralCode,
-      chatAccessMode: enriched.chatAccessMode,
-      chatFeeUsd: enriched.chatFeeUsd,
+      chatAccessMode: pairAccess.allowed ? 'free' : 'paid',
+      chatFeeUsd: pairAccess.feeUsd,
       chatUnlockStatus: viewerId ? pairAccess.status : undefined,
+      chatEnabled: enriched.packageSummary.chatEnabled,
+      packageId: enriched.packageSummary.packageId,
+      packageName: enriched.packageSummary.packageName,
+      isPaidPackage: enriched.packageSummary.isPaidPackage,
+      isVerified: false,
       createdAt: a.createdAt,
     });
   }
@@ -384,8 +420,9 @@ export function buildCommunityUserDetail(
   community: CommunityState,
   targetId: string,
   viewerId?: string,
+  packagesState: PackagesState = DEFAULT_PACKAGES_STATE,
 ) {
-  const all = buildCommunityUsersList(db, community, viewerId);
+  const all = buildCommunityUsersList(db, community, viewerId, undefined, packagesState);
   const user = all.find((u) => u.id === targetId);
   if (!user) return null;
 

@@ -12,6 +12,60 @@ export type RoutePath =
   | `/posts/${string}`;
 
 export type ReviewStatus = 'pending_review' | 'approved' | 'rejected';
+export type SlideVerificationStatus = 'pending' | 'approved' | 'rejected';
+export type PackageTierId = 'free' | 'starter' | 'growth' | 'vip';
+export type PackageChatOverrideMode = 'auto' | 'open' | 'locked';
+export type PackageOrderStatus = 'pending_admin' | 'approved' | 'declined';
+
+export interface PackagePlanItem {
+  id: PackageTierId;
+  name: string;
+  tagline: string;
+  badge?: string;
+  priceUsd: number;
+  platformFeePercent: number;
+  chatEnabled: boolean;
+  accentTone: 'slate' | 'cyan' | 'crimson' | 'gold';
+  features: string[];
+  isPopular?: boolean;
+  isActive: boolean;
+  sortOrder: number;
+}
+
+export interface PackageOrderItem {
+  id: string;
+  referenceId: string;
+  userId: string;
+  userRole: 'creator' | 'artist';
+  userName: string;
+  userEmail: string;
+  packageId: PackageTierId;
+  packageName: string;
+  amountUsd: number;
+  method: WithdrawalMethod;
+  paymentDetails: WithdrawalPaymentDetails;
+  transactionRef?: string;
+  payerNote?: string;
+  status: PackageOrderStatus;
+  adminNote?: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface UserPackageSummary {
+  hasSelectedPackage: boolean;
+  packageId: PackageTierId | null;
+  packageName: string;
+  priceUsd: number;
+  isPaidPackage: boolean;
+  platformFeePercent: number;
+  platformFeeOverridePercent?: number | null;
+  creatorSharePercent: number;
+  chatEnabled: boolean;
+  chatOverrideMode: PackageChatOverrideMode;
+  activatedAt?: string;
+  pendingOrder?: PackageOrderItem | null;
+}
 
 export interface PublicCreatorProfile {
   id: string;
@@ -20,6 +74,8 @@ export interface PublicCreatorProfile {
   primaryRole: string;
   categories: string[];
   isIllustrativeSample: boolean;
+  isVerified?: boolean;
+  sourceCreatorId?: string;
   imageUrl?: string;
   portraitTone: 'gold' | 'cobalt' | 'ember' | 'stone';
   countryLabel: string;
@@ -107,6 +163,11 @@ export interface CreatorProfile {
   manualAdjustmentUsd: number;
   accountStatus: 'active' | 'suspended';
   adminDashboardNote?: string;
+  slideVerificationStatus?: SlideVerificationStatus;
+  isVerified?: boolean;
+  verifiedAt?: string;
+  verificationNote?: string;
+  packageSummary?: UserPackageSummary;
   createdAt: string;
 }
 
@@ -158,6 +219,9 @@ export interface CreatorDashboardData {
     approvedPosts: number;
     pendingPosts: number;
     totalLiveViews: number;
+    grossBeforeFeeUsd?: number;
+    platformFeePercent?: number;
+    platformFeeUsd?: number;
     grossEarningsUsd: number;
     manualAdjustmentUsd: number;
     paidOutUsd: number;
@@ -189,6 +253,7 @@ export interface ArtistProfile {
   chatPayoutDetails?: string;
   accountStatus: 'active' | 'suspended';
   adminDashboardNote?: string;
+  packageSummary?: UserPackageSummary;
   createdAt: string;
 }
 
@@ -420,6 +485,11 @@ export interface CommunityUserSummary {
   chatAccessMode: 'free' | 'paid';
   chatFeeUsd: number;
   chatUnlockStatus?: 'unlocked' | 'payment_required' | 'pending_admin';
+  chatEnabled?: boolean;
+  packageId?: PackageTierId | null;
+  packageName?: string;
+  isPaidPackage?: boolean;
+  isVerified?: boolean;
   createdAt: string;
 }
 

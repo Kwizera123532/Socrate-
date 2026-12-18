@@ -9,6 +9,7 @@ import {
 import { AFRICAN_COUNTRIES, DEFAULT_SITE_CONFIG } from '../content/platformContent';
 import { EditorialImage } from '../components/EditorialImage';
 import { FormStatusBanner } from '../components/FormStatusBanner';
+import { VerifiedBadge } from '../components/VerifiedBadge';
 
 interface FeaturedCreatorsPageProps {
   onNavigate: (path: RoutePath) => void;
@@ -300,7 +301,13 @@ export function FeaturedCreatorsPage({
                         className="w-full h-full object-cover"
                         fallbackTitle={creator.name}
                         fallbackSubtitle={creator.primaryRole}
-                        badgeLabel={creator.isIllustrativeSample ? 'ILLUSTRATIVE SAMPLE' : 'FEATURED CREATOR'}
+                        badgeLabel={
+                          creator.isIllustrativeSample
+                            ? 'ILLUSTRATIVE SAMPLE'
+                            : creator.isVerified
+                              ? 'VERIFIED CREATOR'
+                              : 'FEATURED CREATOR'
+                        }
                         tone={creator.portraitTone}
                       />
                     </div>
@@ -308,10 +315,13 @@ export function FeaturedCreatorsPage({
                       <p className="text-xs font-medium text-[#1447E6]">
                         {creator.isIllustrativeSample
                           ? 'Sample Profile · Illustrative Only'
-                          : creator.categories?.[0] || 'Featured Creator'}
+                          : creator.isVerified
+                            ? `${creator.categories?.[0] || 'Creator'} · Verified`
+                            : creator.categories?.[0] || 'Featured Creator'}
                       </p>
-                      <h3 className="mt-1.5 font-display text-xl font-bold text-[#111215]">
-                        {creator.name}
+                      <h3 className="mt-1.5 font-display text-xl font-bold text-[#111215] flex items-center gap-1.5">
+                        <span className="truncate">{creator.name}</span>
+                        {creator.isVerified && <VerifiedBadge size="md" />}
                       </h3>
                       <p className="mt-1 text-xs font-medium text-[#111215]/75">
                         {creator.primaryRole}
@@ -365,8 +375,12 @@ export function FeaturedCreatorsPage({
                     ? 'Illustrative Sample Profile'
                     : selectedProfile.primaryRole}
                 </p>
-                <h2 id="profile-modal-title" className="font-display text-xl font-bold">
-                  {selectedProfile.name}
+                <h2
+                  id="profile-modal-title"
+                  className="font-display text-xl font-bold inline-flex items-center gap-1.5"
+                >
+                  <span>{selectedProfile.name}</span>
+                  {selectedProfile.isVerified && <VerifiedBadge size="md" showLabel />}
                 </h2>
               </div>
               <button
@@ -469,8 +483,12 @@ export function FeaturedCreatorsPage({
             <div className="flex items-center justify-between px-6 py-4 border-b border-black/10 sticky top-0 bg-white z-10">
               <div>
                 <p className="text-xs font-semibold text-[#1447E6]">Manual Review Request</p>
-                <h2 id="collab-modal-title" className="font-display text-lg font-bold">
-                  Request Collaboration — {bookingCreator.name}
+                <h2
+                  id="collab-modal-title"
+                  className="font-display text-lg font-bold inline-flex items-center gap-1.5"
+                >
+                  <span>Request Collaboration — {bookingCreator.name}</span>
+                  {bookingCreator.isVerified && <VerifiedBadge size="md" />}
                 </h2>
               </div>
               <button

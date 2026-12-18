@@ -10,6 +10,7 @@ import {
 } from '../types/platform';
 import { EditorialImage } from '../components/EditorialImage';
 import { SectionPostsStrip } from '../components/SectionPostsStrip';
+import { VerifiedBadge } from '../components/VerifiedBadge';
 
 interface HomePageProps {
   onNavigate: (path: RoutePath) => void;
@@ -332,6 +333,29 @@ export function HomePage({
         </div>
 
         {/* Continuous Right-to-Left Sliding Marquee Track */}
+        {sampleCreators.length === 0 ? (
+          <div className="relative max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mt-9">
+            <div className="rounded-2xl border border-white/15 bg-[#0B0D13] p-8 sm:p-10 text-center space-y-3">
+              <p className="text-xs font-bold text-[#25F4EE]">Verified Creator Showcase</p>
+              <h3 className="font-display text-xl sm:text-2xl font-bold text-white">
+                Creator Spotlight Is Open for Applications
+              </h3>
+              <p className="text-sm text-white/70 max-w-xl mx-auto">
+                Register a VYBZ creator account to submit your profile. Admin-verified creators earn a Blue Tick badge and go live here automatically.
+              </p>
+              <div className="pt-2">
+                <button
+                  type="button"
+                  onClick={() => onNavigate('/creator-network')}
+                  className="inline-flex items-center gap-2 rounded-lg bg-[#25F4EE] px-5 py-2.5 text-xs font-extrabold text-black hover:bg-[#52F7F2]"
+                >
+                  <span>Join Creator Network</span>
+                  <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : (
         <div className="vybz-marquee-viewport relative mt-9 overflow-hidden py-4">
           {/* Smooth Left & Right Stage Edge Fade */}
           <div
@@ -389,7 +413,13 @@ export function HomePage({
                             className="w-full h-full object-cover group-hover:scale-[1.04] transition-transform duration-500"
                             fallbackTitle={creator.name}
                             fallbackSubtitle={creator.primaryRole}
-                            badgeLabel={creator.isIllustrativeSample ? 'ILLUSTRATIVE SAMPLE' : 'FEATURED CREATOR'}
+                            badgeLabel={
+                              creator.isIllustrativeSample
+                                ? 'ILLUSTRATIVE SAMPLE'
+                                : creator.isVerified
+                                  ? 'VERIFIED CREATOR'
+                                  : 'FEATURED CREATOR'
+                            }
                             tone={creator.portraitTone}
                           />
                           <div
@@ -402,12 +432,15 @@ export function HomePage({
                           <p className={`text-xs font-semibold tracking-wide ${accentText}`}>
                             {creator.isIllustrativeSample
                               ? 'Sample Profile'
-                              : creator.categories?.[0] || 'Featured Creator'}
+                              : creator.isVerified
+                                ? `${creator.categories?.[0] || 'Creator'} · Verified`
+                                : creator.categories?.[0] || 'Featured Creator'}
                           </p>
-                          <h3 className="mt-1 font-display text-lg font-bold text-white group-hover:text-[#25F4EE] transition-colors">
-                            {creator.name}
+                          <h3 className="mt-1 font-display text-lg font-bold text-white group-hover:text-[#25F4EE] transition-colors flex items-center gap-1.5 min-w-0">
+                            <span className="truncate">{creator.name}</span>
+                            {creator.isVerified && <VerifiedBadge size="md" />}
                           </h3>
-                          <p className="mt-0.5 text-xs text-white/65">{creator.primaryRole}</p>
+                          <p className="mt-0.5 text-xs text-white/65 truncate">{creator.primaryRole}</p>
                         </div>
                       </div>
                     </button>
@@ -417,6 +450,7 @@ export function HomePage({
             ))}
           </div>
         </div>
+        )}
       </section>
 
       {/* OFFICIAL VYBZ BRAND SHOWCASE (BELOW FEATURED SLIDES) */}

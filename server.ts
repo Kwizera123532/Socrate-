@@ -5,9 +5,13 @@ import path from 'node:path';
 import fs from 'node:fs';
 import {
   UPLOAD_DIR,
+  adminReviewCreatorVerification,
+  adminReviewPackageOrder,
   adminSetUserPassword,
   adminUpdateArtistAccount,
   adminUpdateCreatorAccount,
+  adminUpdatePackageConfig,
+  adminUpdateUserPackageControl,
   authenticateArtist,
   authenticateCreator,
   changeAdminPasscode,
@@ -48,6 +52,7 @@ import {
   getCreatorDashboardData,
   getPersistenceDiagnostics,
   getPublicFeaturedCreators,
+  getPublicPackagesData,
   getPublicPostBySlugOrId,
   getPublicSiteContent,
   getUserAffiliationDashboard,
@@ -66,8 +71,10 @@ import {
   reviewInquiryRecord,
   reviewWithdrawalRequest,
   saveUploadedMedia,
+  selectFreePackageForUser,
   sendUserDirectMessage,
   submitChatUnlockPayment,
+  submitPackageUpgradeOrder,
   toggleCommunityFollow,
   updateAdminSectionPost,
   updateArtistProfile,
@@ -83,10 +90,14 @@ import {
   verifyAdminPasscode,
   ChatAccessMode,
   ChatUnlockStatus,
+  PackageChatOverrideMode,
+  PackageOrderStatus,
+  PackageTierId,
   PostPublishStatus,
   ReviewStatus,
   SectionTarget,
   SiteContentConfig,
+  SlideVerificationStatus,
   WithdrawalMethod,
   WithdrawalPaymentDetails,
   WithdrawalStatus,
@@ -529,6 +540,11 @@ async function createServer() {
         message: 'Post submitted to Admin for review (15 minutes to 24 hours). Live counts & earnings start once approved.',
       });
     } catch (err) {
+      const e = err as Error & { statusCode?: number; requiresPackage?: boolean };
+      if (e.statusCode === 402 || e.requiresPackage) {
+        res.status(402).json({ error: e.message, requiresPackage: true });
+        return;
+      }
       res.status(400).json({ error: err instanceof Error ? err.message : 'Could not submit creator post.' });
     }
   });
@@ -765,6 +781,11 @@ async function createServer() {
           'Link sent directly to Admin. Review takes 15 minutes up to 24 hours. Live counts start immediately after Admin approval.',
       });
     } catch (err) {
+      const e = err as Error & { statusCode?: number; requiresPackage?: boolean };
+      if (e.statusCode === 402 || e.requiresPackage) {
+        res.status(402).json({ error: e.message, requiresPackage: true });
+        return;
+      }
       res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to submit link.' });
     }
   });
@@ -835,6 +856,7 @@ async function createServer() {
 
   app.get('/api/community/users', async (req: Request, res: Response, next: NextFunction) => {
     try {
+      res.setHeader('Cache-Control', 'no-store');
       const viewerId = getOptionalViewerId(req);
       const q = cleanText(req.query.q, 80);
       const users = await getCommunityUsers(viewerId, q);
@@ -846,6 +868,7 @@ async function createServer() {
 
   app.get('/api/community/users/:id', async (req: Request, res: Response, next: NextFunction) => {
     try {
+      res.setHeader('Cache-Control', 'no-store');
       const viewerId = getOptionalViewerId(req);
       const detail = await getCommunityUserProfile(String(req.params.id || ''), viewerId);
       if (!detail) {
@@ -896,16 +919,88 @@ async function createServer() {
       const message = await sendUserDirectMessage(req.auth!.sub, recipientId, text);
       res.status(201).json({ ok: true, message });
     } catch (err) {
-      const e = err as Error & { statusCode?: number; chatAccess?: unknown };
+      const e = err as Error & {
+        statusCode?: number;
+        requiresPackageUpgrade?: boolean;
+        chatAccess?: unknown;
+      };
       if (e.statusCode === 402) {
         res.status(402).json({
           error: e.message,
           requiresPayment: true,
+          requiresPackageUpgrade: Boolean(e.requiresPackageUpgrade ?? true),
           chatAccess: e.chatAccess,
         });
         return;
       }
       res.status(400).json({ error: e instanceof Error ? e.message : 'Unable to send message.' });
+    }
+  });
+
+  // ==================== 4-TIER PACKAGES & ESCROW UPGRADES ====================
+
+  app.get('/api/packages', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store');
+      const viewerId = getOptionalViewerId(req);
+      const data = await getPublicPackagesData(viewerId);
+      res.json(data);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/account/package/select-free', requireAuth(['creator', 'artist']), async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const summary = await selectFreePackageForUser(req.auth!.sub);
+      res.json({
+        ok: true,
+        packageSummary: summary,
+        message: `Free package active (${summary.platformFeePercent}% platform fee applies per payout; chat remains locked until upgrade).`,
+      });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to activate Free package.' });
+    }
+  });
+
+  app.post('/api/account/package/purchase', requireAuth(['creator', 'artist']), async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const packageId = cleanText(req.body?.packageId, 30) as PackageTierId;
+      const method = cleanText(req.body?.method, 30) as WithdrawalMethod;
+      const transactionRef = cleanText(req.body?.transactionRef, 120);
+      const payerNote = cleanText(req.body?.payerNote, 400);
+      const rawDetails = (req.body?.paymentDetails || {}) as Record<string, unknown>;
+
+      if (!['starter', 'growth', 'vip'].includes(packageId)) {
+        res.status(400).json({ error: 'Select one of the Paid packages (Starter, Growth, or VIP).' });
+        return;
+      }
+      if (!['mpesa', 'wire_transfer', 'paypal'].includes(method)) {
+        res.status(400).json({ error: 'Select M-Pesa, Wire Transfer, or PayPal.' });
+        return;
+      }
+      const validated = validateWithdrawalPaymentDetails(method, rawDetails);
+      if (validated.error || !validated.details) {
+        res.status(400).json({ error: validated.error || 'Please provide payment sender details.' });
+        return;
+      }
+
+      const order = await submitPackageUpgradeOrder({
+        userId: req.auth!.sub,
+        packageId,
+        method,
+        paymentDetails: validated.details,
+        transactionRef,
+        payerNote,
+      });
+
+      res.status(201).json({
+        ok: true,
+        order,
+        message: `Package order (${order.referenceId}) sent to VYBZ Admin for verification. 100% payouts & Open Chat activate right after approval!`,
+      });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to submit package order.' });
     }
   });
 
@@ -1844,6 +1939,8 @@ async function createServer() {
         `${name || 'Creator'} showcase profile on VYBZ NETWORK.`;
       const availableFormats = cleanTextArray(req.body?.availableFormats, 8, 120);
       const isIllustrativeSample = Boolean(req.body?.isIllustrativeSample);
+      const isVerified =
+        typeof req.body?.isVerified === 'boolean' ? req.body.isVerified : !isIllustrativeSample;
       const countryLabel = cleanText(req.body?.countryLabel, 160) || undefined;
       const audienceStatsLabel = cleanText(req.body?.audienceStatsLabel, 200) || undefined;
       const languagesLabel = cleanText(req.body?.languagesLabel, 160) || undefined;
@@ -1862,6 +1959,7 @@ async function createServer() {
         primaryRole,
         categories: categories.length > 0 ? categories : [primaryRole.split('/')[0].trim() || 'Entertainment'],
         isIllustrativeSample,
+        isVerified,
         mediaAssetId,
         imageUrl: imageUrl || undefined,
         portraitTone: ['gold', 'cobalt', 'ember', 'stone'].includes(portraitTone) ? portraitTone : 'gold',
@@ -1892,6 +1990,9 @@ async function createServer() {
       }
       updates.isIllustrativeSample =
         typeof req.body?.isIllustrativeSample === 'boolean' ? req.body.isIllustrativeSample : false;
+      if (typeof req.body?.isVerified === 'boolean') {
+        updates.isVerified = req.body.isVerified;
+      }
       if (typeof req.body?.mediaAssetId === 'string') updates.mediaAssetId = cleanText(req.body.mediaAssetId, 80);
       if (typeof req.body?.imageUrl === 'string') {
         const imageUrl = cleanText(req.body.imageUrl, 2000);
@@ -2282,11 +2383,48 @@ async function createServer() {
       if (typeof req.body?.payoutDetails === 'string') {
         updates.payoutDetails = cleanText(req.body.payoutDetails, 160);
       }
+      if (
+        typeof req.body?.slideVerificationStatus === 'string' &&
+        ['pending', 'approved', 'rejected'].includes(req.body.slideVerificationStatus)
+      ) {
+        updates.slideVerificationStatus = req.body.slideVerificationStatus;
+      }
+      if (typeof req.body?.verificationNote === 'string') {
+        updates.verificationNote = cleanText(req.body.verificationNote, 400);
+      }
       const updated = await adminUpdateCreatorAccount(id, updates);
       if (!updated) {
         res.status(404).json({ error: 'Creator account not found.' });
         return;
       }
+      res.json({ ok: true, creator: updated });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.patch('/api/admin/creators/:id/verification', requireAuth(['admin']), async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    try {
+      const id = String(req.params.id || '');
+      const status = cleanText(req.body?.status, 30) as SlideVerificationStatus;
+      if (!['pending', 'approved', 'rejected'].includes(status)) {
+        res.status(400).json({ error: 'Invalid verification status. Use pending, approved, or rejected.' });
+        return;
+      }
+      const note = typeof req.body?.note === 'string' ? cleanText(req.body.note, 400) : undefined;
+      const updated = await adminReviewCreatorVerification(id, { status, note });
+      if (!updated) {
+        res.status(404).json({ error: 'Creator account not found.' });
+        return;
+      }
+      await logSecurityEvent({
+        eventType: 'creator_verification_updated',
+        actorRole: 'admin',
+        actorId: req.auth?.sub,
+        ipAddress: getClientIp(req),
+        path: req.path,
+        details: { creatorId: id, status, stageName: updated.stageName, isVerified: updated.isVerified },
+      });
       res.json({ ok: true, creator: updated });
     } catch (err) {
       next(err);
@@ -2435,6 +2573,116 @@ async function createServer() {
       const instructions = cleanText(req.body?.instructions, 1000);
       const saved = await updateChatPaymentInstructions(instructions);
       res.json({ ok: true, instructions: saved });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.patch('/api/admin/packages', requireAuth(['admin']), async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    try {
+      const plans = Array.isArray(req.body?.plans) ? req.body.plans : undefined;
+      const paymentInstructions =
+        typeof req.body?.paymentInstructions === 'string'
+          ? cleanText(req.body.paymentInstructions, 1200)
+          : undefined;
+      const updated = await adminUpdatePackageConfig({ plans, paymentInstructions });
+      await logSecurityEvent({
+        eventType: 'admin_packages_updated',
+        actorRole: 'admin',
+        actorId: req.auth?.sub,
+        ipAddress: getClientIp(req),
+        path: req.path,
+      });
+      res.json({
+        ok: true,
+        plans: updated.plans,
+        paymentInstructions: updated.paymentInstructions,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.patch('/api/admin/package-orders/:id', requireAuth(['admin']), async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    try {
+      const id = String(req.params.id || '');
+      const status = cleanText(req.body?.status, 30) as PackageOrderStatus;
+      if (!['pending_admin', 'approved', 'declined'].includes(status)) {
+        res.status(400).json({ error: 'Invalid package order status.' });
+        return;
+      }
+      const adminNote =
+        typeof req.body?.adminNote === 'string' ? cleanText(req.body.adminNote, 400) : undefined;
+      const updated = await adminReviewPackageOrder(id, { status, adminNote });
+      if (!updated) {
+        res.status(404).json({ error: 'Package order not found.' });
+        return;
+      }
+      await logSecurityEvent({
+        eventType: 'admin_package_order_reviewed',
+        actorRole: 'admin',
+        actorId: req.auth?.sub,
+        ipAddress: getClientIp(req),
+        path: req.path,
+        details: { orderId: id, userId: updated.userId, packageId: updated.packageId, status },
+      });
+      res.json({ ok: true, order: updated });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.patch('/api/admin/users/:role/:id/package', requireAuth(['admin']), async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    try {
+      const role = req.params.role === 'artist' ? 'artist' : req.params.role === 'creator' ? 'creator' : null;
+      const id = String(req.params.id || '');
+      if (!role || !id) {
+        res.status(400).json({ error: 'Valid user role and account ID are required.' });
+        return;
+      }
+
+      const rawPkg = req.body?.packageId;
+      const packageId =
+        rawPkg === null || rawPkg === ''
+          ? null
+          : ['free', 'starter', 'growth', 'vip'].includes(String(rawPkg))
+            ? (String(rawPkg) as PackageTierId)
+            : undefined;
+      const chatOverrideMode = ['auto', 'open', 'locked'].includes(String(req.body?.chatOverrideMode))
+        ? (String(req.body.chatOverrideMode) as PackageChatOverrideMode)
+        : undefined;
+      const rawFeeOverride = req.body?.platformFeeOverridePercent;
+      const platformFeeOverridePercent =
+        rawFeeOverride === null || rawFeeOverride === ''
+          ? null
+          : typeof rawFeeOverride === 'number' || typeof rawFeeOverride === 'string'
+            ? Number(rawFeeOverride)
+            : undefined;
+
+      const updated = await adminUpdateUserPackageControl(role, id, {
+        packageId,
+        chatOverrideMode,
+        platformFeeOverridePercent:
+          platformFeeOverridePercent === null ||
+          (typeof platformFeeOverridePercent === 'number' && Number.isFinite(platformFeeOverridePercent))
+            ? platformFeeOverridePercent
+            : undefined,
+      });
+
+      if (!updated) {
+        res.status(404).json({ error: 'User account not found.' });
+        return;
+      }
+
+      await logSecurityEvent({
+        eventType: 'admin_user_package_updated',
+        actorRole: 'admin',
+        actorId: req.auth?.sub,
+        ipAddress: getClientIp(req),
+        path: req.path,
+        details: { role, userId: id, packageId, chatOverrideMode },
+      });
+      res.json({ ok: true, packageSummary: updated });
     } catch (err) {
       next(err);
     }

@@ -3,10 +3,12 @@ import {
   Bookmark,
   CheckCircle2,
   Clock,
+  Crown,
   ExternalLink,
   Grid3X3,
   Heart,
   Lock,
+  MessageCircle,
   Play,
   Plus,
   PlusCircle,
@@ -26,6 +28,7 @@ import {
 } from '../types/platform';
 import { EditorialImage } from '../components/EditorialImage';
 import { ForgotPasswordPanel } from '../components/ForgotPasswordPanel';
+import { Packages3DModal, Packages3DShowcase } from '../components/Packages3DSection';
 import {
   AffiliationMonetizationPanel,
   CommunityDiscoveryPanel,
@@ -100,6 +103,7 @@ export function ForArtistsPage({ token, onAuthToken, siteConfig }: ForArtistsPag
   >('links');
   const [chatPeer, setChatPeer] = useState<CommunityUserSummary | null>(null);
   const [showSubmitModal, setShowSubmitModal] = useState(false);
+  const [showPackageGateModal, setShowPackageGateModal] = useState(false);
   const [selectedSubmissionModal, setSelectedSubmissionModal] =
     useState<ArtistSubmissionItem | null>(null);
 
@@ -422,17 +426,29 @@ export function ForArtistsPage({ token, onAuthToken, siteConfig }: ForArtistsPag
     }
     setSubmittingLink(true);
     try {
-      const { res, data } = await fetchJsonSafe<{ error?: string; message?: string }>(
-        '/api/artists/me/submissions',
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify(linkForm),
+      const { res, data } = await fetchJsonSafe<{
+        error?: string;
+        message?: string;
+        requiresPackage?: boolean;
+      }>('/api/artists/me/submissions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
         },
-      );
+        body: JSON.stringify(linkForm),
+      });
+      if (res.status === 402 || data.requiresPackage) {
+        setShowSubmitModal(false);
+        setShowPackageGateModal(true);
+        setLinkMsg({
+          type: 'err',
+          text:
+            data.error ||
+            'Choose an Access Package first (Free 35% Fee or Paid 100% Earnings + Open Chat) before submitting links.',
+        });
+        return;
+      }
       if (!res.ok) throw new Error(data.error || 'Could not submit content link.');
       setLinkMsg({
         type: 'ok',
@@ -468,6 +484,15 @@ export function ForArtistsPage({ token, onAuthToken, siteConfig }: ForArtistsPag
       };
     });
     const totalLiveViews = liveSubmissions.reduce((acc, s) => acc + s.liveViews, 0);
+    const pkgSummary = dashboard.profile.packageSummary;
+
+    const openSubmitOrPackageGate = () => {
+      if (!pkgSummary?.hasSelectedPackage) {
+        setShowPackageGateModal(true);
+        return;
+      }
+      setShowSubmitModal(true);
+    };
 
     const bottomActiveSection =
       activeTab === 'discover'
@@ -499,6 +524,7 @@ export function ForArtistsPage({ token, onAuthToken, siteConfig }: ForArtistsPag
             followingCount={socialStats.followingCount}
             followersCount={socialStats.followersCount}
             totalViews={totalLiveViews}
+            packageSummary={pkgSummary}
             chatAccessMode={dashboard.profile.chatAccessMode === 'paid' ? 'paid' : 'free'}
             chatFeeUsd={dashboard.profile.chatFeeUsd || 0}
             syncing={dashLoading}
@@ -509,7 +535,7 @@ export function ForArtistsPage({ token, onAuthToken, siteConfig }: ForArtistsPag
             onUploadPhoto={handleUploadProfilePhoto}
             onOpenDiscover={() => setActiveTab('discover')}
             onOpenMonetization={() => setActiveTab('monetization')}
-            onOpenSubmit={() => setShowSubmitModal(true)}
+            onOpenSubmit={openSubmitOrPackageGate}
             onOpenChatSettings={() => setActiveTab('settings')}
           />
 
@@ -667,7 +693,7 @@ export function ForArtistsPage({ token, onAuthToken, siteConfig }: ForArtistsPag
                 ['links', 'Music Grid', Grid3X3],
                 ['discover', 'Discover', Bookmark],
                 ['monetization', 'Monetization', Heart],
-                ['settings', 'Chat & Privacy', Lock],
+                ['settings', 'Packages & Chat', Crown],
               ] as const
             ).map(([key, label, Icon]) => {
               const active = activeTab === key;
@@ -705,12 +731,14 @@ export function ForArtistsPage({ token, onAuthToken, siteConfig }: ForArtistsPag
                     aria-hidden="true"
                   />
                   <p className="text-xs sm:text-sm font-medium text-black/75 dark:text-white/80 truncate">
-                    Submit your music or release link to track live counts
+                    {!pkgSummary?.hasSelectedPackage
+                      ? 'Choose a 3D Package first (Free 35% Fee or Paid 100% + Open Chat) to upload links'
+                      : 'Submit your music or release link to track live counts'}
                   </p>
                 </div>
                 <button
                   type="button"
-                  onClick={() => setShowSubmitModal(true)}
+                  onClick={openSubmitOrPackageGate}
                   className="rounded-full bg-[#0F1115] text-white dark:bg-[#25F4EE] dark:text-black px-4 py-1.5 text-xs font-extrabold hover:opacity-90 shrink-0"
                 >
                   Upload
@@ -807,6 +835,8 @@ export function ForArtistsPage({ token, onAuthToken, siteConfig }: ForArtistsPag
             <CommunityDiscoveryPanel
               token={token}
               currentUserId={dashboard.profile.id}
+              packageSummary={pkgSummary}
+              onPackageUpdated={fetchDashboard}
               onFollowStatsChanged={() => fetchSocialStats(dashboard.profile.id)}
               onStartChatWithPeer={(peer) => {
                 setChatPeer(peer);
@@ -818,150 +848,42 @@ export function ForArtistsPage({ token, onAuthToken, siteConfig }: ForArtistsPag
           {/* TAB 3: MONETIZATION (Affiliation $10 / 5 Users, $0 Min) */}
           {activeTab === 'monetization' && <AffiliationMonetizationPanel token={token} />}
 
-          {/* TAB 4: CHAT MEMBERSHIP & PRIVACY SETTINGS (Lock Tab) */}
+          {/* TAB 4: 3D ACCESS PACKAGES & OPEN CHAT */}
           {activeTab === 'settings' && (
-            <div className="rounded-3xl border border-black/10 dark:border-white/10 bg-white dark:bg-[#0B0C10] p-6 sm:p-8 space-y-6 shadow-sm dark:shadow-none">
-              <div className="space-y-1.5">
-                <div className="flex items-center gap-2 text-xs font-bold text-[#FE2C55]">
-                  <ShieldCheck className="w-4 h-4" aria-hidden="true" />
-                  <span>Paid Chat Membership &amp; Contact Privacy</span>
+            <div className="rounded-3xl border border-black/10 dark:border-white/10 bg-white dark:bg-[#0B0C10] p-5 sm:p-8 space-y-6 shadow-sm dark:shadow-none">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-black/10 dark:border-white/10 pb-5">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2 text-xs font-bold text-[#FE2C55] dark:text-[#25F4EE]">
+                    <ShieldCheck className="w-4 h-4" aria-hidden="true" />
+                    <span>3D Membership Packages · 100% Payout &amp; Open Chat</span>
+                  </div>
+                  <h2 className="font-display text-2xl font-extrabold">
+                    {pkgSummary?.hasSelectedPackage
+                      ? `Active Package: ${pkgSummary.packageName}`
+                      : 'Choose Your 3D VYBZ Package'}
+                  </h2>
+                  <p className="text-xs text-black/65 dark:text-white/65 max-w-2xl leading-relaxed">
+                    Free accounts deduct <strong>35% per payout</strong> and keep 1-on-1 Direct Chat
+                    locked. Upgrade to any Paid Package to keep <strong>100% earnings</strong> and
+                    unlock <strong>Open Chat across all Creators &amp; Artists</strong>.
+                  </p>
                 </div>
-                <h2 className="font-display text-2xl font-extrabold">
-                  Control Who Can Message You &amp; Set Chat Access Fee
-                </h2>
-                <p className="text-xs text-black/65 dark:text-white/65 max-w-2xl leading-relaxed">
-                  Your phone number, email, and payout accounts remain strictly hidden from all
-                  users. Choose whether messaging you is free or requires a Paid Chat Membership
-                  verified through VYBZ Admin Escrow.
-                </p>
+
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('messages')}
+                  className="inline-flex items-center gap-2 rounded-xl border border-black/15 dark:border-white/15 bg-[#F7F7F8] dark:bg-[#12141A] px-4 py-2.5 text-xs font-bold hover:border-[#25F4EE] shrink-0"
+                >
+                  <MessageCircle className="w-4 h-4 text-[#25F4EE]" aria-hidden="true" />
+                  <span>Direct Messages Inbox ({unreadInboxCount} new)</span>
+                </button>
               </div>
 
-              {chatSettingsMsg && (
-                <div
-                  role="status"
-                  className={`rounded-xl px-4 py-3 text-xs border ${
-                    chatSettingsMsg.type === 'ok'
-                      ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-800 dark:text-emerald-300'
-                      : 'bg-[#FE2C55]/10 border-[#FE2C55]/40 text-[#FE2C55]'
-                  }`}
-                >
-                  {chatSettingsMsg.text}
-                </div>
-              )}
-
-              <form onSubmit={handleSaveChatSettings} className="space-y-5 text-sm">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setChatSettingsForm({ ...chatSettingsForm, chatAccessMode: 'free' })
-                    }
-                    className={`rounded-2xl border p-4 text-left transition-colors ${
-                      chatSettingsForm.chatAccessMode === 'free'
-                        ? 'border-[#25F4EE] bg-[#25F4EE]/15'
-                        : 'border-black/10 dark:border-white/15 bg-[#F7F7F8] dark:bg-[#12141A]'
-                    }`}
-                  >
-                    <p className="font-display font-bold">Free Chat</p>
-                    <p className="text-xs text-black/60 dark:text-white/60 mt-1">
-                      Creators and artists can message you freely. Your personal contacts remain hidden.
-                    </p>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setChatSettingsForm({ ...chatSettingsForm, chatAccessMode: 'paid' })
-                    }
-                    className={`rounded-2xl border p-4 text-left transition-colors ${
-                      chatSettingsForm.chatAccessMode === 'paid'
-                        ? 'border-[#FE2C55] bg-[#FE2C55]/15'
-                        : 'border-black/10 dark:border-white/15 bg-[#F7F7F8] dark:bg-[#12141A]'
-                    }`}
-                  >
-                    <p className="font-display font-bold flex items-center gap-1.5">
-                      <Lock className="w-4 h-4 text-[#FE2C55]" aria-hidden="true" />
-                      <span>Paid Chat Membership</span>
-                    </p>
-                    <p className="text-xs text-black/60 dark:text-white/60 mt-1">
-                      Senders pay your chat fee to VYBZ Admin Escrow first; Admin confirms and opens chat.
-                    </p>
-                  </button>
-                </div>
-
-                {chatSettingsForm.chatAccessMode === 'paid' && (
-                  <div className="rounded-2xl border border-black/10 dark:border-white/15 bg-[#F7F7F8] dark:bg-[#12141A] p-5 grid grid-cols-1 sm:grid-cols-3 gap-4">
-                    <div>
-                      <label className="block text-xs font-semibold mb-1">
-                        Chat Membership Fee (USD) *
-                      </label>
-                      <input
-                        type="number"
-                        min="1"
-                        step="0.5"
-                        required
-                        value={chatSettingsForm.chatFeeUsd}
-                        onChange={(e) =>
-                          setChatSettingsForm({ ...chatSettingsForm, chatFeeUsd: e.target.value })
-                        }
-                        className="w-full rounded-lg border border-black/15 dark:border-white/15 bg-white dark:bg-black px-3 py-2 font-mono"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-semibold mb-1">
-                        Your Private Payout Method (Admin Only)
-                      </label>
-                      <select
-                        value={chatSettingsForm.chatPayoutMethod}
-                        onChange={(e) =>
-                          setChatSettingsForm({
-                            ...chatSettingsForm,
-                            chatPayoutMethod: e.target.value,
-                          })
-                        }
-                        className="w-full rounded-lg border border-black/15 dark:border-white/15 bg-white dark:bg-black px-3 py-2"
-                      >
-                        <option value="M-Pesa">M-Pesa</option>
-                        <option value="Wire Transfer">Wire Transfer</option>
-                        <option value="PayPal">PayPal</option>
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block text-xs font-semibold mb-1">
-                        Your Payout Phone / Account (Hidden from users)
-                      </label>
-                      <input
-                        type="text"
-                        value={chatSettingsForm.chatPayoutDetails}
-                        onChange={(e) =>
-                          setChatSettingsForm({
-                            ...chatSettingsForm,
-                            chatPayoutDetails: e.target.value,
-                          })
-                        }
-                        placeholder="e.g. +2547... or PayPal email"
-                        className="w-full rounded-lg border border-black/15 dark:border-white/15 bg-white dark:bg-black px-3 py-2"
-                      />
-                    </div>
-                  </div>
-                )}
-
-                <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('messages')}
-                    className="rounded-xl border border-black/15 dark:border-white/15 px-4 py-2.5 text-xs font-bold hover:bg-black/5 dark:hover:bg-white/10"
-                  >
-                    Open Direct Messages Inbox ({unreadInboxCount} new)
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={savingChatSettings}
-                    className="rounded-xl bg-[#0F1115] text-white dark:bg-[#25F4EE] dark:text-black px-6 py-2.5 text-xs font-extrabold hover:opacity-90 disabled:opacity-50"
-                  >
-                    {savingChatSettings ? 'Saving...' : 'Save Chat & Privacy Settings'}
-                  </button>
-                </div>
-              </form>
+              <Packages3DShowcase
+                token={token}
+                currentSummary={pkgSummary}
+                onUpdated={fetchDashboard}
+              />
             </div>
           )}
 
@@ -970,6 +892,8 @@ export function ForArtistsPage({ token, onAuthToken, siteConfig }: ForArtistsPag
             <CommunityMessagesPanel
               token={token}
               currentUserId={dashboard.profile.id}
+              packageSummary={pkgSummary}
+              onPackageUpdated={fetchDashboard}
               initialPeer={chatPeer}
               onThreadsUpdated={(count) => setUnreadInboxCount(count)}
             />
@@ -1183,6 +1107,21 @@ export function ForArtistsPage({ token, onAuthToken, siteConfig }: ForArtistsPag
           </div>
         )}
 
+        {showPackageGateModal && (
+          <Packages3DModal
+            token={token}
+            currentSummary={pkgSummary}
+            requireForActionLabel="submit music or content links"
+            onClose={() => setShowPackageGateModal(false)}
+            onSelectCompleted={(pickedTier) => {
+              fetchDashboard();
+              if (pickedTier === 'free') {
+                setShowSubmitModal(true);
+              }
+            }}
+          />
+        )}
+
         {/* Sticky TikTok Bottom Navigation Bar */}
         <TikTokBottomNav
           activeSection={bottomActiveSection}
@@ -1192,7 +1131,7 @@ export function ForArtistsPage({ token, onAuthToken, siteConfig }: ForArtistsPag
             window.scrollTo({ top: 0, behavior: 'smooth' });
           }}
           onSelectDiscover={() => setActiveTab('discover')}
-          onSelectSubmit={() => setShowSubmitModal(true)}
+          onSelectSubmit={openSubmitOrPackageGate}
           onSelectInbox={() => setActiveTab('messages')}
           onSelectMe={() => setActiveTab('links')}
         />

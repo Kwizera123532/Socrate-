@@ -5,6 +5,7 @@ import {
   ChevronDown,
   Compass,
   Copy,
+  Crown,
   Edit3,
   ExternalLink,
   Gift,
@@ -41,8 +42,11 @@ import {
   CommunityUserSummary,
   DirectMessageRecord,
   DirectMessageThreadSummary,
+  UserPackageSummary,
   WithdrawalMethod,
 } from '../types/platform';
+import { VerifiedBadge } from './VerifiedBadge';
+import { Packages3DModal } from './Packages3DSection';
 
 function formatCompactCount(val: number): string {
   if (!Number.isFinite(val) || val <= 0) return '0';
@@ -64,6 +68,8 @@ interface TikTokProfileHeaderProps {
   followingCount: number;
   followersCount: number;
   totalViews: number;
+  isVerified?: boolean;
+  packageSummary?: UserPackageSummary | null;
   chatAccessMode?: 'free' | 'paid';
   chatFeeUsd?: number;
   syncing?: boolean;
@@ -91,6 +97,8 @@ export function TikTokProfileHeader({
   followingCount,
   followersCount,
   totalViews,
+  isVerified = false,
+  packageSummary,
   chatAccessMode = 'free',
   chatFeeUsd = 0,
   syncing,
@@ -271,8 +279,9 @@ export function TikTokProfileHeader({
 
         {/* Name + Chevron + Edit Pill + QR / Invite Copy */}
         <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
-          <h1 className="font-display text-xl sm:text-2xl font-extrabold text-[#0F1115] dark:text-white inline-flex items-center gap-1">
+          <h1 className="font-display text-xl sm:text-2xl font-extrabold text-[#0F1115] dark:text-white inline-flex items-center gap-1.5">
             <span>{displayName}</span>
+            {isVerified && <VerifiedBadge size="md" />}
             <ChevronDown className="w-4 h-4 text-black/50 dark:text-white/50" aria-hidden="true" />
           </h1>
           <button
@@ -364,15 +373,38 @@ export function TikTokProfileHeader({
             onClick={onOpenChatSettings || onOpenSubmit}
             className="inline-flex items-center gap-1.5 rounded-lg bg-[#F1F1F2] dark:bg-[#1A1C23] px-4 py-2 text-xs font-bold text-[#0F1115] dark:text-white hover:bg-black/10 dark:hover:bg-white/15 transition-colors"
           >
-            {chatAccessMode === 'paid' && chatFeeUsd > 0 ? (
+            {packageSummary ? (
+              packageSummary.chatEnabled ? (
+                <>
+                  <Crown className="w-3.5 h-3.5 text-[#25F4EE]" aria-hidden="true" />
+                  <span>
+                    {packageSummary.packageName} · Open Chat ·{' '}
+                    {100 - packageSummary.platformFeePercent}%
+                  </span>
+                </>
+              ) : packageSummary.hasSelectedPackage ? (
+                <>
+                  <Lock className="w-3.5 h-3.5 text-[#FE2C55]" aria-hidden="true" />
+                  <span>
+                    {packageSummary.packageName} · Chat Locked ({packageSummary.platformFeePercent}%
+                    Fee)
+                  </span>
+                </>
+              ) : (
+                <>
+                  <Crown className="w-3.5 h-3.5 text-amber-500" aria-hidden="true" />
+                  <span>Choose 3D Package</span>
+                </>
+              )
+            ) : chatAccessMode === 'paid' && chatFeeUsd > 0 ? (
               <>
                 <Lock className="w-3.5 h-3.5 text-[#FE2C55]" aria-hidden="true" />
-                <span>Paid Chat · ${chatFeeUsd.toFixed(2)}</span>
+                <span>Upgrade Package</span>
               </>
             ) : (
               <>
                 <MessageCircle className="w-3.5 h-3.5 text-[#25F4EE]" aria-hidden="true" />
-                <span>Free Chat · Privacy On</span>
+                <span>Packages &amp; Chat</span>
               </>
             )}
           </button>
@@ -879,6 +911,8 @@ export function PaidChatUnlockModal({
 interface CommunityDiscoveryProps {
   token: string;
   currentUserId: string;
+  packageSummary?: UserPackageSummary | null;
+  onPackageUpdated?: () => void;
   onStartChatWithPeer: (peer: CommunityUserSummary) => void;
   onFollowStatsChanged?: () => void;
 }
@@ -886,6 +920,8 @@ interface CommunityDiscoveryProps {
 export function CommunityDiscoveryPanel({
   token,
   currentUserId,
+  packageSummary,
+  onPackageUpdated,
   onStartChatWithPeer,
   onFollowStatsChanged,
 }: CommunityDiscoveryProps) {
@@ -896,7 +932,7 @@ export function CommunityDiscoveryPanel({
   const [selectedDetail, setSelectedDetail] = useState<CommunityUserDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [togglingId, setTogglingId] = useState<string | null>(null);
-  const [unlockModalPeer, setUnlockModalPeer] = useState<CommunityUserSummary | null>(null);
+  const [showPackageModal, setShowPackageModal] = useState(false);
 
   const loadDirectory = useCallback(async () => {
     setLoading(true);
@@ -987,12 +1023,12 @@ export function CommunityDiscoveryPanel({
   };
 
   const handleMessageClick = (member: CommunityUserSummary) => {
-    if (
-      member.chatAccessMode === 'paid' &&
-      member.chatFeeUsd > 0 &&
-      member.chatUnlockStatus !== 'unlocked'
-    ) {
-      setUnlockModalPeer(member);
+    const viewerLocked =
+      member.chatUnlockStatus === 'payment_required' ||
+      member.chatUnlockStatus === 'pending_admin' ||
+      (packageSummary ? !packageSummary.chatEnabled : false);
+    if (viewerLocked) {
+      setShowPackageModal(true);
       return;
     }
     onStartChatWithPeer(member);
@@ -1064,10 +1100,10 @@ export function CommunityDiscoveryPanel({
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             {visibleUsers.map((member) => {
-              const isPaidLocked =
-                member.chatAccessMode === 'paid' &&
-                member.chatFeeUsd > 0 &&
-                member.chatUnlockStatus !== 'unlocked';
+              const isChatLocked =
+                member.chatUnlockStatus === 'payment_required' ||
+                member.chatUnlockStatus === 'pending_admin' ||
+                (packageSummary ? !packageSummary.chatEnabled : false);
               return (
                 <div
                   key={member.id}
@@ -1091,8 +1127,9 @@ export function CommunityDiscoveryPanel({
                         </div>
                       )}
                       <div className="min-w-0">
-                        <p className="font-display text-base font-bold text-[#0F1115] dark:text-white truncate group-hover:text-[#FE2C55] dark:group-hover:text-[#25F4EE] transition-colors">
-                          {member.displayName}
+                        <p className="font-display text-base font-bold text-[#0F1115] dark:text-white group-hover:text-[#FE2C55] dark:group-hover:text-[#25F4EE] transition-colors flex items-center gap-1 min-w-0">
+                          <span className="truncate">{member.displayName}</span>
+                          {member.isVerified && <VerifiedBadge size="sm" />}
                         </p>
                         <p className="text-xs font-mono text-black/60 dark:text-[#25F4EE] truncate">
                           {member.handle.startsWith('@') ? member.handle : `@${member.handle}`}
@@ -1100,6 +1137,7 @@ export function CommunityDiscoveryPanel({
                         <p className="text-[11px] text-black/55 dark:text-white/55 mt-0.5">
                           {member.role === 'creator' ? 'Creator' : 'Artist'}
                           {member.country ? ` · ${member.country}` : ''}
+                          {member.isPaidPackage && member.packageName ? ` · ${member.packageName}` : ''}
                         </p>
                       </div>
                     </div>
@@ -1125,18 +1163,16 @@ export function CommunityDiscoveryPanel({
                           Views
                         </span>
                       </div>
-                      {member.chatAccessMode === 'paid' && member.chatFeeUsd > 0 ? (
+                      {isChatLocked ? (
                         <span className="inline-flex items-center gap-1 font-bold text-[#FE2C55]">
                           <Lock className="w-3 h-3" aria-hidden="true" />
-                          {member.chatUnlockStatus === 'unlocked'
-                            ? 'Chat Unlocked'
-                            : member.chatUnlockStatus === 'pending_admin'
-                              ? 'Pending Admin'
-                              : `$${member.chatFeeUsd.toFixed(2)} Chat`}
+                          {member.chatUnlockStatus === 'pending_admin'
+                            ? 'Pending Package'
+                            : 'Paid Package Chat'}
                         </span>
                       ) : (
                         <span className="font-semibold text-emerald-700 dark:text-[#25F4EE]">
-                          Free Chat
+                          Open Chat
                         </span>
                       )}
                     </div>
@@ -1160,12 +1196,12 @@ export function CommunityDiscoveryPanel({
                       type="button"
                       onClick={() => handleMessageClick(member)}
                       className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-bold transition-colors ${
-                        isPaidLocked
+                        isChatLocked
                           ? 'border border-[#FE2C55]/40 bg-[#FE2C55]/10 text-[#FE2C55] hover:bg-[#FE2C55]/20'
                           : 'border border-black/15 bg-white text-[#0F1115] hover:bg-black/5 dark:border-[#25F4EE]/40 dark:bg-[#25F4EE]/10 dark:text-[#25F4EE] dark:hover:bg-[#25F4EE]/20'
                       }`}
                     >
-                      {isPaidLocked ? (
+                      {isChatLocked ? (
                         <Lock className="w-3.5 h-3.5" aria-hidden="true" />
                       ) : (
                         <MessageCircle className="w-3.5 h-3.5" aria-hidden="true" />
@@ -1173,8 +1209,8 @@ export function CommunityDiscoveryPanel({
                       <span>
                         {member.chatUnlockStatus === 'pending_admin'
                           ? 'Pending'
-                          : isPaidLocked
-                            ? `Chat ($${member.chatFeeUsd.toFixed(0)})`
+                          : isChatLocked
+                            ? 'Unlock Chat'
                             : 'Message'}
                       </span>
                     </button>
@@ -1230,8 +1266,9 @@ export function CommunityDiscoveryPanel({
                     )}
 
                     <div>
-                      <h3 className="font-display text-2xl font-extrabold">
-                        {selectedDetail.user.displayName}
+                      <h3 className="font-display text-2xl font-extrabold inline-flex items-center gap-1.5">
+                        <span>{selectedDetail.user.displayName}</span>
+                        {selectedDetail.user.isVerified && <VerifiedBadge size="md" />}
                       </h3>
                       <p className="text-xs font-mono text-black/60 dark:text-[#25F4EE]">
                         {selectedDetail.user.handle.startsWith('@')
@@ -1292,12 +1329,11 @@ export function CommunityDiscoveryPanel({
                         }}
                         className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#0F1115] text-white dark:bg-[#25F4EE] dark:text-black px-4 py-2.5 text-xs font-extrabold hover:opacity-90"
                       >
-                        {selectedDetail.user.chatAccessMode === 'paid' &&
-                        selectedDetail.user.chatFeeUsd > 0 &&
-                        selectedDetail.user.chatUnlockStatus !== 'unlocked' ? (
+                        {selectedDetail.user.chatUnlockStatus !== 'unlocked' &&
+                        (packageSummary ? !packageSummary.chatEnabled : true) ? (
                           <>
                             <Lock className="w-3.5 h-3.5" aria-hidden="true" />
-                            <span>Unlock (${selectedDetail.user.chatFeeUsd.toFixed(0)})</span>
+                            <span>Upgrade for Chat</span>
                           </>
                         ) : (
                           <span>Message</span>
@@ -1351,13 +1387,15 @@ export function CommunityDiscoveryPanel({
         </div>
       )}
 
-      {unlockModalPeer && (
-        <PaidChatUnlockModal
+      {showPackageModal && (
+        <Packages3DModal
           token={token}
-          peer={unlockModalPeer}
-          onClose={() => setUnlockModalPeer(null)}
-          onSubmitted={() => {
+          currentSummary={packageSummary}
+          requireForActionLabel="open 1-on-1 Direct Chat across all Creators & Artists (plus keep 100% earnings)"
+          onClose={() => setShowPackageModal(false)}
+          onSelectCompleted={() => {
             loadDirectory();
+            onPackageUpdated?.();
           }}
         />
       )}
@@ -1368,6 +1406,8 @@ export function CommunityDiscoveryPanel({
 interface CommunityMessagesPanelProps {
   token: string;
   currentUserId: string;
+  packageSummary?: UserPackageSummary | null;
+  onPackageUpdated?: () => void;
   initialPeer: CommunityUserSummary | null;
   onThreadsUpdated?: (unreadCount: number) => void;
 }
@@ -1375,6 +1415,8 @@ interface CommunityMessagesPanelProps {
 export function CommunityMessagesPanel({
   token,
   currentUserId,
+  packageSummary,
+  onPackageUpdated,
   initialPeer,
   onThreadsUpdated,
 }: CommunityMessagesPanelProps) {
@@ -1712,13 +1754,13 @@ export function CommunityMessagesPanel({
                   <p className="font-bold text-[#FE2C55] flex items-center gap-1.5">
                     <Lock className="w-3.5 h-3.5" aria-hidden="true" />
                     {chatAccess.status === 'pending_admin'
-                      ? 'Escrow Payment Pending Admin Confirmation'
-                      : `Paid Chat Membership Required ($${chatAccess.feeUsd.toFixed(2)})`}
+                      ? 'Paid Package Order Pending Admin Approval'
+                      : `Open Chat Locked on Free Tier (Packages from $${chatAccess.feeUsd.toFixed(2)})`}
                   </p>
                   <p className="text-black/75 dark:text-white/80">
                     {chatAccess.status === 'pending_admin'
-                      ? `Your chat unlock proof for ${selectedPeer.displayName} is under Admin verification. Chat opens immediately once confirmed.`
-                      : `Pay $${chatAccess.feeUsd.toFixed(2)} via VYBZ Admin Escrow so Admin verifies and unlocks chat with ${selectedPeer.displayName}.`}
+                      ? 'Your package upgrade order is awaiting Admin verification. As soon as Admin approves, Direct Chat opens with ALL creators & artists and you keep 100% of earnings.'
+                      : 'Free accounts cannot send Direct Messages. Upgrade to any Paid Package to open unlimited Direct Chat across all creators & artists and keep 100% earnings.'}
                   </p>
                 </div>
                 {chatAccess.status !== 'pending_admin' && (
@@ -1727,7 +1769,7 @@ export function CommunityMessagesPanel({
                     onClick={() => setUnlockModalOpen(true)}
                     className="rounded-xl bg-[#FE2C55] px-4 py-2 text-xs font-extrabold text-white hover:bg-[#ff4066] shrink-0"
                   >
-                    Pay via Admin Escrow
+                    Choose Paid Package (3D)
                   </button>
                 )}
               </div>
@@ -1827,13 +1869,15 @@ export function CommunityMessagesPanel({
         )}
       </div>
 
-      {unlockModalOpen && selectedPeer && (
-        <PaidChatUnlockModal
+      {unlockModalOpen && (
+        <Packages3DModal
           token={token}
-          peer={selectedPeer}
+          currentSummary={packageSummary}
+          requireForActionLabel="open 1-on-1 Direct Chat across all Creators & Artists (and keep 100% earnings)"
           onClose={() => setUnlockModalOpen(false)}
-          onSubmitted={() => {
+          onSelectCompleted={() => {
             if (selectedPeer) loadConversation(selectedPeer.id);
+            onPackageUpdated?.();
           }}
         />
       )}

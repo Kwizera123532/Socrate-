@@ -367,6 +367,8 @@ export interface ContactMessageRecord {
   createdAt: string;
 }
 
+export type SlideVerificationStatus = 'pending' | 'approved' | 'rejected';
+
 export interface PublicCreatorProfile {
   id: string;
   slug: string;
@@ -374,6 +376,8 @@ export interface PublicCreatorProfile {
   primaryRole: string;
   categories: string[];
   isIllustrativeSample: boolean;
+  isVerified?: boolean;
+  sourceCreatorId?: string;
   mediaAssetId?: string;
   imageUrl?: string;
   portraitTone: 'gold' | 'cobalt' | 'ember' | 'stone';
@@ -391,6 +395,68 @@ export type ChatAccessMode = 'free' | 'paid';
 
 export type ChatUnlockStatus = 'pending_admin' | 'approved' | 'declined';
 
+export type PackageTierId = 'free' | 'starter' | 'growth' | 'vip';
+
+export type PackageChatOverrideMode = 'auto' | 'open' | 'locked';
+
+export type PackageOrderStatus = 'pending_admin' | 'approved' | 'declined';
+
+export interface PackagePlanRecord {
+  id: PackageTierId;
+  name: string;
+  tagline: string;
+  badge?: string;
+  priceUsd: number;
+  platformFeePercent: number;
+  chatEnabled: boolean;
+  accentTone: 'slate' | 'cyan' | 'crimson' | 'gold';
+  features: string[];
+  isPopular?: boolean;
+  isActive: boolean;
+  sortOrder: number;
+}
+
+export interface PackageOrderRecord {
+  id: string;
+  referenceId: string;
+  userId: string;
+  userRole: 'creator' | 'artist';
+  userName: string;
+  userEmail: string;
+  packageId: PackageTierId;
+  packageName: string;
+  amountUsd: number;
+  method: WithdrawalMethod;
+  paymentDetails: WithdrawalPaymentDetails;
+  transactionRef?: string;
+  payerNote?: string;
+  status: PackageOrderStatus;
+  adminNote?: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface PackagesState {
+  plans: PackagePlanRecord[];
+  orders: PackageOrderRecord[];
+  paymentInstructions: string;
+}
+
+export interface UserPackageSummary {
+  hasSelectedPackage: boolean;
+  packageId: PackageTierId | null;
+  packageName: string;
+  priceUsd: number;
+  isPaidPackage: boolean;
+  platformFeePercent: number;
+  platformFeeOverridePercent?: number | null;
+  creatorSharePercent: number;
+  chatEnabled: boolean;
+  chatOverrideMode: PackageChatOverrideMode;
+  activatedAt?: string;
+  pendingOrder?: PackageOrderRecord | null;
+}
+
 export interface ProfileMetaRecord {
   handle?: string;
   bio?: string;
@@ -400,6 +466,14 @@ export interface ProfileMetaRecord {
   chatFeeUsd?: number;
   chatPayoutMethod?: string;
   chatPayoutDetails?: string;
+  slideVerificationStatus?: SlideVerificationStatus;
+  isVerified?: boolean;
+  verifiedAt?: string;
+  verificationNote?: string;
+  selectedPackageId?: PackageTierId;
+  packageActivatedAt?: string;
+  chatOverrideMode?: PackageChatOverrideMode;
+  platformFeeOverridePercent?: number;
 }
 
 export interface ChatUnlockRequestRecord {

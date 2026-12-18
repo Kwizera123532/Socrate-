@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Clock,
   Copy,
+  Crown,
   Database,
   Edit3,
   ExternalLink,
@@ -43,6 +44,11 @@ import {
   HomepageBannerItem,
   MediaAssetItem,
   NewsletterSubscriberItem,
+  PackageChatOverrideMode,
+  PackageOrderItem,
+  PackageOrderStatus,
+  PackagePlanItem,
+  PackageTierId,
   PayoutItem,
   PayoutScheduleInfo,
   PostPublishStatus,
@@ -53,10 +59,12 @@ import {
   SecurityAuditLogItem,
   SiteContentConfig,
   SitePagesConfig,
+  SlideVerificationStatus,
   WithdrawalRequestItem,
   WithdrawalStatus,
 } from '../types/platform';
 import { DEFAULT_SITE_CONFIG } from '../content/platformContent';
+import { VerifiedBadge } from '../components/VerifiedBadge';
 
 interface AdminPageProps {
   token: string | null;
@@ -85,6 +93,8 @@ interface AdminOverviewData {
   payoutSchedule: PayoutScheduleInfo;
   summary: {
     totalCreators: number;
+    pendingCreatorVerifications?: number;
+    verifiedCreatorsCount?: number;
     totalArtists: number;
     pendingArtistLinks: number;
     approvedArtistLinks: number;
@@ -101,6 +111,8 @@ interface AdminOverviewData {
     totalReferrals?: number;
     pendingAffiliationWithdrawals?: number;
     pendingChatUnlocks?: number;
+    pendingPackageOrders?: number;
+    paidPackageMembersCount?: number;
   };
   artistSubmissions: ArtistSubmissionItem[];
   creatorPosts: CreatorPostItem[];
@@ -108,6 +120,9 @@ interface AdminOverviewData {
     postCount: number;
     liveViews: number;
     postEarningsUsd: number;
+    grossBeforeFeeUsd?: number;
+    platformFeePercent?: number;
+    platformFeeUsd?: number;
     grossEarningsUsd: number;
     pendingBalanceUsd: number;
     pendingWithdrawalsUsd: number;
@@ -122,6 +137,9 @@ interface AdminOverviewData {
   affiliationWithdrawals?: AffiliationWithdrawalItem[];
   chatUnlockRequests?: ChatUnlockRequestItem[];
   chatPaymentInstructions?: string;
+  packagePlans?: PackagePlanItem[];
+  packageOrders?: PackageOrderItem[];
+  packagePaymentInstructions?: string;
   newsletterSubscribers: NewsletterSubscriberItem[];
   collaborationRequests: Array<{
     id: string;
@@ -198,6 +216,7 @@ type AdminTab =
   | 'artist_links'
   | 'creator_posts'
   | 'withdrawals'
+  | 'packages'
   | 'site_cms'
   | 'creators'
   | 'artists'
@@ -480,6 +499,7 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
     portfolioSummary: '',
     categoriesText: '',
     availableFormatsText: '',
+    isVerified: true,
   });
   const [creatingFeatured, setCreatingFeatured] = useState(false);
   const [savingFeaturedId, setSavingFeaturedId] = useState<string | null>(null);
@@ -494,6 +514,7 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
         portraitTone: 'gold' | 'cobalt' | 'ember' | 'stone';
         imageUrl: string;
         isIllustrativeSample: boolean;
+        isVerified: boolean;
         portfolioSummary: string;
         categoriesText: string;
         availableFormatsText: string;
@@ -505,6 +526,31 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
       }
     >
   >({});
+
+  // Creator Slide Verification State
+  const [creatorVerificationFilter, setCreatorVerificationFilter] = useState<
+    'all' | SlideVerificationStatus
+  >('all');
+  const [reviewingVerificationId, setReviewingVerificationId] = useState<string | null>(null);
+  const [creatorVerifyNoteDrafts, setCreatorVerifyNoteDrafts] = useState<Record<string, string>>({});
+
+  // 3D Packages & Orders Admin State
+  const [packagePlansDraft, setPackagePlansDraft] = useState<PackagePlanItem[]>([]);
+  const [packagePlansDirty, setPackagePlansDirty] = useState(false);
+  const [packageInstructionsDraft, setPackageInstructionsDraft] = useState('');
+  const [savingPackages, setSavingPackages] = useState(false);
+  const [reviewingPackageOrderId, setReviewingPackageOrderId] = useState<string | null>(null);
+  const [userPackageDrafts, setUserPackageDrafts] = useState<
+    Record<
+      string,
+      {
+        packageId: PackageTierId | '';
+        chatOverrideMode: PackageChatOverrideMode;
+        platformFeeOverridePercent: string;
+      }
+    >
+  >({});
+  const [savingUserPackageKey, setSavingUserPackageKey] = useState<string | null>(null);
 
   // Admin Password Change State
   const [passwordForm, setPasswordForm] = useState({
@@ -622,6 +668,14 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
       }
       if (!chatInstructionsDirty && typeof data.chatPaymentInstructions === 'string') {
         setChatInstructionsDraft(data.chatPaymentInstructions);
+      }
+      if (!packagePlansDirty) {
+        if (Array.isArray(data.packagePlans)) {
+          setPackagePlansDraft(data.packagePlans);
+        }
+        if (typeof data.packagePaymentInstructions === 'string') {
+          setPackageInstructionsDraft(data.packagePaymentInstructions);
+        }
       }
     } catch {
       showError('Network error while refreshing Admin dashboard.');
@@ -1171,6 +1225,9 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
     });
     if (res.ok) {
       showSuccess(`Success: Removed account ${label}.`);
+      if (type === 'creators') {
+        onSiteContentUpdated?.();
+      }
       fetchOverview();
     } else {
       showError(`Unable to remove account ${label}.`);
@@ -1594,6 +1651,7 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
           portraitTone: newFeaturedCreator.portraitTone,
           imageUrl: newFeaturedCreator.imageUrl,
           portfolioSummary: newFeaturedCreator.portfolioSummary,
+          isVerified: newFeaturedCreator.isVerified,
           ...(categories.length > 0 ? { categories } : {}),
           ...(availableFormats.length > 0 ? { availableFormats } : {}),
         }),
@@ -1608,6 +1666,7 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
         portfolioSummary: '',
         categoriesText: '',
         availableFormatsText: '',
+        isVerified: true,
       });
       showSuccess('Success: Featured creator added with photo & description live!');
       onSiteContentUpdated?.();
@@ -1627,6 +1686,7 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
       portraitTone: 'gold' | 'cobalt' | 'ember' | 'stone';
       imageUrl: string;
       isIllustrativeSample?: boolean;
+      isVerified?: boolean;
       portfolioSummary: string;
       categoriesText: string;
       availableFormatsText: string;
@@ -1644,6 +1704,7 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
       portraitTone: creator.portraitTone || 'gold',
       imageUrl: creator.imageUrl || '',
       isIllustrativeSample: false,
+      isVerified: Boolean(creator.isVerified),
       portfolioSummary: creator.portfolioSummary,
       categoriesText: (creator.categories || []).join(', '),
       availableFormatsText: (creator.availableFormats || []).join(', '),
@@ -1676,6 +1737,7 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
           portraitTone: draft.portraitTone,
           imageUrl: draft.imageUrl,
           isIllustrativeSample: Boolean(draft.isIllustrativeSample),
+          isVerified: Boolean(draft.isVerified),
           portfolioSummary: draft.portfolioSummary,
           categories,
           availableFormats,
@@ -1891,6 +1953,126 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
     }
   };
 
+  const handleSavePackageConfig = async () => {
+    if (!token) return;
+    setSavingPackages(true);
+    try {
+      const res = await fetch('/api/admin/packages', {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          plans: packagePlansDraft,
+          paymentInstructions: packageInstructionsDraft,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        setPackagePlansDirty(false);
+        showSuccess('Saved all 4 3D Package prices, fees, Open Chat rules & Escrow instructions.');
+        onSiteContentUpdated?.();
+        fetchOverview();
+      } else {
+        showError((data as { error?: string }).error || 'Unable to save package configuration.');
+      }
+    } finally {
+      setSavingPackages(false);
+    }
+  };
+
+  const handleReviewPackageOrder = async (
+    orderId: string,
+    status: PackageOrderStatus,
+    requesterName: string,
+    packageName: string,
+  ) => {
+    if (!token) return;
+    setReviewingPackageOrderId(orderId);
+    try {
+      const res = await fetch(`/api/admin/package-orders/${encodeURIComponent(orderId)}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          status,
+          adminNote: noteInputs[`pkg-${orderId}`] ?? undefined,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showError((data as { error?: string }).error || 'Unable to update package order.');
+        return;
+      }
+      if (status === 'approved') {
+        showSuccess(
+          `Approved ${packageName} for ${requesterName}! 100% payouts & Open Chat across all members unlocked immediately.`,
+        );
+      } else if (status === 'declined') {
+        showSuccess(`Declined package order for ${requesterName}.`);
+      } else {
+        showSuccess(`Moved package order for ${requesterName} to pending.`);
+      }
+      fetchOverview();
+    } finally {
+      setReviewingPackageOrderId(null);
+    }
+  };
+
+  const handleSaveUserPackageControl = async (
+    role: 'creator' | 'artist',
+    userId: string,
+    stageName: string,
+    currentSummary?: CreatorProfile['packageSummary'],
+  ) => {
+    if (!token) return;
+    const key = `${role}:${userId}`;
+    const draft = userPackageDrafts[key] || {
+      packageId: currentSummary?.hasSelectedPackage ? currentSummary.packageId : '',
+      chatOverrideMode: currentSummary?.chatOverrideMode || 'auto',
+      platformFeeOverridePercent:
+        typeof currentSummary?.platformFeeOverridePercent === 'number'
+          ? String(currentSummary.platformFeeOverridePercent)
+          : '',
+    };
+    setSavingUserPackageKey(key);
+    try {
+      const feeOverrideParsed =
+        draft.platformFeeOverridePercent.trim() === ''
+          ? null
+          : Number(draft.platformFeeOverridePercent);
+      const res = await fetch(
+        `/api/admin/users/${encodeURIComponent(role)}/${encodeURIComponent(userId)}/package`,
+        {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            packageId: draft.packageId || null,
+            chatOverrideMode: draft.chatOverrideMode,
+            platformFeeOverridePercent: Number.isFinite(feeOverrideParsed as number)
+              ? feeOverrideParsed
+              : null,
+          }),
+        },
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showError((data as { error?: string }).error || 'Unable to update user package control.');
+        return;
+      }
+      showSuccess(`Updated 3D Package & Chat control for ${stageName}.`);
+      fetchOverview();
+    } finally {
+      setSavingUserPackageKey(null);
+    }
+  };
+
   const handleAdminResetUserPassword = async (
     role: 'creator' | 'artist',
     id: string,
@@ -1950,9 +2132,53 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
     const data = await res.json();
     if (res.ok) {
       showSuccess(`Success: Saved dashboard & earnings control for ${base.stageName}.`);
+      onSiteContentUpdated?.();
       fetchOverview();
     } else {
       showError(data.error || 'Unable to update creator account.');
+    }
+  };
+
+  const handleReviewCreatorVerification = async (
+    creatorId: string,
+    status: SlideVerificationStatus,
+    stageName: string,
+  ) => {
+    if (!token) return;
+    setReviewingVerificationId(creatorId);
+    try {
+      const note = creatorVerifyNoteDrafts[creatorId];
+      const res = await fetch(`/api/admin/creators/${creatorId}/verification`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          status,
+          ...(note !== undefined ? { note } : {}),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showError((data as { error?: string }).error || 'Unable to update creator verification status.');
+        return;
+      }
+      if (status === 'approved') {
+        showSuccess(
+          `Verified with Blue Tick! "${stageName}" is now LIVE on the Homepage Slide & Featured Creators.`,
+        );
+      } else if (status === 'rejected') {
+        showSuccess(`"${stageName}" was hidden and marked as Declined.`);
+      } else {
+        showSuccess(`"${stageName}" is now hidden from the slide (Pending verification).`);
+      }
+      onSiteContentUpdated?.();
+      fetchOverview();
+    } catch {
+      showError('Unable to update creator verification status right now.');
+    } finally {
+      setReviewingVerificationId(null);
     }
   };
 
@@ -2015,6 +2241,7 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
     if (res.ok) {
       setEditingCreatorProfileId(null);
       showSuccess(`Success: Updated creator profile for ${creatorProfileForm.stageName}.`);
+      onSiteContentUpdated?.();
       fetchOverview();
     } else {
       showError(data.error || 'Unable to update creator profile.');
@@ -2331,15 +2558,31 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
             </p>
           </button>
 
-          <div className="rounded-2xl border border-white/10 bg-[#0B0C10] p-5">
-            <p className="text-xs text-white/55">Registered Accounts</p>
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('creators');
+              if ((overview.summary.pendingCreatorVerifications ?? 0) > 0) {
+                setCreatorVerificationFilter('pending');
+              } else {
+                setCreatorVerificationFilter('all');
+              }
+            }}
+            className="text-left rounded-2xl border border-[#1D9BF0]/40 bg-[#0B0C10] p-5 hover:border-[#1D9BF0] transition-colors"
+          >
+            <p className="text-xs text-[#1D9BF0] inline-flex items-center gap-1.5 font-semibold">
+              <span>Slide Verification &amp; Accounts</span>
+            </p>
             <p className="mt-1.5 font-display text-3xl font-extrabold tabular-nums text-[#25F4EE]">
               {overview.summary.totalCreators + overview.summary.totalArtists}
             </p>
-            <p className="text-xs text-white/45 mt-1">
-              {overview.summary.totalCreators} creators · {overview.summary.totalArtists} artists
+            <p className="text-xs text-white/60 mt-1">
+              {overview.summary.verifiedCreatorsCount ?? 0} Blue Tick ·{' '}
+              <span className="text-amber-300 font-semibold">
+                {overview.summary.pendingCreatorVerifications ?? 0} pending slide
+              </span>
             </p>
-          </div>
+          </button>
 
           <button
             type="button"
@@ -2369,10 +2612,17 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
               ['creator_posts', `Creator Posts (${overview.creatorPosts.length})`],
               [
                 'withdrawals',
-                `Withdrawals & Chat (${(overview.withdrawalRequests || []).filter((w) => w.status === 'pending' || w.status === 'approved').length + (overview.summary.pendingChatUnlocks ?? 0)})`,
+                `Withdrawals (${(overview.withdrawalRequests || []).filter((w) => w.status === 'pending' || w.status === 'approved').length})`,
+              ],
+              [
+                'packages',
+                `3D Packages (${(overview.summary.pendingPackageOrders ?? 0) > 0 ? `${overview.summary.pendingPackageOrders} orders` : '4 tiers'})`,
               ],
               ['site_cms', 'Edit Site, Photos & Creators'],
-              ['creators', `Creators & Earnings (${overview.creators.length})`],
+              [
+                'creators',
+                `Creators & Slide Verify (${overview.creators.length}${(overview.summary.pendingCreatorVerifications ?? 0) > 0 ? ` · ${overview.summary.pendingCreatorVerifications} pending` : ''})`,
+              ],
               ['artists', `Artists (${overview.artists.length})`],
               [
                 'inquiries',
@@ -4609,6 +4859,7 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                     portraitTone: fc.portraitTone || 'gold',
                     imageUrl: fc.imageUrl || '',
                     isIllustrativeSample: false,
+                    isVerified: Boolean(fc.isVerified),
                     portfolioSummary: fc.portfolioSummary,
                     categoriesText: (fc.categories || []).join(', '),
                     availableFormatsText: (fc.availableFormats || []).join(', '),
@@ -4628,19 +4879,30 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
 
                   return (
                     <div key={fc.id} className="rounded-xl border border-white/15 bg-[#12141A] p-4 space-y-3">
-                      <div className="flex items-center justify-between gap-2">
-                        <span
-                          className={`inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-bold ${
-                            fc.isIllustrativeSample
-                              ? 'bg-amber-500/15 text-amber-300 border border-amber-400/30'
-                              : 'bg-[#25F4EE]/15 text-[#25F4EE] border border-[#25F4EE]/30'
-                          }`}
-                        >
-                          {fc.isIllustrativeSample ? 'AI Sample (edit or upload photo to replace)' : 'Live Creator'}
-                        </span>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <span
+                            className={`inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-bold ${
+                              fc.isIllustrativeSample
+                                ? 'bg-amber-500/15 text-amber-300 border border-amber-400/30'
+                                : 'bg-[#25F4EE]/15 text-[#25F4EE] border border-[#25F4EE]/30'
+                            }`}
+                          >
+                            {fc.isIllustrativeSample ? 'AI Sample (edit or upload photo to replace)' : 'Live Showcase Entry'}
+                          </span>
+                          <label className="inline-flex items-center gap-1.5 cursor-pointer text-[11px] font-semibold text-white/85">
+                            <input
+                              type="checkbox"
+                              checked={draft.isVerified}
+                              onChange={(e) => setDraft({ isVerified: e.target.checked })}
+                              className="rounded border-white/25 bg-black text-[#1D9BF0]"
+                            />
+                            <VerifiedBadge size="sm" showLabel label="Blue Tick" />
+                          </label>
+                        </div>
                         {hasPendingDraft && (
                           <span className="text-[11px] font-semibold text-amber-300">
-                            Unsaved text edits
+                            Unsaved edits
                           </span>
                         )}
                       </div>
@@ -4970,14 +5232,30 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                   className="w-full rounded-lg border border-white/15 bg-[#12141A] px-3 py-2 text-white"
                 />
 
-                <button
-                  type="submit"
-                  disabled={creatingFeatured}
-                  className="inline-flex items-center gap-2 rounded-lg bg-[#25F4EE] px-4 py-2 font-extrabold text-black hover:bg-[#52F7F2] disabled:opacity-50"
-                >
-                  <Plus className="w-4 h-4" aria-hidden="true" />
-                  <span>{creatingFeatured ? 'Adding...' : 'Add Featured Creator Live'}</span>
-                </button>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <label className="inline-flex items-center gap-2 text-xs text-white/85 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={newFeaturedCreator.isVerified}
+                      onChange={(e) =>
+                        setNewFeaturedCreator({
+                          ...newFeaturedCreator,
+                          isVerified: e.target.checked,
+                        })
+                      }
+                      className="rounded border-white/25 bg-black"
+                    />
+                    <VerifiedBadge size="sm" showLabel label="Verify with Blue Tick on Slide" />
+                  </label>
+                  <button
+                    type="submit"
+                    disabled={creatingFeatured}
+                    className="inline-flex items-center gap-2 rounded-lg bg-[#25F4EE] px-4 py-2 font-extrabold text-black hover:bg-[#52F7F2] disabled:opacity-50"
+                  >
+                    <Plus className="w-4 h-4" aria-hidden="true" />
+                    <span>{creatingFeatured ? 'Adding...' : 'Add Featured Creator Live'}</span>
+                  </button>
+                </div>
               </form>
             </div>
 
@@ -6194,6 +6472,307 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
           </div>
         )}
 
+        {/* TAB 3B: 3D PACKAGES, PRICING & ESCROW ORDERS APPROVAL */}
+        {activeTab === 'packages' && (
+          <div className="space-y-6">
+            {/* Escrow Package Upgrade Orders */}
+            <div className="rounded-2xl border border-[#25F4EE]/35 bg-[#0B0C10] p-6 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <div className="flex items-center gap-2 text-xs font-bold text-[#25F4EE]">
+                    <Crown className="w-4 h-4" aria-hidden="true" />
+                    <span>Paid Package Escrow Orders · 100% Payouts &amp; Open Chat</span>
+                  </div>
+                  <h2 className="font-display text-xl font-bold text-white mt-0.5">
+                    Package Purchase Requests ({(overview.packageOrders || []).length})
+                  </h2>
+                  <p className="text-xs text-white/60 mt-0.5">
+                    Verify M-Pesa / Bank / PayPal receipts and click{' '}
+                    <strong>Approve &amp; Open Chat</strong>. Approved members immediately keep 100%
+                    of earnings and can message ALL creators &amp; artists.
+                  </p>
+                </div>
+                <span className="font-mono text-xs text-amber-300 font-bold">
+                  {overview.summary.pendingPackageOrders ?? 0} pending ·{' '}
+                  {overview.summary.paidPackageMembersCount ?? 0} active paid members
+                </span>
+              </div>
+
+              {!overview.packageOrders || overview.packageOrders.length === 0 ? (
+                <p className="text-xs text-white/55 py-4 border-t border-white/10">
+                  No Paid Package orders submitted yet.
+                </p>
+              ) : (
+                <div className="divide-y divide-white/10 border-t border-white/10">
+                  {overview.packageOrders.map((ord) => (
+                    <div
+                      key={ord.id}
+                      className="py-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4 text-xs"
+                    >
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono text-white/50">{ord.referenceId}</span>
+                          <span>·</span>
+                          <span className="font-bold text-white">{ord.userName}</span>
+                          <span className="text-white/60">({ord.userRole} · {ord.userEmail})</span>
+                          <span>·</span>
+                          <span className="font-bold text-[#25F4EE]">{ord.packageName}</span>
+                          <span>·</span>
+                          <span
+                            className={`font-bold ${
+                              ord.status === 'approved'
+                                ? 'text-emerald-400'
+                                : ord.status === 'declined'
+                                  ? 'text-[#FE2C55]'
+                                  : 'text-amber-300'
+                            }`}
+                          >
+                            {ord.status === 'pending_admin' ? 'Pending Admin Approval' : ord.status}
+                          </span>
+                        </div>
+                        <p className="font-mono text-white/80">
+                          {ord.method.toUpperCase()} · Ref: {ord.transactionRef || '—'} ·{' '}
+                          {ord.method === 'mpesa'
+                            ? `${ord.paymentDetails.mpesaFullName || ''} (${ord.paymentDetails.mpesaPhone || ''})`
+                            : ord.method === 'wire_transfer'
+                              ? `${ord.paymentDetails.bankAccountName || ''} · ${ord.paymentDetails.bankName || ''}`
+                              : `${ord.paymentDetails.paypalAccountName || ''} (${ord.paymentDetails.paypalEmail || ''})`}
+                        </p>
+                        {ord.payerNote && <p className="text-white/55">Note: {ord.payerNote}</p>}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <span className="font-mono text-lg font-extrabold text-[#25F4EE] mr-2 tabular-nums">
+                          ${ord.amountUsd.toFixed(2)}
+                        </span>
+                        <input
+                          type="text"
+                          placeholder="Admin note"
+                          value={noteInputs[`pkg-${ord.id}`] ?? ord.adminNote ?? ''}
+                          onChange={(e) =>
+                            setNoteInputs({ ...noteInputs, [`pkg-${ord.id}`]: e.target.value })
+                          }
+                          className="w-36 rounded-lg border border-white/15 bg-[#12141A] px-2.5 py-1.5 text-white"
+                        />
+                        <button
+                          type="button"
+                          disabled={reviewingPackageOrderId === ord.id}
+                          onClick={() =>
+                            handleReviewPackageOrder(
+                              ord.id,
+                              'approved',
+                              ord.userName,
+                              ord.packageName,
+                            )
+                          }
+                          className="rounded-lg bg-emerald-500 px-3 py-1.5 font-extrabold text-black hover:bg-emerald-400 disabled:opacity-50"
+                        >
+                          Approve &amp; Open Chat
+                        </button>
+                        <button
+                          type="button"
+                          disabled={reviewingPackageOrderId === ord.id}
+                          onClick={() =>
+                            handleReviewPackageOrder(
+                              ord.id,
+                              'declined',
+                              ord.userName,
+                              ord.packageName,
+                            )
+                          }
+                          className="rounded-lg border border-[#FE2C55]/50 px-2.5 py-1.5 font-bold text-[#FE2C55]"
+                        >
+                          Decline
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* 4-Tier 3D Package Pricing & Rules Editor */}
+            <div className="rounded-2xl border border-white/10 bg-[#0B0C10] p-6 space-y-5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h2 className="font-display text-xl font-bold text-white">
+                    4-Tier 3D Packages · Prices, Payout Split &amp; Chat Rules
+                  </h2>
+                  <p className="text-xs text-white/60 mt-0.5">
+                    Edit prices ($ USD), platform fee % (e.g. 35% on Free vs 0% for 100% payouts on
+                    Paid tiers), chat access, and Escrow instructions shown to creators &amp; artists.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={savingPackages}
+                  onClick={handleSavePackageConfig}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#25F4EE] px-4 py-2.5 text-xs font-extrabold text-black hover:bg-[#52F7F2] disabled:opacity-60 shrink-0"
+                >
+                  <Save className="w-4 h-4" aria-hidden="true" />
+                  <span>{savingPackages ? 'Saving Packages...' : 'Save All 4 Packages'}</span>
+                </button>
+              </div>
+
+              <div className="rounded-xl border border-white/10 bg-[#12141A] p-4 space-y-2 text-xs">
+                <label className="block font-bold text-white/85">
+                  Official Package Escrow Payment Instructions (shown inside 3D checkout modal)
+                </label>
+                <textarea
+                  rows={2}
+                  value={packageInstructionsDraft}
+                  onChange={(e) => {
+                    setPackagePlansDirty(true);
+                    setPackageInstructionsDraft(e.target.value);
+                  }}
+                  className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                {packagePlansDraft.map((plan, idx) => {
+                  const updatePlan = (patch: Partial<PackagePlanItem>) => {
+                    setPackagePlansDirty(true);
+                    setPackagePlansDraft((prev) =>
+                      prev.map((p, i) => (i === idx ? { ...p, ...patch } : p)),
+                    );
+                  };
+                  return (
+                    <div
+                      key={plan.id}
+                      className="rounded-2xl border border-white/15 bg-[#12141A] p-5 space-y-3.5 text-xs"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono font-bold text-[#25F4EE] uppercase">
+                          Tier #{idx + 1} · {plan.id}
+                        </span>
+                        <div className="flex items-center gap-3">
+                          <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={plan.isActive}
+                              onChange={(e) => updatePlan({ isActive: e.target.checked })}
+                            />
+                            <span className="text-white/80">Active</span>
+                          </label>
+                          <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(plan.isPopular)}
+                              onChange={(e) => updatePlan({ isPopular: e.target.checked })}
+                            />
+                            <span className="text-amber-300">Highlight Popular</span>
+                          </label>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-white/60 mb-1">Package Name</label>
+                          <input
+                            type="text"
+                            value={plan.name}
+                            onChange={(e) => updatePlan({ name: e.target.value })}
+                            className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white font-bold"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-white/60 mb-1">Ribbon Badge</label>
+                          <input
+                            type="text"
+                            value={plan.badge}
+                            onChange={(e) => updatePlan({ badge: e.target.value })}
+                            className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                          />
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block text-white/60 mb-1">Tagline</label>
+                        <input
+                          type="text"
+                          value={plan.tagline}
+                          onChange={(e) => updatePlan({ tagline: e.target.value })}
+                          className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                        />
+                      </div>
+
+                      <div className="grid grid-cols-3 gap-3 items-end">
+                        <div>
+                          <label className="block text-white/60 mb-1">Join Price ($ USD)</label>
+                          <input
+                            type="number"
+                            min="0"
+                            step="0.5"
+                            disabled={plan.id === 'free'}
+                            value={plan.priceUsd}
+                            onChange={(e) =>
+                              updatePlan({ priceUsd: Math.max(0, Number(e.target.value) || 0) })
+                            }
+                            className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 font-mono text-white disabled:opacity-50"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-white/60 mb-1">Platform Fee %</label>
+                          <input
+                            type="number"
+                            min="0"
+                            max="80"
+                            step="1"
+                            value={plan.platformFeePercent}
+                            onChange={(e) =>
+                              updatePlan({
+                                platformFeePercent: Math.min(
+                                  80,
+                                  Math.max(0, Number(e.target.value) || 0),
+                                ),
+                              })
+                            }
+                            className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 font-mono text-white"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-white/60 mb-1">Direct Chat</label>
+                          <button
+                            type="button"
+                            onClick={() => updatePlan({ chatEnabled: !plan.chatEnabled })}
+                            className={`w-full rounded-lg border px-3 py-2 font-bold ${
+                              plan.chatEnabled
+                                ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-300'
+                                : 'border-[#FE2C55]/50 bg-[#FE2C55]/15 text-[#FE2C55]'
+                            }`}
+                          >
+                            {plan.chatEnabled ? 'Open Chat' : 'Chat Locked'}
+                          </button>
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block text-white/60 mb-1">
+                          Bullet Features (one per line)
+                        </label>
+                        <textarea
+                          rows={3}
+                          value={plan.features.join('\n')}
+                          onChange={(e) =>
+                            updatePlan({
+                              features: e.target.value
+                                .split('\n')
+                                .map((s) => s.trim())
+                                .filter(Boolean),
+                            })
+                          }
+                          className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* TAB 4: CREATORS, EARNINGS CALCULATOR & DASHBOARD CONTROL */}
         {activeTab === 'creators' && (
           <div className="space-y-6">
@@ -6310,17 +6889,72 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
               })()}
             </div>
 
-            <div className="rounded-2xl border border-white/10 bg-[#0B0C10] p-6 space-y-4">
-              <h2 className="font-display text-xl font-bold">
-                Creator Accounts, Dashboard Control &amp; 26th Payouts
-              </h2>
-              {overview.creators.length === 0 ? (
-                <p className="text-sm text-white/60 py-8 text-center">
-                  No creator accounts created yet.
-                </p>
-              ) : (
+            <div className="rounded-2xl border border-white/10 bg-[#0B0C10] p-6 space-y-5">
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                <div>
+                  <h2 className="font-display text-xl font-bold">
+                    Creator Accounts, Blue Tick Verification &amp; Live Slide Control
+                  </h2>
+                  <p className="text-xs text-white/60 mt-1">
+                    New creator accounts remain hidden from the Homepage Slide until approved here. Approving grants a Blue Tick ✓ and puts them live on the Homepage Slide immediately.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5 bg-[#12141A] p-1 rounded-xl border border-white/10 text-xs">
+                  {(
+                    [
+                      ['all', `All (${overview.creators.length})`],
+                      [
+                        'pending',
+                        `Pending Slide (${overview.creators.filter((c) => (c.slideVerificationStatus || 'pending') === 'pending').length})`,
+                      ],
+                      [
+                        'approved',
+                        `Verified & Live (${overview.creators.filter((c) => Boolean(c.isVerified)).length})`,
+                      ],
+                      [
+                        'rejected',
+                        `Hidden / Declined (${overview.creators.filter((c) => c.slideVerificationStatus === 'rejected').length})`,
+                      ],
+                    ] as const
+                  ).map(([filterKey, label]) => (
+                    <button
+                      key={filterKey}
+                      type="button"
+                      onClick={() => setCreatorVerificationFilter(filterKey)}
+                      className={`px-3 py-1.5 rounded-lg font-bold transition-colors ${
+                        creatorVerificationFilter === filterKey
+                          ? 'bg-[#25F4EE] text-black'
+                          : 'text-white/70 hover:text-white'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {(() => {
+                const filteredCreators = overview.creators.filter((c) => {
+                  if (creatorVerificationFilter === 'all') return true;
+                  return (c.slideVerificationStatus || 'pending') === creatorVerificationFilter;
+                });
+
+                if (filteredCreators.length === 0) {
+                  return (
+                    <p className="text-sm text-white/60 py-8 text-center">
+                      No creator accounts match this verification filter.
+                    </p>
+                  );
+                }
+
+                return (
                 <div className="divide-y divide-white/10">
-                  {overview.creators.map((c) => {
+                  {filteredCreators.map((c) => {
+                    const verifyStatus: SlideVerificationStatus = c.slideVerificationStatus || 'pending';
+                    const verifyNoteVal =
+                      creatorVerifyNoteDrafts[c.id] !== undefined
+                        ? creatorVerifyNoteDrafts[c.id]
+                        : c.verificationNote || '';
                     const draft = creatorDrafts[c.id] || {
                       manualAdjustmentUsd: String(c.manualAdjustmentUsd ?? 0),
                       accountStatus: c.accountStatus || 'active',
@@ -6351,8 +6985,9 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                             )}
                             <div className="space-y-1">
                               <div className="flex flex-wrap items-center gap-2">
-                                <p className="font-display text-base font-bold text-white">
-                                  {c.stageName}{' '}
+                                <p className="font-display text-base font-bold text-white inline-flex items-center gap-1.5">
+                                  <span>{c.stageName}</span>
+                                  {c.isVerified && <VerifiedBadge size="md" />}
                                   <span className="font-mono text-xs font-normal text-white/50">
                                     ({c.referenceId})
                                   </span>
@@ -6372,6 +7007,20 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                                 >
                                   {(c.accountStatus || 'active') === 'suspended' ? 'Suspended' : 'Active'}
                                 </span>
+                                {c.isVerified ? (
+                                  <span className="inline-flex items-center gap-1 rounded-md bg-[#1D9BF0]/15 border border-[#1D9BF0]/40 px-2 py-0.5 text-[11px] font-bold text-[#1D9BF0]">
+                                    <VerifiedBadge size="sm" />
+                                    <span>Verified · Live on Slide</span>
+                                  </span>
+                                ) : verifyStatus === 'rejected' ? (
+                                  <span className="inline-flex items-center gap-1 rounded-md bg-[#FE2C55]/15 border border-[#FE2C55]/40 px-2 py-0.5 text-[11px] font-bold text-[#FE2C55]">
+                                    Hidden · Declined
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex items-center gap-1 rounded-md bg-amber-500/15 border border-amber-400/40 px-2 py-0.5 text-[11px] font-bold text-amber-300">
+                                    Pending Verification (Hidden)
+                                  </span>
+                                )}
                               </div>
                               <p className="text-white/70">
                                 {c.fullName} · {c.email}
@@ -6409,7 +7058,13 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                               </p>
                             </div>
                             <div className="text-right text-xs">
-                              <p className="text-white/50">Gross / Paid Out</p>
+                              <p className="text-white/50">
+                                Net / Paid Out (
+                                {typeof c.platformFeePercent === 'number'
+                                  ? `${c.platformFeePercent}% Fee`
+                                  : '35% Fee'}
+                                )
+                              </p>
                               <p className="font-mono font-bold tabular-nums text-white">
                                 ${c.grossEarningsUsd.toFixed(2)} / ${c.paidOutUsd.toFixed(2)}
                               </p>
@@ -6602,6 +7257,72 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                           </div>
                         )}
 
+                        {/* Official Slide & Blue Tick Verification Bar */}
+                        <div className="rounded-xl border border-[#1D9BF0]/30 bg-[#080B12] p-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3 text-xs">
+                          <div className="flex-1 flex flex-col sm:flex-row sm:items-center gap-2.5">
+                            <span className="font-bold text-[#1D9BF0] inline-flex items-center gap-1.5 shrink-0">
+                              <VerifiedBadge size="sm" />
+                              <span>Slide &amp; Blue Tick Review:</span>
+                            </span>
+                            <input
+                              type="text"
+                              value={verifyNoteVal}
+                              onChange={(e) =>
+                                setCreatorVerifyNoteDrafts((prev) => ({
+                                  ...prev,
+                                  [c.id]: e.target.value,
+                                }))
+                              }
+                              placeholder="Optional verification note shown to creator..."
+                              className="flex-1 rounded-lg border border-white/15 bg-black px-3 py-1.5 text-white"
+                            />
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2 shrink-0">
+                            {!c.isVerified ? (
+                              <button
+                                type="button"
+                                disabled={reviewingVerificationId === c.id}
+                                onClick={() =>
+                                  handleReviewCreatorVerification(c.id, 'approved', c.stageName)
+                                }
+                                className="inline-flex items-center gap-1.5 rounded-lg bg-[#1D9BF0] px-3.5 py-2 font-extrabold text-white hover:bg-[#1a8cd8] disabled:opacity-50 transition-colors"
+                              >
+                                <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                                <span>
+                                  {reviewingVerificationId === c.id
+                                    ? 'Verifying...'
+                                    : 'Approve & Blue Tick (Go Live on Slide)'}
+                                </span>
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={reviewingVerificationId === c.id}
+                                onClick={() =>
+                                  handleReviewCreatorVerification(c.id, 'pending', c.stageName)
+                                }
+                                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-400/45 bg-amber-500/10 px-3 py-2 font-bold text-amber-300 hover:bg-amber-500/20 disabled:opacity-50 transition-colors"
+                              >
+                                <EyeOff className="w-3.5 h-3.5" aria-hidden="true" />
+                                <span>Hide from Slide</span>
+                              </button>
+                            )}
+                            {verifyStatus !== 'rejected' && (
+                              <button
+                                type="button"
+                                disabled={reviewingVerificationId === c.id}
+                                onClick={() =>
+                                  handleReviewCreatorVerification(c.id, 'rejected', c.stageName)
+                                }
+                                className="inline-flex items-center gap-1.5 rounded-lg border border-[#FE2C55]/45 px-3 py-2 font-bold text-[#FE2C55] hover:bg-[#FE2C55]/10 disabled:opacity-50 transition-colors"
+                              >
+                                <XCircle className="w-3.5 h-3.5" aria-hidden="true" />
+                                <span>Decline</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
                         {/* Inline Creator Dashboard & Balance Controls */}
                         <div className="rounded-xl border border-white/10 bg-[#12141A] p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 text-xs items-end">
                           <div>
@@ -6671,6 +7392,118 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                           </button>
                         </div>
 
+                        {/* Admin Direct Package, Open Chat & Fee % Override */}
+                        {(() => {
+                          const key = `creator:${c.id}`;
+                          const pkgDraft = userPackageDrafts[key] || {
+                            packageId: c.packageSummary?.hasSelectedPackage
+                              ? c.packageSummary.packageId
+                              : '',
+                            chatOverrideMode: c.packageSummary?.chatOverrideMode || 'auto',
+                            platformFeeOverridePercent:
+                              typeof c.packageSummary?.platformFeeOverridePercent === 'number'
+                                ? String(c.packageSummary.platformFeeOverridePercent)
+                                : '',
+                          };
+                          const setPkgDraft = (patch: Partial<typeof pkgDraft>) =>
+                            setUserPackageDrafts((prev) => ({
+                              ...prev,
+                              [key]: { ...pkgDraft, ...patch },
+                            }));
+                          return (
+                            <div className="rounded-xl border border-amber-400/25 bg-[#121018] p-3.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 text-xs items-end">
+                              <div>
+                                <p className="text-[11px] font-bold text-amber-300 mb-1">
+                                  Active Tier: {c.packageSummary?.packageName || 'Not Selected'}
+                                </p>
+                                <select
+                                  value={pkgDraft.packageId}
+                                  onChange={(e) =>
+                                    setPkgDraft({ packageId: e.target.value as PackageTierId | '' })
+                                  }
+                                  className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                                >
+                                  <option value="">Unset (Ask on submit)</option>
+                                  <option value="free">Free (35% Fee · Chat Locked)</option>
+                                  <option value="starter">Starter Pro (100% · Open Chat)</option>
+                                  <option value="growth">Growth Pass (100% · Open Chat)</option>
+                                  <option value="vip">VIP All-Access (100% · Open Chat)</option>
+                                </select>
+                              </div>
+                              <div>
+                                <label className="block text-white/65 mb-1">Direct Chat Override</label>
+                                <select
+                                  value={pkgDraft.chatOverrideMode}
+                                  onChange={(e) =>
+                                    setPkgDraft({
+                                      chatOverrideMode: e.target.value as PackageChatOverrideMode,
+                                    })
+                                  }
+                                  className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                                >
+                                  <option value="auto">Auto (Follow Package)</option>
+                                  <option value="open">Force Open Chat</option>
+                                  <option value="locked">Force Lock Chat</option>
+                                </select>
+                              </div>
+                              <div>
+                                <label className="block text-white/65 mb-1">
+                                  Custom Fee % Override (blank = tier)
+                                </label>
+                                <input
+                                  type="number"
+                                  min="0"
+                                  max="80"
+                                  placeholder="Auto"
+                                  value={pkgDraft.platformFeeOverridePercent}
+                                  onChange={(e) =>
+                                    setPkgDraft({ platformFeeOverridePercent: e.target.value })
+                                  }
+                                  className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 font-mono text-white"
+                                />
+                              </div>
+                              <div className="text-white/70">
+                                <p>
+                                  Chat:{' '}
+                                  <strong
+                                    className={
+                                      c.packageSummary?.chatEnabled
+                                        ? 'text-emerald-400'
+                                        : 'text-[#FE2C55]'
+                                    }
+                                  >
+                                    {c.packageSummary?.chatEnabled ? 'OPEN' : 'LOCKED'}
+                                  </strong>
+                                </p>
+                                <p>
+                                  Payout:{' '}
+                                  <strong className="text-[#25F4EE]">
+                                    {100 - (c.packageSummary?.platformFeePercent ?? 35)}%
+                                  </strong>
+                                </p>
+                              </div>
+                              <button
+                                type="button"
+                                disabled={savingUserPackageKey === key}
+                                onClick={() =>
+                                  handleSaveUserPackageControl(
+                                    'creator',
+                                    c.id,
+                                    c.stageName,
+                                    c.packageSummary,
+                                  )
+                                }
+                                className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-amber-400 px-3 py-2 font-extrabold text-black hover:bg-amber-300 disabled:opacity-50"
+                              >
+                                <Crown className="w-3.5 h-3.5" aria-hidden="true" />
+                                <span>
+                                  {savingUserPackageKey === key ? 'Applying...' : 'Apply Package'}
+                                </span>
+                              </button>
+                            </div>
+                          );
+                        })()}
+
                         <div className="flex flex-wrap items-center gap-2 text-xs pt-1">
                           <KeyRound className="w-3.5 h-3.5 text-white/50" aria-hidden="true" />
                           <span className="text-white/60">Direct Password Reset:</span>
@@ -6698,7 +7531,8 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                     );
                   })}
                 </div>
-              )}
+                );
+              })()}
             </div>
           </div>
         )}
@@ -6950,6 +7784,102 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                           <span>Save Control</span>
                         </button>
                       </div>
+
+                      {/* Admin Direct Package & Open Chat Override for Artist */}
+                      {(() => {
+                        const key = `artist:${a.id}`;
+                        const pkgDraft = userPackageDrafts[key] || {
+                          packageId: a.packageSummary?.hasSelectedPackage
+                            ? a.packageSummary.packageId
+                            : '',
+                          chatOverrideMode: a.packageSummary?.chatOverrideMode || 'auto',
+                          platformFeeOverridePercent:
+                            typeof a.packageSummary?.platformFeeOverridePercent === 'number'
+                              ? String(a.packageSummary.platformFeeOverridePercent)
+                              : '',
+                        };
+                        const setPkgDraft = (patch: Partial<typeof pkgDraft>) =>
+                          setUserPackageDrafts((prev) => ({
+                            ...prev,
+                            [key]: { ...pkgDraft, ...patch },
+                          }));
+                        return (
+                          <div className="rounded-xl border border-amber-400/25 bg-[#121018] p-3.5 grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs items-end">
+                            <div>
+                              <p className="text-[11px] font-bold text-amber-300 mb-1">
+                                Active Tier: {a.packageSummary?.packageName || 'Not Selected'}
+                              </p>
+                              <select
+                                value={pkgDraft.packageId}
+                                onChange={(e) =>
+                                  setPkgDraft({ packageId: e.target.value as PackageTierId | '' })
+                                }
+                                className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                              >
+                                <option value="">Unset (Ask on submit)</option>
+                                <option value="free">Free (35% Fee · Chat Locked)</option>
+                                <option value="starter">Starter Pro (100% · Open Chat)</option>
+                                <option value="growth">Growth Pass (100% · Open Chat)</option>
+                                <option value="vip">VIP All-Access (100% · Open Chat)</option>
+                              </select>
+                            </div>
+                            <div>
+                              <label className="block text-white/65 mb-1">Direct Chat Override</label>
+                              <select
+                                value={pkgDraft.chatOverrideMode}
+                                onChange={(e) =>
+                                  setPkgDraft({
+                                    chatOverrideMode: e.target.value as PackageChatOverrideMode,
+                                  })
+                                }
+                                className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                              >
+                                <option value="auto">Auto (Follow Package)</option>
+                                <option value="open">Force Open Chat</option>
+                                <option value="locked">Force Lock Chat</option>
+                              </select>
+                            </div>
+                            <div className="text-white/70">
+                              <p>
+                                Direct Chat:{' '}
+                                <strong
+                                  className={
+                                    a.packageSummary?.chatEnabled
+                                      ? 'text-emerald-400'
+                                      : 'text-[#FE2C55]'
+                                  }
+                                >
+                                  {a.packageSummary?.chatEnabled ? 'OPEN FOR ALL' : 'LOCKED'}
+                                </strong>
+                              </p>
+                              <p>
+                                Payout Split:{' '}
+                                <strong className="text-[#25F4EE]">
+                                  {100 - (a.packageSummary?.platformFeePercent ?? 35)}%
+                                </strong>
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={savingUserPackageKey === key}
+                              onClick={() =>
+                                handleSaveUserPackageControl(
+                                  'artist',
+                                  a.id,
+                                  a.stageName,
+                                  a.packageSummary,
+                                )
+                              }
+                              className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-amber-400 px-3 py-2 font-extrabold text-black hover:bg-amber-300 disabled:opacity-50"
+                            >
+                              <Crown className="w-3.5 h-3.5" aria-hidden="true" />
+                              <span>
+                                {savingUserPackageKey === key ? 'Applying...' : 'Apply Package'}
+                              </span>
+                            </button>
+                          </div>
+                        );
+                      })()}
 
                       <div className="flex flex-wrap items-center gap-2 text-xs pt-1">
                         <KeyRound className="w-3.5 h-3.5 text-white/50" aria-hidden="true" />
