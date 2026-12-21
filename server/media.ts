@@ -25,6 +25,8 @@ interface DetectedMediaSpec {
 
 const ALLOWED_MIME_SPECS: Record<string, { mediaType: MediaKind; ext: string }> = {
   'image/jpeg': { mediaType: 'image', ext: 'jpg' },
+  'image/jpg': { mediaType: 'image', ext: 'jpg' },
+  'image/pjpeg': { mediaType: 'image', ext: 'jpg' },
   'image/png': { mediaType: 'image', ext: 'png' },
   'image/webp': { mediaType: 'image', ext: 'webp' },
   'image/gif': { mediaType: 'image', ext: 'gif' },

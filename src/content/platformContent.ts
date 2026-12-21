@@ -46,7 +46,7 @@ export const DEFAULT_SITE_CONFIG: SiteContentConfig = {
     },
   ],
   featuredSectionEyebrow: 'VYBZ Featured Creators',
-  featuredSectionTitle: 'Sample Creator Showcase',
+  featuredSectionTitle: 'Featured Creator Showcase',
   officialShowcaseEyebrow: 'Official Brand Identity',
   officialShowcaseTitle: 'VYBZ NETWORK — Built for African Music & Creators.',
   officialShowcaseBody:

@@ -47,7 +47,7 @@ export function ForgotPasswordPanel({
       }
       setInfoMessage(
         data.message ||
-          'Check your email inbox (and spam folder) for your official 6-digit password reset code.',
+          `If a matching ${role === 'creator' ? 'Creator' : 'Artist'} account exists for this email, your 6-digit code was sent. Check Inbox and Spam/Junk from no-reply@vybznetwork.com.`,
       );
       setStep('verify');
     } catch (err) {

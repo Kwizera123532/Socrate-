@@ -706,6 +706,15 @@ export async function hashPasswordResetCode(
     .join('');
 }
 
+function escapeHtmlEmail(raw: string): string {
+  return String(raw || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 export async function sendPasswordResetEmailViaResend(params: {
   resendApiKey: string;
   fromEmail: string;
@@ -716,18 +725,25 @@ export async function sendPasswordResetEmailViaResend(params: {
   appUrl?: string;
 }): Promise<void> {
   const roleLabel = params.role === 'creator' ? 'Creator Portal' : 'Artist Portal';
-  const siteUrl = (params.appUrl || 'https://vybznetwork.com').replace(/\/+$/, '');
+  const cleanedFrom = params.fromEmail.trim().replace(/^["']|["']$/g, '').trim();
+  const siteUrl = (params.appUrl || 'https://vybznetwork.com')
+    .trim()
+    .replace(/^["']|["']$/g, '')
+    .replace(/\/+$/, '');
+  const safeName = escapeHtmlEmail(params.recipientName || 'Member');
+  const safeSiteUrl = escapeHtmlEmail(siteUrl);
+  const safeCode = escapeHtmlEmail(params.code);
   const html = `
     <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 520px; margin: 0 auto; background: #0B0C10; color: #FFFFFF; padding: 32px; border-radius: 16px; border: 1px solid #222633;">
       <div style="font-size: 12px; letter-spacing: 0.14em; text-transform: uppercase; color: #25F4EE; font-weight: 700;">VYBZ NETWORK · OFFICIAL SECURITY</div>
       <h1 style="margin: 12px 0 8px; font-size: 22px; color: #FFFFFF;">Reset Your ${roleLabel} Password</h1>
       <p style="margin: 0 0 20px; color: #B4BAC6; font-size: 14px; line-height: 1.6;">
-        Hello ${params.recipientName || 'Member'},<br/>
-        Use the official 6-digit verification code below to set a new password on <a href="${siteUrl}" style="color: #25F4EE; text-decoration: none;">VYBZNETWORK.COM</a>.
+        Hello ${safeName},<br/>
+        Use the official 6-digit verification code below to set a new password on <a href="${safeSiteUrl}" style="color: #25F4EE; text-decoration: none;">VYBZNETWORK.COM</a>.
       </p>
       <div style="background: #141720; border: 1px solid #25F4EE; border-radius: 12px; padding: 18px; text-align: center; margin: 20px 0;">
         <div style="font-size: 11px; color: #9CA3AF; text-transform: uppercase; letter-spacing: 0.12em;">Verification Code (Valid 15 Minutes)</div>
-        <div style="font-size: 32px; font-weight: 800; letter-spacing: 0.22em; color: #25F4EE; font-family: monospace; margin-top: 6px;">${params.code}</div>
+        <div style="font-size: 32px; font-weight: 800; letter-spacing: 0.22em; color: #25F4EE; font-family: monospace; margin-top: 6px;">${safeCode}</div>
       </div>
       <p style="margin: 0; color: #8A93A2; font-size: 12px; line-height: 1.5;">
         If you did not request a password reset, you can safely ignore this email. Never share this code with anyone.
@@ -739,12 +755,12 @@ export async function sendPasswordResetEmailViaResend(params: {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${params.resendApiKey}`,
+      Authorization: `Bearer ${params.resendApiKey.trim()}`,
     },
     body: JSON.stringify({
-      from: params.fromEmail,
-      to: [params.toEmail],
-      subject: `VYBZ NETWORK Password Reset Code: ${params.code}`,
+      from: cleanedFrom,
+      to: [params.toEmail.trim()],
+      subject: `Your VYBZ NETWORK ${roleLabel} verification code`,
       html,
       text: `VYBZ NETWORK (${roleLabel}) Password Reset Code: ${params.code}. Valid for 15 minutes. Visit ${siteUrl} to finish resetting your password.`,
     }),

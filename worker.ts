@@ -124,6 +124,8 @@ const VALID_SECTIONS = new Set<SectionTarget>([
 
 const ALLOWED_MIME_SPECS: Record<string, { mediaType: MediaKind; ext: string }> = {
   'image/jpeg': { mediaType: 'image', ext: 'jpg' },
+  'image/jpg': { mediaType: 'image', ext: 'jpg' },
+  'image/pjpeg': { mediaType: 'image', ext: 'jpg' },
   'image/png': { mediaType: 'image', ext: 'png' },
   'image/webp': { mediaType: 'image', ext: 'webp' },
   'image/gif': { mediaType: 'image', ext: 'gif' },
@@ -1260,27 +1262,32 @@ export default {
         const q = cleanText(url.searchParams.get('q'), 100).toLowerCase();
         const category = cleanText(url.searchParams.get('category'), 60).toLowerCase();
         const db = await repo.readFullDatabase();
-        const profiles = db.featured_creators.filter((profile) => {
-          const matchesCat =
-            !category ||
-            category === 'all' ||
-            profile.categories.some((c) => c.toLowerCase() === category);
-          const matchesQ =
-            !q ||
-            profile.name.toLowerCase().includes(q) ||
-            profile.primaryRole.toLowerCase().includes(q) ||
-            profile.portfolioSummary.toLowerCase().includes(q) ||
-            profile.categories.some((c) => c.toLowerCase().includes(q));
-          return matchesCat && matchesQ;
-        });
+        const verifiedSet = new Set(db.siteConfig?.verifiedFeaturedCreatorIds || []);
+        const profiles = db.featured_creators
+          .filter((profile) => {
+            const matchesCat =
+              !category ||
+              category === 'all' ||
+              profile.categories.some((c) => c.toLowerCase() === category);
+            const matchesQ =
+              !q ||
+              profile.name.toLowerCase().includes(q) ||
+              profile.primaryRole.toLowerCase().includes(q) ||
+              profile.portfolioSummary.toLowerCase().includes(q) ||
+              profile.categories.some((c) => c.toLowerCase().includes(q));
+            return matchesCat && matchesQ;
+          })
+          .map((profile) => ({
+            ...profile,
+            isVerified: verifiedSet.has(profile.id) || Boolean(profile.isVerified),
+          }));
         return json(
           {
             profiles,
-            notice:
-              'Illustrative sample profiles only. No confirmed membership, follower statistics, availability, or pricing are claimed.',
+            notice: 'Featured creators & showcase profiles managed by VYBZ NETWORK.',
           },
           200,
-          secHeaders,
+          { ...secHeaders, 'Cache-Control': 'no-store' },
         );
       }
 
@@ -1316,7 +1323,7 @@ export default {
               .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)),
           },
           200,
-          secHeaders,
+          { ...secHeaders, 'Cache-Control': 'no-store' },
         );
       }
 
@@ -2154,19 +2161,22 @@ export default {
         const db = await repo.readFullDatabase();
         const account =
           role === 'creator'
-            ? db.creator_accounts.find((c) => c.email.toLowerCase() === email)
-            : db.artist_accounts.find((a) => a.email.toLowerCase() === email);
+            ? db.creator_accounts.find((c) => c.email.trim().toLowerCase() === email)
+            : db.artist_accounts.find((a) => a.email.trim().toLowerCase() === email);
 
         if (account) {
           const pepper = (env.SESSION_SECRET || env.SUPABASE_SERVICE_ROLE_KEY || 'vybz-reset').trim();
           const code = generateSixDigitCode();
           const codeHash = await hashPasswordResetCode(email, role, code, pepper);
           const now = Date.now();
-          const resets = normalizePasswordResets(
+          const existingResets = normalizePasswordResets(
             await repo.getSettingJson<PasswordResetRecord[]>(SETTING_KEY_PASSWORD_RESETS, []),
-          ).filter((r) => Date.parse(r.expiresAt) > now && !(r.email === email && r.role === role));
+          );
+          const nextResets = existingResets.filter(
+            (r) => Date.parse(r.expiresAt) > now && !(r.email === email && r.role === role),
+          );
 
-          resets.push({
+          nextResets.push({
             id: crypto.randomUUID(),
             email,
             role,
@@ -2175,24 +2185,32 @@ export default {
             attempts: 0,
             createdAt: new Date(now).toISOString(),
           });
-          await repo.saveSettingJson(SETTING_KEY_PASSWORD_RESETS, resets);
+          await repo.saveSettingJson(SETTING_KEY_PASSWORD_RESETS, nextResets);
 
-          await sendPasswordResetEmailViaResend({
-            resendApiKey: resendKey,
-            fromEmail: (env.EMAIL_FROM || 'VYBZ NETWORK <noreply@vybznetwork.com>').trim(),
-            toEmail: account.email,
-            recipientName: account.stageName,
-            role,
-            code,
-            appUrl: env.APP_URL,
-          });
+          try {
+            await sendPasswordResetEmailViaResend({
+              resendApiKey: resendKey,
+              fromEmail: (env.EMAIL_FROM || 'VYBZNETWORK <no-reply@vybznetwork.com>').trim(),
+              toEmail: account.email,
+              recipientName: account.stageName,
+              role,
+              code,
+              appUrl: env.APP_URL,
+            });
+          } catch (mailErr) {
+            await repo.saveSettingJson(SETTING_KEY_PASSWORD_RESETS, existingResets).catch(() => {});
+            const mailMsg =
+              mailErr instanceof Error ? mailErr.message : 'Email delivery service error.';
+            console.error('[Worker Password Reset Email Error]', role, mailMsg);
+            return json({ error: mailMsg }, 502, secHeaders);
+          }
         }
 
         return json(
           {
             ok: true,
             message:
-              'If an account matches this email, an official 6-digit password reset code has been sent.',
+              'If a matching account exists in this portal, your 6-digit verification code has been sent. Check Inbox and Spam/Junk from no-reply@vybznetwork.com.',
           },
           200,
           secHeaders,
@@ -2845,7 +2863,7 @@ export default {
             originalFilename = cleanText(file.name, 160) || undefined;
             hint = cleanText(form.get('hint'), 40) || 'site';
             altText = cleanText(form.get('altText'), 240) || undefined;
-            const kindParam = cleanText(form.get('mediaKind'), 20);
+            const kindParam = cleanText(form.get('mediaKind') || form.get('kind'), 20);
             if (kindParam === 'image' || kindParam === 'video') allowedKind = kindParam;
           } else {
             const body = await readJsonBody(request);
@@ -3107,7 +3125,13 @@ export default {
             categories: db.categories,
             mediaAssets,
             homepageBanners: db.homepage_banners.slice().sort((a, b) => a.sortOrder - b.sortOrder),
-            featuredCreators: db.featured_creators,
+            featuredCreators: (() => {
+              const verifiedSet = new Set(db.siteConfig?.verifiedFeaturedCreatorIds || []);
+              return db.featured_creators.map((profile) => ({
+                ...profile,
+                isVerified: verifiedSet.has(profile.id) || Boolean(profile.isVerified),
+              }));
+            })(),
             sectionPosts: db.section_posts
               .slice()
               .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)),
@@ -3491,14 +3515,18 @@ export default {
         const body = await readJsonBody(request);
         if (!body) return json({ error: 'Invalid JSON request.' }, 400, secHeaders);
 
+        const id = cleanText(body.id, 80) || undefined;
         const title = cleanText(body.title, 180);
         const eyebrow = cleanText(body.eyebrow, 100);
         const subtitle = cleanText(body.subtitle, 600);
         const ctaLabel = cleanText(body.ctaLabel, 80);
         const ctaUrl = cleanText(body.ctaUrl, 400);
-        const imageUrl = cleanText(body.imageUrl, 600);
-        const videoUrl = cleanText(body.videoUrl, 600);
-        const bannerKey = makeSlug(cleanText(body.bannerKey, 80) || title || 'banner', 'banner');
+        const imageUrl = cleanText(body.imageUrl, 1000);
+        const videoUrl = cleanText(body.videoUrl, 1000);
+        const rawBannerKey = cleanText(body.bannerKey, 80);
+        const bannerKey = rawBannerKey
+          ? makeSlug(rawBannerKey, 'banner')
+          : `${makeSlug(title || 'banner', 'banner')}-${toHex(crypto.getRandomValues(new Uint8Array(2)))}`;
         const isActive = body.isActive !== false;
         const sortOrder = typeof body.sortOrder === 'number' ? body.sortOrder : 0;
 
@@ -3518,6 +3546,7 @@ export default {
         const videoMatch = videoUrl ? db.media_assets.find((m) => m.publicUrl === videoUrl) : undefined;
 
         const banner: HomepageBannerRecord = await repo.upsertBanner({
+          ...(id ? { id } : {}),
           bannerKey,
           eyebrow: eyebrow || undefined,
           title,
@@ -3724,7 +3753,7 @@ export default {
         const name = cleanText(body.name, 120);
         const primaryRole = cleanText(body.primaryRole, 120);
         const categories = cleanTextArray(body.categories, 8, 60);
-        const imageUrl = cleanText(body.imageUrl, 500);
+        const imageUrl = cleanText(body.imageUrl, 1000);
         const portraitTone = (cleanText(body.portraitTone, 20) || 'gold') as
           | 'gold'
           | 'cobalt'
@@ -3732,6 +3761,23 @@ export default {
           | 'stone';
         const portfolioSummary = cleanText(body.portfolioSummary, 800);
         const availableFormats = cleanTextArray(body.availableFormats, 8, 120);
+        const isIllustrativeSample = body.isIllustrativeSample === true;
+        const isVerified = body.isVerified === true;
+        const countryLabel = cleanText(body.countryLabel, 160) || 'Pan-Africa';
+        const audienceStatsLabel =
+          cleanText(body.audienceStatsLabel, 200) || 'Featured VYBZ Creator';
+        const languagesLabel =
+          cleanText(body.languagesLabel, 160) || 'English / Swahili / French';
+        const previousCampaignsLabel =
+          cleanText(body.previousCampaignsLabel, 200) || 'VYBZ NETWORK Featured Showcase';
+        const safeguardingNote =
+          cleanText(body.safeguardingNote, 400) ||
+          'Managed directly through VYBZ NETWORK verification & collaboration team.';
+        const disclaimer =
+          cleanText(body.disclaimer, 400) ||
+          (isIllustrativeSample
+            ? 'Illustrative sample profile only. Does not indicate confirmed membership, endorsement, availability, or pricing.'
+            : 'Featured creator showcase managed by VYBZ NETWORK Admin. Collaboration inquiries reviewed individually.');
 
         if (!name || !primaryRole || !portfolioSummary) {
           return json({ error: 'Name, primary role, and profile description are required.' }, 400, secHeaders);
@@ -3750,26 +3796,33 @@ export default {
           primaryRole,
           categories:
             categories.length > 0 ? categories : [primaryRole.split('/')[0].trim() || 'Entertainment'],
-          isIllustrativeSample: true,
+          isIllustrativeSample,
           mediaAssetId: mediaMatch?.id,
           imageUrl: imageUrl || undefined,
           portraitTone: ['gold', 'cobalt', 'ember', 'stone'].includes(portraitTone)
             ? portraitTone
             : 'gold',
-          countryLabel: 'Verified upon official onboarding',
-          audienceStatsLabel: 'Verified analytics pending profile confirmation',
-          languagesLabel: 'Provided upon profile verification',
-          previousCampaignsLabel: 'Curated VYBZ showcase profile',
+          countryLabel,
+          audienceStatsLabel,
+          languagesLabel,
+          previousCampaignsLabel,
           portfolioSummary,
           availableFormats:
             availableFormats.length > 0
               ? availableFormats
               : ['Custom Campaign Integration', 'Music Release Spotlight'],
-          safeguardingNote: 'Managed directly through VYBZ NETWORK verification & collaboration team.',
-          disclaimer:
-            'Showcase profile managed by VYBZ NETWORK Admin. Collaboration inquiries reviewed individually.',
+          safeguardingNote,
+          disclaimer,
         });
-        return json({ ok: true, profile }, 201, secHeaders);
+        if (isVerified) {
+          const verifiedSet = new Set(db.siteConfig?.verifiedFeaturedCreatorIds || []);
+          verifiedSet.add(profile.id);
+          await repo.saveSiteConfig({
+            ...db.siteConfig,
+            verifiedFeaturedCreatorIds: Array.from(verifiedSet),
+          });
+        }
+        return json({ ok: true, profile: { ...profile, isVerified } }, 201, secHeaders);
       }
 
       if (
@@ -3783,6 +3836,14 @@ export default {
         if (method === 'DELETE') {
           const ok = await repo.deleteFeaturedCreator(id);
           if (!ok) return json({ error: 'Featured creator not found.' }, 404, secHeaders);
+          const db = await repo.readFullDatabase();
+          const verifiedIds = db.siteConfig?.verifiedFeaturedCreatorIds || [];
+          if (verifiedIds.includes(id)) {
+            await repo.saveSiteConfig({
+              ...db.siteConfig,
+              verifiedFeaturedCreatorIds: verifiedIds.filter((vid) => vid !== id),
+            });
+          }
           return json({ ok: true }, 200, secHeaders);
         }
 
@@ -3794,16 +3855,21 @@ export default {
           updates.primaryRole = cleanText(body.primaryRole, 120);
         }
         if (Array.isArray(body.categories)) {
-          const cats = cleanTextArray(body.categories, 8, 60);
-          if (cats.length > 0) updates.categories = cats;
+          updates.categories = cleanTextArray(body.categories, 8, 60);
+        }
+        if (typeof body.isIllustrativeSample === 'boolean') {
+          updates.isIllustrativeSample = body.isIllustrativeSample;
         }
         if (typeof body.mediaAssetId === 'string') {
-          updates.mediaAssetId = cleanText(body.mediaAssetId, 80) || undefined;
+          updates.mediaAssetId = cleanText(body.mediaAssetId, 80);
         }
         if (typeof body.imageUrl === 'string') {
-          const img = cleanText(body.imageUrl, 500);
+          const img = cleanText(body.imageUrl, 1000);
           if (img && !isValidMediaUrl(img)) return json({ error: 'Invalid permanent image URL.' }, 400, secHeaders);
-          updates.imageUrl = img || undefined;
+          updates.imageUrl = img;
+          if (!img && updates.mediaAssetId === undefined) {
+            updates.mediaAssetId = '';
+          }
         }
         if (
           typeof body.portraitTone === 'string' &&
@@ -3823,18 +3889,35 @@ export default {
           updates.portfolioSummary = cleanText(body.portfolioSummary, 800);
         }
         if (Array.isArray(body.availableFormats)) {
-          const fmts = cleanTextArray(body.availableFormats, 8, 120);
-          if (fmts.length > 0) updates.availableFormats = fmts;
+          updates.availableFormats = cleanTextArray(body.availableFormats, 8, 120);
         }
         if (typeof body.safeguardingNote === 'string') {
           updates.safeguardingNote = cleanText(body.safeguardingNote, 400);
         }
-        if (typeof body.disclaimer === 'string' && cleanText(body.disclaimer, 400)) {
+        if (typeof body.disclaimer === 'string') {
           updates.disclaimer = cleanText(body.disclaimer, 400);
         }
         const updated = await repo.updateFeaturedCreator(id, updates);
         if (!updated) return json({ error: 'Featured creator not found.' }, 404, secHeaders);
-        return json({ ok: true, profile: updated }, 200, secHeaders);
+
+        let isVerifiedFinal = false;
+        const db = await repo.readFullDatabase();
+        const verifiedSet = new Set(db.siteConfig?.verifiedFeaturedCreatorIds || []);
+        if (typeof body.isVerified === 'boolean') {
+          const changed = verifiedSet.has(id) !== body.isVerified;
+          if (body.isVerified) verifiedSet.add(id);
+          else verifiedSet.delete(id);
+          if (changed) {
+            await repo.saveSiteConfig({
+              ...db.siteConfig,
+              verifiedFeaturedCreatorIds: Array.from(verifiedSet),
+            });
+          }
+          isVerifiedFinal = body.isVerified;
+        } else {
+          isVerifiedFinal = verifiedSet.has(id);
+        }
+        return json({ ok: true, profile: { ...updated, isVerified: isVerifiedFinal } }, 200, secHeaders);
       }
 
       if (method === 'POST' && pathname === '/api/admin/section-posts') {

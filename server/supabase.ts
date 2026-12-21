@@ -35,13 +35,15 @@ export function getSupabaseConfigStatus() {
   const anonKey = (process.env.SUPABASE_ANON_KEY || process.env.SUPABASE_PUBLISHABLE_KEY || '').trim();
   const serviceRoleKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
   const urlValid = Boolean(url) && isValidSupabaseUrl(url);
+  const isPublishableMisconfig = serviceRoleKey.startsWith('sb_publishable_');
 
   return {
-    configured: Boolean(urlValid && serviceRoleKey),
+    configured: Boolean(urlValid && serviceRoleKey && !isPublishableMisconfig),
     hasUrl: Boolean(url),
     urlValid,
     hasAnonKey: Boolean(anonKey),
     hasServiceRoleKey: Boolean(serviceRoleKey),
+    isPublishableMisconfig,
     bucket: SUPABASE_MEDIA_BUCKET,
   };
 }
@@ -51,9 +53,10 @@ export function isSupabaseConfigured(): boolean {
 }
 
 export function getSupabaseAdminClient(): SupabaseClient | null {
+  const status = getSupabaseConfigStatus();
   const url = (process.env.SUPABASE_URL || '').trim();
   const serviceRoleKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
-  if (!url || !serviceRoleKey || !isValidSupabaseUrl(url)) {
+  if (!url || !serviceRoleKey || !isValidSupabaseUrl(url) || status.isPublishableMisconfig) {
     return null;
   }
   if (!cachedAdminClient) {
@@ -76,6 +79,12 @@ export async function probeSupabaseStatus(force = false): Promise<SupabaseProbeR
   if (!status.urlValid) {
     return { configured: false, schemaReady: false, reason: 'invalid_url' };
   }
+  if (status.isPublishableMisconfig) {
+    console.warn(
+      '[Supabase] SUPABASE_SERVICE_ROLE_KEY uses a publishable key (sb_publishable_...) instead of the secret/service_role key. Falling back to local storage.',
+    );
+    return { configured: true, schemaReady: false, reason: 'auth_error' };
+  }
 
   const now = Date.now();
   if (!force && cachedProbe) {
@@ -91,7 +100,11 @@ export async function probeSupabaseStatus(force = false): Promise<SupabaseProbeR
   }
 
   try {
-    const { error } = await client.from('site_settings').select('key').limit(1);
+    const [settingsRes, privateRes] = await Promise.all([
+      client.from('site_settings').select('key').limit(1),
+      client.from('creator_accounts').select('id').limit(1),
+    ]);
+    const error = settingsRes.error || privateRes.error;
     if (!error) {
       const ready: SupabaseProbeResult = { configured: true, schemaReady: true, reason: 'ready' };
       cachedProbe = { result: ready, checkedAt: now };

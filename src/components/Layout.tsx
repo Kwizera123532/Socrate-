@@ -478,7 +478,7 @@ export function Layout({
           <div className="pt-6 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 text-xs text-white/45">
             <p>&copy; {new Date().getFullYear()} VYBZ NETWORK. All rights reserved.</p>
             <div className="flex items-center gap-4">
-              <span>Featured creator showcase cards are illustrative samples only.</span>
+              <span>Official VYBZ NETWORK Featured Creators &amp; Partnerships.</span>
               <button
                 type="button"
                 onClick={() => navigate('/admin')}
