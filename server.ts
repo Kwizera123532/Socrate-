@@ -28,8 +28,10 @@ import {
   createFeaturedCreatorProfile,
   createIndustryPartnerInquiry,
   createNewsletterSubscriber,
+  createSoundCampaign,
   createSponsorshipInquiry,
   createUserAffiliationWithdrawal,
+  createWinnerPost,
   deleteAdminSectionPost,
   deleteArtistAccount,
   deleteArtistSubmission,
@@ -42,7 +44,9 @@ import {
   deleteInquiryRecord,
   deleteMediaAssetSafe,
   deleteNewsletterSubscriber,
+  deleteSoundCampaign,
   deleteUserDirectMessage,
+  deleteWinnerPost,
   getAdminOverviewData,
   getAdminSetupStatus,
   getArtistDashboardData,
@@ -50,16 +54,20 @@ import {
   getCommunityUserProfile,
   getCommunityUsers,
   getCreatorDashboardData,
+  getLeaderboardTop20,
   getPersistenceDiagnostics,
   getPublicFeaturedCreators,
   getPublicPackagesData,
   getPublicPostBySlugOrId,
   getPublicSiteContent,
+  getPublicSoundCampaignsData,
+  getPublicWinners,
   getUserAffiliationDashboard,
   getUserMessageThreads,
   getUserThreadWithPeer,
   listMediaAssets,
   logSecurityEvent,
+  promoteCreatorPostToWinner,
   recordMonthlyPayoutForCreator,
   registerArtistAccount,
   registerCreatorAccount,
@@ -86,6 +94,8 @@ import {
   updateMediaAssetMeta,
   updateNewsletterSubscriber,
   updateSiteContentConfig,
+  updateSoundCampaign,
+  updateWinnerPost,
   upsertHomepageBanner,
   verifyAdminPasscode,
   ChatAccessMode,
@@ -102,6 +112,7 @@ import {
   WithdrawalPaymentDetails,
   WithdrawalStatus,
 } from './server/db.js';
+import type { PostQualityRating, SoundCampaignStatus } from './server/dbTypes.js';
 import {
   AuthenticatedRequest,
   createSessionToken,
@@ -519,6 +530,8 @@ async function createServer() {
       const contentUrl = cleanText(req.body.contentUrl, 400);
       const songOrCampaign = cleanText(req.body.songOrCampaign, 160);
       const notes = cleanText(req.body.notes, 600);
+      const campaignId = cleanText(req.body.campaignId, 120) || undefined;
+      const soundTitle = cleanText(req.body.soundTitle, 160) || undefined;
 
       if (!title || !platform || !isValidHttpUrl(contentUrl)) {
         res.status(400).json({ error: 'Please provide a post title, platform, and valid http(s) link.' });
@@ -532,12 +545,14 @@ async function createServer() {
         contentUrl,
         songOrCampaign,
         notes,
+        campaignId,
+        soundTitle,
       });
 
       res.status(201).json({
         ok: true,
         post,
-        message: 'Post submitted to Admin for review (15 minutes to 24 hours). Live counts & earnings start once approved.',
+        message: 'TikTok video link submitted for Admin quality review (15 min – 24 hrs). Approved videos start live counts & earnings.',
       });
     } catch (err) {
       const e = err as Error & { statusCode?: number; requiresPackage?: boolean };
@@ -854,86 +869,125 @@ async function createServer() {
     return payload?.sub;
   };
 
-  app.get('/api/community/users', async (req: Request, res: Response, next: NextFunction) => {
+  const peerPrivacyError =
+    'Direct peer chat and member browsing are disabled for privacy. Use Sound Campaigns and the Top 20 Leaderboard instead.';
+
+  app.get('/api/community/users', (_req: Request, res: Response) => {
+    res.status(403).json({ error: peerPrivacyError, disabled: true });
+  });
+
+  app.get('/api/community/users/:id', (_req: Request, res: Response) => {
+    res.status(403).json({ error: peerPrivacyError, disabled: true });
+  });
+
+  app.post('/api/community/follow/:targetId', (_req: Request, res: Response) => {
+    res.status(403).json({ error: peerPrivacyError, disabled: true });
+  });
+
+  app.get('/api/community/messages', (_req: Request, res: Response) => {
+    res.status(403).json({ error: peerPrivacyError, disabled: true });
+  });
+
+  app.get('/api/community/messages/:peerId', (_req: Request, res: Response) => {
+    res.status(403).json({ error: peerPrivacyError, disabled: true });
+  });
+
+  app.post('/api/community/messages', (_req: Request, res: Response) => {
+    res.status(403).json({ error: peerPrivacyError, disabled: true });
+  });
+
+  // ==================== SOUND CAMPAIGNS ("WORK WITH ARTISTS"), TOP 20 LEADERBOARD & WINNERS ====================
+
+  app.get('/api/sound-campaigns', async (_req: Request, res: Response, next: NextFunction) => {
     try {
       res.setHeader('Cache-Control', 'no-store');
-      const viewerId = getOptionalViewerId(req);
-      const q = cleanText(req.query.q, 80);
-      const users = await getCommunityUsers(viewerId, q);
-      res.json({ users });
+      const campaigns = await getPublicSoundCampaignsData({ includeAllStatuses: false });
+      res.json({ campaigns });
     } catch (err) {
       next(err);
     }
   });
 
-  app.get('/api/community/users/:id', async (req: Request, res: Response, next: NextFunction) => {
+  app.get('/api/artists/me/sound-campaigns', requireAuth(['artist']), async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
     try {
       res.setHeader('Cache-Control', 'no-store');
-      const viewerId = getOptionalViewerId(req);
-      const detail = await getCommunityUserProfile(String(req.params.id || ''), viewerId);
-      if (!detail) {
-        res.status(404).json({ error: 'Member profile not found.' });
-        return;
-      }
-      res.json(detail);
+      const campaigns = await getPublicSoundCampaignsData({ artistId: req.auth!.sub });
+      res.json({ campaigns });
     } catch (err) {
       next(err);
     }
   });
 
-  app.post('/api/community/follow/:targetId', requireAuth(['creator', 'artist']), async (req: AuthenticatedRequest, res: Response) => {
+  app.post('/api/artists/me/sound-campaigns', requireAuth(['artist']), async (req: AuthenticatedRequest, res: Response) => {
     try {
-      const result = await toggleCommunityFollow(req.auth!.sub, String(req.params.targetId || ''));
-      res.json({ ok: true, ...result });
+      const title = cleanText(req.body?.title, 140);
+      const soundTitle = cleanText(req.body?.soundTitle, 140);
+      const soundUrl = cleanText(req.body?.soundUrl, 500);
+      const rawCover = typeof req.body?.coverImageUrl === 'string' ? cleanText(req.body.coverImageUrl, 500) : '';
+      const coverImageUrl = rawCover && (isValidMediaUrl(rawCover) || isValidHttpUrl(rawCover)) ? rawCover : undefined;
+      const accentColor = cleanText(req.body?.accentColor, 20) || '#3d281f';
+      const prizePoolUsd = Number(req.body?.prizePoolUsd || 0);
+      const daysInput = Number(req.body?.durationDays || 14);
+      const rawEndsAt = cleanText(req.body?.endsAt, 60);
+      const endsAt =
+        rawEndsAt && Number.isFinite(Date.parse(rawEndsAt))
+          ? new Date(rawEndsAt).toISOString()
+          : new Date(Date.now() + Math.max(1, Math.min(180, Math.floor(daysInput || 14))) * 86400000).toISOString();
+      const soundsCount = Number(req.body?.soundsCount || 1);
+      const requirements = cleanText(req.body?.requirements, 1200);
+      const inspirationNotes = cleanText(req.body?.inspirationNotes, 800) || undefined;
+
+      if (!title || !soundTitle || !isValidHttpUrl(soundUrl)) {
+        res.status(400).json({ error: 'Please provide a campaign title, sound title, and valid http(s) TikTok sound link.' });
+        return;
+      }
+
+      const artistDash = await getArtistDashboardData(req.auth!.sub);
+      const campaign = await createSoundCampaign({
+        artistId: req.auth!.sub,
+        artistStageName: artistDash?.profile.stageName || req.auth!.name || 'Artist',
+        artistHandle: artistDash?.profile.handle || undefined,
+        title,
+        soundTitle,
+        soundUrl,
+        coverImageUrl,
+        accentColor,
+        prizePoolUsd: Number.isFinite(prizePoolUsd) ? Math.max(0, prizePoolUsd) : 0,
+        endsAt,
+        soundsCount: Number.isFinite(soundsCount) ? soundsCount : 1,
+        requirements: requirements || 'Use this official sound on TikTok, post publicly, and paste your video link on VYBZ for quality review.',
+        inspirationNotes,
+        status: 'pending_review',
+        isFeatured: false,
+      });
+
+      res.status(201).json({
+        ok: true,
+        campaign,
+        message: 'Sound campaign submitted to Admin. Once approved, creators will see it in Work with Artists!',
+      });
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to update follow status.' });
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to submit sound campaign.' });
     }
   });
 
-  app.get('/api/community/messages', requireAuth(['creator', 'artist']), async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+  app.get('/api/leaderboard/top-creators', async (_req: Request, res: Response, next: NextFunction) => {
     try {
-      const threads = await getUserMessageThreads(req.auth!.sub);
-      res.json({ threads });
+      res.setHeader('Cache-Control', 'no-store');
+      const leaders = await getLeaderboardTop20();
+      res.json({ leaders, updatedAt: new Date().toISOString() });
     } catch (err) {
       next(err);
     }
   });
 
-  app.get('/api/community/messages/:peerId', requireAuth(['creator', 'artist']), async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+  app.get('/api/winners', async (_req: Request, res: Response, next: NextFunction) => {
     try {
-      const data = await getUserThreadWithPeer(req.auth!.sub, String(req.params.peerId || ''));
-      if (!data) {
-        res.status(404).json({ error: 'Member conversation not found.' });
-        return;
-      }
-      res.json(data);
+      res.setHeader('Cache-Control', 'no-store');
+      const winners = await getPublicWinners(false);
+      res.json({ winners });
     } catch (err) {
       next(err);
-    }
-  });
-
-  app.post('/api/community/messages', requireAuth(['creator', 'artist']), async (req: AuthenticatedRequest, res: Response) => {
-    try {
-      const recipientId = cleanText(req.body?.recipientId, 80);
-      const text = typeof req.body?.text === 'string' ? req.body.text : '';
-      const message = await sendUserDirectMessage(req.auth!.sub, recipientId, text);
-      res.status(201).json({ ok: true, message });
-    } catch (err) {
-      const e = err as Error & {
-        statusCode?: number;
-        requiresPackageUpgrade?: boolean;
-        chatAccess?: unknown;
-      };
-      if (e.statusCode === 402) {
-        res.status(402).json({
-          error: e.message,
-          requiresPayment: true,
-          requiresPackageUpgrade: Boolean(e.requiresPackageUpgrade ?? true),
-          chatAccess: e.chatAccess,
-        });
-        return;
-      }
-      res.status(400).json({ error: e instanceof Error ? e.message : 'Unable to send message.' });
     }
   });
 
@@ -1004,74 +1058,20 @@ async function createServer() {
     }
   });
 
-  app.delete('/api/community/messages/thread/:peerId', requireAuth(['creator', 'artist']), async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
-    try {
-      const result = await clearUserMessageThread(req.auth!.sub, String(req.params.peerId || ''));
-      res.json({ ok: true, ...result });
-    } catch (err) {
-      next(err);
-    }
+  app.delete('/api/community/messages/thread/:peerId', (_req: Request, res: Response) => {
+    res.status(403).json({ error: peerPrivacyError, disabled: true });
   });
 
-  app.delete('/api/community/messages/:messageId', requireAuth(['creator', 'artist']), async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
-    try {
-      const deleted = await deleteUserDirectMessage(req.auth!.sub, String(req.params.messageId || ''));
-      if (!deleted) {
-        res.status(404).json({ error: 'Message not found or you can only delete your own messages.' });
-        return;
-      }
-      res.json({ ok: true });
-    } catch (err) {
-      next(err);
-    }
+  app.delete('/api/community/messages/:messageId', (_req: Request, res: Response) => {
+    res.status(403).json({ error: peerPrivacyError, disabled: true });
   });
 
-  app.get('/api/community/chat-payment-info', async (req: Request, res: Response, next: NextFunction) => {
-    try {
-      const viewerId = getOptionalViewerId(req);
-      const targetUserId = cleanText(req.query.targetUserId, 80) || undefined;
-      const info = await getChatPaymentInfo(viewerId, targetUserId);
-      res.json(info);
-    } catch (err) {
-      next(err);
-    }
+  app.get('/api/community/chat-payment-info', (_req: Request, res: Response) => {
+    res.status(403).json({ error: peerPrivacyError, disabled: true });
   });
 
-  app.post('/api/community/chat-unlock', requireAuth(['creator', 'artist']), async (req: AuthenticatedRequest, res: Response) => {
-    try {
-      const targetUserId = cleanText(req.body?.targetUserId, 80);
-      const method = cleanText(req.body?.method, 30) as WithdrawalMethod;
-      const transactionRef = cleanText(req.body?.transactionRef, 120);
-      const payerNote = cleanText(req.body?.payerNote, 400);
-      const rawDetails = (req.body?.paymentDetails || {}) as Record<string, unknown>;
-
-      if (!targetUserId || !['mpesa', 'wire_transfer', 'paypal'].includes(method)) {
-        res.status(400).json({ error: 'Select a valid member and payment method (M-Pesa, Wire Transfer, or PayPal).' });
-        return;
-      }
-      const validated = validateWithdrawalPaymentDetails(method, rawDetails);
-      if (validated.error || !validated.details) {
-        res.status(400).json({ error: validated.error || 'Please provide payment sender details.' });
-        return;
-      }
-
-      const requestRecord = await submitChatUnlockPayment({
-        requesterId: req.auth!.sub,
-        targetUserId,
-        method,
-        paymentDetails: validated.details,
-        transactionRef,
-        payerNote,
-      });
-
-      res.status(201).json({
-        ok: true,
-        request: requestRecord,
-        message: `Chat unlock payment (${requestRecord.referenceId}) sent to VYBZ Admin for verification.`,
-      });
-    } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to submit chat unlock payment.' });
-    }
+  app.post('/api/community/chat-unlock', (_req: Request, res: Response) => {
+    res.status(403).json({ error: peerPrivacyError, disabled: true });
   });
 
   app.get('/api/affiliation/me', requireAuth(['creator', 'artist']), async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
@@ -2299,6 +2299,19 @@ async function createServer() {
         res.status(400).json({ error: 'Content URL must begin with http:// or https://.' });
         return;
       }
+      const rawQuality = cleanText(req.body.qualityRating, 30);
+      const qualityRating: PostQualityRating | undefined = ['excellent', 'good', 'needs_work', 'poor'].includes(rawQuality)
+        ? (rawQuality as PostQualityRating)
+        : undefined;
+      const qualityFeedback = typeof req.body.qualityFeedback === 'string'
+        ? cleanText(req.body.qualityFeedback, 500)
+        : undefined;
+      const prizeAwardedUsd =
+        typeof req.body.prizeAwardedUsd === 'number' && Number.isFinite(req.body.prizeAwardedUsd)
+          ? Math.max(0, req.body.prizeAwardedUsd)
+          : undefined;
+      const campaignId = typeof req.body.campaignId === 'string' ? cleanText(req.body.campaignId, 120) : undefined;
+      const soundTitle = typeof req.body.soundTitle === 'string' ? cleanText(req.body.soundTitle, 160) : undefined;
 
       const updated = await reviewCreatorPost(id, {
         status,
@@ -2313,12 +2326,245 @@ async function createServer() {
         songOrCampaign,
         notes,
         syncApprovedAt: typeof req.body.baseViews === 'number' ? new Date().toISOString() : undefined,
+        qualityRating,
+        qualityFeedback,
+        prizeAwardedUsd,
+        campaignId,
+        soundTitle,
       });
       if (!updated) {
         res.status(404).json({ error: 'Creator post not found.' });
         return;
       }
       res.json({ ok: true, post: updated });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/admin/creator-posts/:id/promote-winner', requireAuth(['admin']), async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    try {
+      const id = String(req.params.id || '');
+      const amountWonUsd = typeof req.body?.amountWonUsd === 'number' ? req.body.amountWonUsd : undefined;
+      const quote = typeof req.body?.quote === 'string' ? cleanText(req.body.quote, 320) : undefined;
+      const winner = await promoteCreatorPostToWinner(id, { amountWonUsd, quote });
+      if (!winner) {
+        res.status(404).json({ error: 'Creator post not found.' });
+        return;
+      }
+      res.status(201).json({ ok: true, winner });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // ==================== ADMIN SOUND CAMPAIGNS & WINNERS ====================
+
+  app.get('/api/admin/sound-campaigns', requireAuth(['admin']), async (_req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    try {
+      const campaigns = await getPublicSoundCampaignsData({ includeAllStatuses: true });
+      res.json({ campaigns });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/admin/sound-campaigns', requireAuth(['admin']), async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const title = cleanText(req.body?.title, 140);
+      const soundTitle = cleanText(req.body?.soundTitle, 140);
+      const soundUrl = cleanText(req.body?.soundUrl, 500);
+      const artistStageName = cleanText(req.body?.artistStageName, 120) || 'VYBZ Artist';
+      const artistHandle = cleanText(req.body?.artistHandle, 60) || undefined;
+      const rawCover = typeof req.body?.coverImageUrl === 'string' ? cleanText(req.body.coverImageUrl, 500) : '';
+      const coverImageUrl = rawCover && (isValidMediaUrl(rawCover) || isValidHttpUrl(rawCover)) ? rawCover : undefined;
+      const accentColor = cleanText(req.body?.accentColor, 20) || '#3d281f';
+      const prizePoolUsd = Number(req.body?.prizePoolUsd || 0);
+      const daysInput = Number(req.body?.durationDays || 14);
+      const rawEndsAt = cleanText(req.body?.endsAt, 60);
+      const endsAt =
+        rawEndsAt && Number.isFinite(Date.parse(rawEndsAt))
+          ? new Date(rawEndsAt).toISOString()
+          : new Date(Date.now() + Math.max(1, Math.min(365, Math.floor(daysInput || 14))) * 86400000).toISOString();
+      const soundsCount = Number(req.body?.soundsCount || 1);
+      const requirements = cleanText(req.body?.requirements, 1200) || 'Use this official sound on TikTok and paste your video link on VYBZ for quality review.';
+      const inspirationNotes = cleanText(req.body?.inspirationNotes, 800) || undefined;
+      const rawStatus = cleanText(req.body?.status, 30);
+      const status: SoundCampaignStatus = ['pending_review', 'active', 'ended', 'rejected'].includes(rawStatus)
+        ? (rawStatus as SoundCampaignStatus)
+        : 'active';
+      const isFeatured = Boolean(req.body?.isFeatured);
+
+      if (!title || !soundTitle || !isValidHttpUrl(soundUrl)) {
+        res.status(400).json({ error: 'Campaign title, sound title, and valid http(s) sound link are required.' });
+        return;
+      }
+
+      const campaign = await createSoundCampaign({
+        artistStageName,
+        artistHandle,
+        title,
+        soundTitle,
+        soundUrl,
+        coverImageUrl,
+        accentColor,
+        prizePoolUsd: Number.isFinite(prizePoolUsd) ? Math.max(0, prizePoolUsd) : 0,
+        endsAt,
+        soundsCount: Number.isFinite(soundsCount) ? soundsCount : 1,
+        requirements,
+        inspirationNotes,
+        status,
+        isFeatured,
+      });
+
+      res.status(201).json({ ok: true, campaign });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to create sound campaign.' });
+    }
+  });
+
+  app.patch('/api/admin/sound-campaigns/:id', requireAuth(['admin']), async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    try {
+      const id = String(req.params.id || '');
+      const updates: Parameters<typeof updateSoundCampaign>[1] = {};
+      if (typeof req.body?.title === 'string') updates.title = cleanText(req.body.title, 140);
+      if (typeof req.body?.soundTitle === 'string') updates.soundTitle = cleanText(req.body.soundTitle, 140);
+      if (typeof req.body?.soundUrl === 'string') {
+        const u = cleanText(req.body.soundUrl, 500);
+        if (!isValidHttpUrl(u)) {
+          res.status(400).json({ error: 'Sound URL must start with http:// or https://.' });
+          return;
+        }
+        updates.soundUrl = u;
+      }
+      if (typeof req.body?.artistStageName === 'string') updates.artistStageName = cleanText(req.body.artistStageName, 120);
+      if (typeof req.body?.artistHandle === 'string') updates.artistHandle = cleanText(req.body.artistHandle, 60);
+      if (typeof req.body?.coverImageUrl === 'string') {
+        const rawCover = cleanText(req.body.coverImageUrl, 500);
+        updates.coverImageUrl = rawCover && (isValidMediaUrl(rawCover) || isValidHttpUrl(rawCover)) ? rawCover : '';
+      }
+      if (typeof req.body?.accentColor === 'string') updates.accentColor = cleanText(req.body.accentColor, 20);
+      if (typeof req.body?.prizePoolUsd === 'number') updates.prizePoolUsd = req.body.prizePoolUsd;
+      if (typeof req.body?.endsAt === 'string' && Number.isFinite(Date.parse(req.body.endsAt))) {
+        updates.endsAt = new Date(req.body.endsAt).toISOString();
+      }
+      if (typeof req.body?.soundsCount === 'number') updates.soundsCount = req.body.soundsCount;
+      if (typeof req.body?.requirements === 'string') updates.requirements = cleanText(req.body.requirements, 1200);
+      if (typeof req.body?.inspirationNotes === 'string') updates.inspirationNotes = cleanText(req.body.inspirationNotes, 800);
+      if (typeof req.body?.adminNote === 'string') updates.adminNote = cleanText(req.body.adminNote, 400);
+      if (typeof req.body?.isFeatured === 'boolean') updates.isFeatured = req.body.isFeatured;
+      if (typeof req.body?.status === 'string' && ['pending_review', 'active', 'ended', 'rejected'].includes(req.body.status)) {
+        updates.status = req.body.status as SoundCampaignStatus;
+      }
+      const updated = await updateSoundCampaign(id, updates);
+      if (!updated) {
+        res.status(404).json({ error: 'Sound campaign not found.' });
+        return;
+      }
+      res.json({ ok: true, campaign: updated });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.delete('/api/admin/sound-campaigns/:id', requireAuth(['admin']), async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    try {
+      const id = String(req.params.id || '');
+      if (!(await deleteSoundCampaign(id))) {
+        res.status(404).json({ error: 'Sound campaign not found.' });
+        return;
+      }
+      res.json({ ok: true });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get('/api/admin/winners', requireAuth(['admin']), async (_req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    try {
+      const winners = await getPublicWinners(true);
+      res.json({ winners });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/admin/winners', requireAuth(['admin']), async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const creatorName = cleanText(req.body?.creatorName, 120);
+      const handle = cleanText(req.body?.handle, 60) || creatorName.toLowerCase().replace(/[^a-z0-9._]/g, '');
+      const country = cleanText(req.body?.country, 80) || 'Pan-Africa';
+      const campaignTitle = cleanText(req.body?.campaignTitle, 140);
+      const soundTitle = cleanText(req.body?.soundTitle, 140) || campaignTitle;
+      const rawVideo = typeof req.body?.videoUrl === 'string' ? cleanText(req.body.videoUrl, 500) : '';
+      const videoUrl = rawVideo && isValidHttpUrl(rawVideo) ? rawVideo : undefined;
+      const rawPhoto = typeof req.body?.photoUrl === 'string' ? cleanText(req.body.photoUrl, 500) : '';
+      const photoUrl = rawPhoto && (isValidMediaUrl(rawPhoto) || isValidHttpUrl(rawPhoto)) ? rawPhoto : undefined;
+      const amountWonUsd = Number(req.body?.amountWonUsd || 0);
+      const viewsCount = Number(req.body?.viewsCount || 0);
+      const quote = typeof req.body?.quote === 'string' ? cleanText(req.body.quote, 320) : undefined;
+      const isVerified = Boolean(req.body?.isVerified);
+      const isPublished = req.body?.isPublished !== false;
+
+      if (!creatorName || !campaignTitle) {
+        res.status(400).json({ error: 'Winner creator name and campaign title are required.' });
+        return;
+      }
+
+      const winner = await createWinnerPost({
+        creatorName,
+        handle: handle || 'creator',
+        country,
+        campaignTitle,
+        soundTitle,
+        videoUrl,
+        photoUrl,
+        amountWonUsd: Number.isFinite(amountWonUsd) ? Math.max(0, amountWonUsd) : 0,
+        viewsCount: Number.isFinite(viewsCount) ? Math.max(0, viewsCount) : 0,
+        quote,
+        isVerified,
+        isPublished,
+      });
+
+      res.status(201).json({ ok: true, winner });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to post winner.' });
+    }
+  });
+
+  app.patch('/api/admin/winners/:id', requireAuth(['admin']), async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    try {
+      const id = String(req.params.id || '');
+      const updates: Parameters<typeof updateWinnerPost>[1] = {};
+      if (typeof req.body?.creatorName === 'string') updates.creatorName = cleanText(req.body.creatorName, 120);
+      if (typeof req.body?.handle === 'string') updates.handle = cleanText(req.body.handle, 60);
+      if (typeof req.body?.country === 'string') updates.country = cleanText(req.body.country, 80);
+      if (typeof req.body?.campaignTitle === 'string') updates.campaignTitle = cleanText(req.body.campaignTitle, 140);
+      if (typeof req.body?.soundTitle === 'string') updates.soundTitle = cleanText(req.body.soundTitle, 140);
+      if (typeof req.body?.quote === 'string') updates.quote = cleanText(req.body.quote, 320);
+      if (typeof req.body?.amountWonUsd === 'number') updates.amountWonUsd = req.body.amountWonUsd;
+      if (typeof req.body?.viewsCount === 'number') updates.viewsCount = req.body.viewsCount;
+      if (typeof req.body?.isVerified === 'boolean') updates.isVerified = req.body.isVerified;
+      if (typeof req.body?.isPublished === 'boolean') updates.isPublished = req.body.isPublished;
+      const updated = await updateWinnerPost(id, updates);
+      if (!updated) {
+        res.status(404).json({ error: 'Winner post not found.' });
+        return;
+      }
+      res.json({ ok: true, winner: updated });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.delete('/api/admin/winners/:id', requireAuth(['admin']), async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    try {
+      const id = String(req.params.id || '');
+      if (!(await deleteWinnerPost(id))) {
+        res.status(404).json({ error: 'Winner post not found.' });
+        return;
+      }
+      res.json({ ok: true });
     } catch (err) {
       next(err);
     }

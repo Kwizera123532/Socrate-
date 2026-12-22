@@ -11,23 +11,23 @@ import {
 export const SETTING_KEY_PACKAGES = 'vybz_packages_state';
 
 export const DEFAULT_PACKAGE_PAYMENT_INSTRUCTIONS =
-  'Send the exact package amount (USD or local equivalent) to the official VYBZ NETWORK Admin Escrow account (M-Pesa / Bank Wire / PayPal), then enter your transaction code below. Once Admin approves, 100% earnings and Open 1-on-1 Chat across all creators and artists activate immediately.';
+  'Send the exact package amount (USD or local equivalent) to the official VYBZ NETWORK Admin Escrow account (M-Pesa / Bank Wire / PayPal), then enter your transaction code below. Once Admin approves, 100% earnings and priority Sound Campaign review activate immediately.';
 
 export const DEFAULT_PACKAGE_PLANS: PackagePlanRecord[] = [
   {
     id: 'free',
     name: 'Free Starter',
-    tagline: 'Submit links & content with a 35% platform fee',
+    tagline: 'Join Sound Campaigns & submit TikTok links (35% fee)',
     badge: 'Free Tier',
     priceUsd: 0,
     platformFeePercent: 35,
     chatEnabled: false,
     accentTone: 'slate',
     features: [
-      'Submit music & video content links',
+      'Browse Artist Sound Campaigns & submit TikTok links',
       '65% creator net payouts (35% platform fee)',
+      'Appear on Top 20 Leaderboard & Winners feed',
       'Monthly settlement every 26th',
-      'Direct 1-on-1 chat locked until upgrade',
     ],
     isPopular: false,
     isActive: true,
@@ -36,17 +36,17 @@ export const DEFAULT_PACKAGE_PLANS: PackagePlanRecord[] = [
   {
     id: 'starter',
     name: 'Starter Pro',
-    tagline: 'Unlock 100% payouts & open chat everywhere',
+    tagline: 'Keep 100% payouts from Sound Campaigns & views',
     badge: '100% Payouts',
     priceUsd: 15,
     platformFeePercent: 0,
-    chatEnabled: true,
+    chatEnabled: false,
     accentTone: 'cyan',
     features: [
       '100% creator payouts (0% fee cut)',
-      'Open Direct Chat with all creators & artists',
-      'Unlimited music & content link submissions',
-      'Standard 15m–24h link verification',
+      'Unlimited TikTok sound video submissions',
+      'Fast video quality review by Admin',
+      'Eligible for Winner Payout bonuses',
     ],
     isPopular: false,
     isActive: true,
@@ -55,17 +55,17 @@ export const DEFAULT_PACKAGE_PLANS: PackagePlanRecord[] = [
   {
     id: 'growth',
     name: 'Growth Pass',
-    tagline: 'Priority campaigns, 100% revenue & open chat',
+    tagline: 'Priority Sound Campaigns & 100% revenue',
     badge: 'Most Popular',
     priceUsd: 35,
     platformFeePercent: 0,
-    chatEnabled: true,
+    chatEnabled: false,
     accentTone: 'crimson',
     features: [
       '100% creator payouts (0% fee cut)',
-      'Open Direct Chat with all creators & artists',
-      'Priority review for artist & creator links',
-      'Eligible for paid brand briefs & collabs',
+      'Priority placement in Artist Sound Campaigns',
+      'Priority Admin video quality inspection',
+      'Eligible for Top 20 Winner spotlights',
     ],
     isPopular: true,
     isActive: true,
@@ -74,17 +74,17 @@ export const DEFAULT_PACKAGE_PLANS: PackagePlanRecord[] = [
   {
     id: 'vip',
     name: 'VIP All-Access',
-    tagline: 'Full 100% earnings, VIP slide & open chat access',
+    tagline: 'Full 100% earnings, Blue Tick priority & VIP campaigns',
     badge: 'VIP Priority',
     priceUsd: 75,
     platformFeePercent: 0,
-    chatEnabled: true,
+    chatEnabled: false,
     accentTone: 'gold',
     features: [
       '100% creator payouts (0% fee cut)',
-      'Open Direct Chat with all creators & artists',
-      'Top priority for Featured Showcase & Blue Tick',
-      'Dedicated sponsor & label matchmaking',
+      'Top priority for Blue Tick Verified Account',
+      'VIP featured Sound Campaigns & prize pools',
+      'Dedicated sponsor & label brief access',
     ],
     isPopular: false,
     isActive: true,

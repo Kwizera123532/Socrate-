@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
+  Award,
   Calculator,
   CheckCircle2,
   Clock,
@@ -20,6 +21,7 @@ import {
   LogOut,
   Mail,
   MessageSquare,
+  Music2,
   Plus,
   RefreshCw,
   Save,
@@ -27,6 +29,7 @@ import {
   Shield,
   Star,
   Trash2,
+  Trophy,
   Upload,
   Wallet,
   X,
@@ -52,6 +55,7 @@ import {
   PayoutItem,
   PayoutScheduleInfo,
   PostPublishStatus,
+  PostQualityRating,
   PublicCreatorProfile,
   ReviewStatus,
   RoutePath,
@@ -60,6 +64,9 @@ import {
   SiteContentConfig,
   SitePagesConfig,
   SlideVerificationStatus,
+  SoundCampaignItem,
+  SoundCampaignStatus,
+  WinnerPostItem,
   WithdrawalRequestItem,
   WithdrawalStatus,
 } from '../types/platform';
@@ -113,7 +120,12 @@ interface AdminOverviewData {
     pendingChatUnlocks?: number;
     pendingPackageOrders?: number;
     paidPackageMembersCount?: number;
+    activeSoundCampaigns?: number;
+    pendingSoundCampaigns?: number;
+    publishedWinners?: number;
   };
+  soundCampaigns?: SoundCampaignItem[];
+  winners?: WinnerPostItem[];
   artistSubmissions: ArtistSubmissionItem[];
   creatorPosts: CreatorPostItem[];
   creators: (CreatorProfile & {
@@ -213,6 +225,7 @@ interface LinkMetricsResult {
 }
 
 type AdminTab =
+  | 'sounds_winners'
   | 'artist_links'
   | 'creator_posts'
   | 'withdrawals'
@@ -357,7 +370,44 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
     songOrCampaign: '',
     notes: '',
     adminNote: '',
+    qualityRating: '' as '' | PostQualityRating,
+    qualityFeedback: '',
+    prizeAwardedUsd: '0',
   });
+
+  // Sound Campaigns & Winners Manager state
+  const [newCampaignForm, setNewCampaignForm] = useState({
+    title: '',
+    artistName: '',
+    soundTitle: '',
+    tiktokSoundUrl: '',
+    coverImageUrl: '',
+    accentColor: '#3d281f',
+    prizePoolUsd: '600',
+    deadlineDays: '14',
+    soundsCount: '1',
+    brief: '',
+    inspirationGuidelines: '',
+    isFeatured: true,
+    status: 'active' as SoundCampaignStatus,
+  });
+  const [savingCampaign, setSavingCampaign] = useState(false);
+
+  const [newWinnerForm, setNewWinnerForm] = useState({
+    creatorName: '',
+    handle: '',
+    country: '',
+    photoUrl: '',
+    campaignTitle: '',
+    soundTitle: '',
+    videoUrl: '',
+    amountWonUsd: '250',
+    viewsCount: '50000',
+    quote: '',
+    isVerified: true,
+    isPublished: true,
+  });
+  const [savingWinner, setSavingWinner] = useState(false);
 
   // Live Video Link View Checker & Auto-Sync
   const [linkCheckUrl, setLinkCheckUrl] = useState('');
@@ -1172,6 +1222,9 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
       songOrCampaign?: string;
       notes?: string;
       adminNote?: string;
+      qualityRating?: PostQualityRating;
+      qualityFeedback?: string;
+      prizeAwardedUsd?: number;
     },
   ) => {
     if (!token) return;
@@ -1191,7 +1244,7 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
     if (res.ok) {
       showSuccess(
         status === 'approved'
-          ? 'Success: Creator post updated & live earnings active.'
+          ? 'Success: Creator post approved & quality review saved.'
           : status === 'rejected'
             ? 'Success: Creator post declined.'
             : 'Success: Creator post set to Pending Review.',
@@ -1200,6 +1253,198 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
       fetchOverview();
     } else {
       showError(data.error || 'Unable to update creator post.');
+    }
+  };
+
+  const handlePromotePostToWinner = async (post: CreatorPostItem) => {
+    if (!token) return;
+    const amountNum =
+      post.prizeAwardedUsd && post.prizeAwardedUsd > 0
+        ? post.prizeAwardedUsd
+        : Math.max(10, Math.round(post.earningsUsd || 25));
+    const res = await fetch(`/api/admin/creator-posts/${post.id}/promote-winner`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        amountWonUsd: amountNum,
+        campaignTitle: post.songOrCampaign || post.title,
+        soundTitle: post.soundTitle || post.songOrCampaign || 'Featured Sound',
+        quote: post.qualityFeedback || '',
+      }),
+    });
+    const data = await res.json();
+    if (res.ok) {
+      showSuccess(`Published ${post.creatorStageName} as a Paid Sound Winner ($${amountNum})!`);
+      fetchOverview();
+    } else {
+      showError(data.error || 'Could not publish winner post.');
+    }
+  };
+
+  const handleCreateSoundCampaign = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!token) return;
+    setSavingCampaign(true);
+    try {
+      const res = await fetch('/api/admin/sound-campaigns', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          title: newCampaignForm.title.trim(),
+          artistStageName: newCampaignForm.artistName.trim(),
+          soundTitle: newCampaignForm.soundTitle.trim(),
+          soundUrl: newCampaignForm.tiktokSoundUrl.trim(),
+          coverImageUrl: newCampaignForm.coverImageUrl.trim(),
+          accentColor: newCampaignForm.accentColor,
+          prizePoolUsd: Number(newCampaignForm.prizePoolUsd || 0),
+          durationDays: Number(newCampaignForm.deadlineDays || 14),
+          soundsCount: Number(newCampaignForm.soundsCount || 1),
+          requirements: newCampaignForm.brief.trim(),
+          inspirationNotes: newCampaignForm.inspirationGuidelines.trim(),
+          isFeatured: newCampaignForm.isFeatured,
+          status: newCampaignForm.status,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        showSuccess('Sound campaign saved and updated live.');
+        setNewCampaignForm({
+          title: '',
+          artistName: '',
+          soundTitle: '',
+          tiktokSoundUrl: '',
+          coverImageUrl: '',
+          accentColor: '#3d281f',
+          prizePoolUsd: '600',
+          deadlineDays: '14',
+          soundsCount: '1',
+          brief: '',
+          inspirationGuidelines: '',
+          isFeatured: true,
+          status: 'active',
+        });
+        fetchOverview();
+      } else {
+        showError(data.error || 'Could not create sound campaign.');
+      }
+    } finally {
+      setSavingCampaign(false);
+    }
+  };
+
+  const handleUpdateSoundCampaign = async (
+    id: string,
+    patch: { status?: SoundCampaignStatus; isFeatured?: boolean; deadlineDays?: number },
+  ) => {
+    if (!token) return;
+    const res = await fetch(`/api/admin/sound-campaigns/${id}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(patch),
+    });
+    if (res.ok) {
+      showSuccess('Sound campaign updated.');
+      fetchOverview();
+    } else {
+      showError('Unable to update sound campaign.');
+    }
+  };
+
+  const handleDeleteSoundCampaign = async (id: string) => {
+    if (!token) return;
+    const res = await fetch(`/api/admin/sound-campaigns/${id}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (res.ok) {
+      showSuccess('Sound campaign deleted.');
+      fetchOverview();
+    } else {
+      showError('Unable to delete sound campaign.');
+    }
+  };
+
+  const handleCreateWinner = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!token) return;
+    setSavingWinner(true);
+    try {
+      const res = await fetch('/api/admin/winners', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          ...newWinnerForm,
+          amountWonUsd: Number(newWinnerForm.amountWonUsd || 0),
+          viewsCount: Number(newWinnerForm.viewsCount || 0),
+        }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        showSuccess('Winner post published to the Winners showcase.');
+        setNewWinnerForm({
+          creatorName: '',
+          handle: '',
+          country: '',
+          photoUrl: '',
+          campaignTitle: '',
+          soundTitle: '',
+          videoUrl: '',
+          amountWonUsd: '250',
+          viewsCount: '50000',
+          quote: '',
+          isVerified: true,
+          isPublished: true,
+        });
+        fetchOverview();
+      } else {
+        showError(data.error || 'Could not create winner post.');
+      }
+    } finally {
+      setSavingWinner(false);
+    }
+  };
+
+  const handleToggleWinnerPublish = async (id: string, isPublished: boolean) => {
+    if (!token) return;
+    const res = await fetch(`/api/admin/winners/${id}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ isPublished }),
+    });
+    if (res.ok) {
+      showSuccess(isPublished ? 'Winner published live.' : 'Winner hidden from public feed.');
+      fetchOverview();
+    } else {
+      showError('Unable to update winner visibility.');
+    }
+  };
+
+  const handleDeleteWinner = async (id: string) => {
+    if (!token) return;
+    const res = await fetch(`/api/admin/winners/${id}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (res.ok) {
+      showSuccess('Winner post removed.');
+      fetchOverview();
+    } else {
+      showError('Unable to remove winner post.');
     }
   };
 
@@ -2608,8 +2853,12 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
         <div className="flex flex-wrap items-center gap-1.5 p-1 bg-[#0B0C10] border border-white/10 rounded-xl w-fit">
           {(
             [
+              [
+                'sounds_winners',
+                `Sounds & Winners (${(overview.soundCampaigns || []).length}${(overview.summary.pendingSoundCampaigns ?? 0) > 0 ? ` · ${overview.summary.pendingSoundCampaigns} pending` : ''})`,
+              ],
               ['artist_links', `Artist Links (${overview.artistSubmissions.length})`],
-              ['creator_posts', `Creator Posts (${overview.creatorPosts.length})`],
+              ['creator_posts', `Creator Videos (${overview.creatorPosts.length})`],
               [
                 'withdrawals',
                 `Withdrawals (${(overview.withdrawalRequests || []).filter((w) => w.status === 'pending' || w.status === 'approved').length})`,
@@ -3251,10 +3500,19 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                               <ExternalLink className="w-3 h-3 shrink-0" aria-hidden="true" />
                             </a>
                             <p className="text-xs text-white/60">
-                              Campaign: {post.songOrCampaign || 'General'}
+                              Sound / Campaign: {post.soundTitle || post.songOrCampaign || 'General'}
+                              {post.qualityRating ? ` · Quality: ${post.qualityRating.toUpperCase()}` : ''}
+                              {post.prizeAwardedUsd && post.prizeAwardedUsd > 0
+                                ? ` · Prize: $${post.prizeAwardedUsd.toFixed(2)}`
+                                : ''}
                               {post.notes ? ` · Notes: ${post.notes}` : ''}
                               {post.adminNote ? ` · Admin Note: ${post.adminNote}` : ''}
                             </p>
+                            {post.qualityFeedback && (
+                              <p className="text-xs text-[#25F4EE]/90">
+                                Quality Feedback: {post.qualityFeedback}
+                              </p>
+                            )}
                           </div>
 
                           <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -3319,6 +3577,15 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                             </button>
                             <button
                               type="button"
+                              onClick={() => handlePromotePostToWinner(post)}
+                              title="Publish this creator as a Paid Sound Winner"
+                              className="inline-flex items-center gap-1 rounded-lg bg-amber-400 px-3 py-2 text-xs font-extrabold text-black hover:bg-amber-300"
+                            >
+                              <Award className="w-3.5 h-3.5" aria-hidden="true" />
+                              <span>Post as Winner</span>
+                            </button>
+                            <button
+                              type="button"
                               onClick={() => {
                                 if (isEditing) {
                                   setEditingPostId(null);
@@ -3335,6 +3602,9 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                                     songOrCampaign: post.songOrCampaign || '',
                                     notes: post.notes || '',
                                     adminNote: post.adminNote || '',
+                                    qualityRating: post.qualityRating || '',
+                                    qualityFeedback: post.qualityFeedback || '',
+                                    prizeAwardedUsd: String(post.prizeAwardedUsd ?? 0),
                                   });
                                 }
                               }}
@@ -3454,6 +3724,50 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                               />
                             </div>
                             <div>
+                              <label className="block text-white/60 mb-1">Video Quality Rating</label>
+                              <select
+                                value={postEditForm.qualityRating}
+                                onChange={(e) =>
+                                  setPostEditForm({
+                                    ...postEditForm,
+                                    qualityRating: e.target.value as '' | PostQualityRating,
+                                  })
+                                }
+                                className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                              >
+                                <option value="">Not rated yet</option>
+                                <option value="excellent">Excellent</option>
+                                <option value="good">Good</option>
+                                <option value="needs_work">Needs Work</option>
+                                <option value="poor">Poor / Low Quality</option>
+                              </select>
+                            </div>
+                            <div>
+                              <label className="block text-white/60 mb-1">Prize Awarded (USD)</label>
+                              <input
+                                type="number"
+                                min="0"
+                                step="1"
+                                value={postEditForm.prizeAwardedUsd}
+                                onChange={(e) =>
+                                  setPostEditForm({ ...postEditForm, prizeAwardedUsd: e.target.value })
+                                }
+                                className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 font-mono text-white"
+                              />
+                            </div>
+                            <div className="sm:col-span-2">
+                              <label className="block text-white/60 mb-1">Quality Feedback (shown to creator)</label>
+                              <input
+                                type="text"
+                                placeholder="Great energy and sound sync / Improve lighting & hook..."
+                                value={postEditForm.qualityFeedback}
+                                onChange={(e) =>
+                                  setPostEditForm({ ...postEditForm, qualityFeedback: e.target.value })
+                                }
+                                className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                              />
+                            </div>
+                            <div>
                               <label className="block text-white/60 mb-1">Admin Review Note</label>
                               <input
                                 type="text"
@@ -3480,11 +3794,14 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                                     songOrCampaign: postEditForm.songOrCampaign,
                                     notes: postEditForm.notes,
                                     adminNote: postEditForm.adminNote,
+                                    qualityRating: postEditForm.qualityRating || undefined,
+                                    qualityFeedback: postEditForm.qualityFeedback || undefined,
+                                    prizeAwardedUsd: Math.max(0, Number(postEditForm.prizeAwardedUsd) || 0),
                                   })
                                 }
                                 className="w-full rounded-lg bg-[#25F4EE] px-4 py-2 font-extrabold text-black hover:bg-[#52F7F2]"
                               >
-                                Save All Edits
+                                Save All Edits &amp; Quality
                               </button>
                             </div>
                           </div>
@@ -6294,150 +6611,16 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
               )}
             </div>
 
-            {/* Paid Chat Membership Escrow Queue (Admin Approval unlocks 2-way messaging) */}
-            <div className="pt-6 border-t border-white/10 space-y-4">
-              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-                <div>
-                  <div className="flex items-center gap-2 text-xs font-bold text-[#25F4EE]">
-                    <MessageSquare className="w-4 h-4" aria-hidden="true" />
-                    <span>Paid Chat Membership Escrow Queue</span>
-                  </div>
-                  <h3 className="font-display text-lg font-bold text-white mt-0.5">
-                    Paid Chat Unlock Requests ({(overview.chatUnlockRequests || []).length})
-                  </h3>
-                  <p className="text-xs text-white/60 mt-0.5">
-                    Members pay the creator/artist&apos;s Chat Fee directly to VYBZ Admin Escrow.
-                    Verify receipt and click <strong>Approve &amp; Unlock Chat</strong> to enable 2-way
-                    direct messaging immediately.
-                  </p>
-                </div>
-              </div>
-
-              {/* Official Admin Escrow Payment Instructions Editor */}
-              <div className="rounded-xl border border-white/10 bg-[#12141A] p-4 space-y-2.5 text-xs">
-                <label className="block font-bold text-white/85">
-                  Official Admin Escrow Payment Instructions (shown to members unlocking Paid Chat)
-                </label>
-                <textarea
-                  rows={2}
-                  value={chatInstructionsDraft}
-                  onChange={(e) => {
-                    setChatInstructionsDirty(true);
-                    setChatInstructionsDraft(e.target.value);
-                  }}
-                  placeholder="Enter M-Pesa Paybill / Till / Bank Wire / PayPal instructions where members send Paid Chat fees..."
-                  className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
-                />
-                <div className="flex justify-end">
-                  <button
-                    type="button"
-                    disabled={savingChatInstructions}
-                    onClick={handleSaveChatPaymentInstructions}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#25F4EE] px-3.5 py-2 text-xs font-extrabold text-black hover:bg-[#52F7F2] disabled:opacity-60"
-                  >
-                    <Save className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>
-                      {savingChatInstructions ? 'Saving...' : 'Save Escrow Payment Instructions'}
-                    </span>
-                  </button>
-                </div>
-              </div>
-
-              {(!overview.chatUnlockRequests || overview.chatUnlockRequests.length === 0) ? (
-                <p className="text-xs text-white/55">
-                  No paid chat unlock requests submitted yet.
+            {/* Peer-to-Peer Chat Removed Notice */}
+            <div className="pt-6 border-t border-white/10">
+              <div className="rounded-xl border border-white/10 bg-[#12141A] p-4 flex items-center gap-3 text-xs text-white/70">
+                <Shield className="w-4 h-4 text-[#25F4EE] shrink-0" aria-hidden="true" />
+                <p>
+                  Peer-to-peer chat and paid chat unlocks are disabled for member privacy. Creators
+                  and Artists collaborate exclusively through <strong>Sounds &amp; Winners</strong>,
+                  while only the <strong>Top 20 Leaderboard</strong> is visible across accounts.
                 </p>
-              ) : (
-                <div className="divide-y divide-white/10">
-                  {overview.chatUnlockRequests.map((reqItem) => {
-                    const targetAccount =
-                      overview.creators.find((c) => c.id === reqItem.targetUserId) ||
-                      overview.artists.find((a) => a.id === reqItem.targetUserId);
-                    return (
-                      <div
-                        key={reqItem.id}
-                        className="py-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4 text-xs"
-                      >
-                        <div className="space-y-1.5">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="font-mono text-white/50">{reqItem.referenceId}</span>
-                            <span>·</span>
-                            <span className="font-bold text-white">{reqItem.requesterName}</span>
-                            <span className="text-white/60">({reqItem.requesterRole}) wants to chat with</span>
-                            <span className="font-bold text-[#25F4EE]">{reqItem.targetName}</span>
-                            <span className="text-white/60">({reqItem.targetRole})</span>
-                            <span>·</span>
-                            <span
-                              className={`font-bold ${
-                                reqItem.status === 'approved'
-                                  ? 'text-emerald-400'
-                                  : reqItem.status === 'declined'
-                                    ? 'text-[#FE2C55]'
-                                    : 'text-amber-300'
-                              }`}
-                            >
-                              {reqItem.status === 'pending_admin'
-                                ? 'Pending Admin Confirmation'
-                                : reqItem.status}
-                            </span>
-                          </div>
-                          <p className="text-white/80 font-mono">
-                            Sender ({reqItem.method}):{' '}
-                            {reqItem.method === 'mpesa'
-                              ? `${reqItem.paymentDetails.mpesaFullName || ''} · ${reqItem.paymentDetails.mpesaPhone || ''} (${reqItem.paymentDetails.mpesaNetwork || ''})`
-                              : reqItem.method === 'wire_transfer'
-                                ? `${reqItem.paymentDetails.bankAccountName || ''} · ${reqItem.paymentDetails.bankName || ''} · ${reqItem.paymentDetails.bankAccountNumber || ''}`
-                                : `${reqItem.paymentDetails.paypalAccountName || ''} (${reqItem.paymentDetails.paypalEmail || ''})`}
-                            {reqItem.transactionRef ? ` · Receipt: ${reqItem.transactionRef}` : ''}
-                          </p>
-                          {reqItem.payerNote && (
-                            <p className="text-white/60">Payer note: {reqItem.payerNote}</p>
-                          )}
-                          {targetAccount?.chatPayoutDetails && (
-                            <p className="text-emerald-300/90 font-mono">
-                              Target payout info (Admin-only):{' '}
-                              {targetAccount.chatPayoutMethod || 'Account'} —{' '}
-                              {targetAccount.chatPayoutDetails}
-                            </p>
-                          )}
-                        </div>
-
-                        <div className="flex flex-col sm:flex-row sm:items-center gap-2 shrink-0">
-                          <span className="font-mono text-lg font-extrabold text-[#25F4EE] mr-2">
-                            ${reqItem.amountUsd.toFixed(2)}
-                          </span>
-                          <input
-                            type="text"
-                            placeholder="Admin note"
-                            value={noteInputs[`chat-${reqItem.id}`] ?? reqItem.adminNote ?? ''}
-                            onChange={(e) =>
-                              setNoteInputs({
-                                ...noteInputs,
-                                [`chat-${reqItem.id}`]: e.target.value,
-                              })
-                            }
-                            className="w-36 rounded-lg border border-white/15 bg-[#12141A] px-2.5 py-1.5 text-white"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => handleReviewChatUnlock(reqItem.id, 'approved')}
-                            className="rounded-lg bg-emerald-500 px-3 py-1.5 font-extrabold text-black hover:bg-emerald-400"
-                          >
-                            Approve &amp; Unlock Chat
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleReviewChatUnlock(reqItem.id, 'declined')}
-                            className="rounded-lg border border-[#FE2C55]/50 px-2.5 py-1.5 font-bold text-[#FE2C55]"
-                          >
-                            Decline
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
+              </div>
             </div>
 
             {/* 26th Payouts History Ledger */}
@@ -8514,6 +8697,372 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
             </div>
           );
         })()}
+
+        {/* TAB: SOUND CAMPAIGNS & PAID WINNERS MANAGER */}
+        {activeTab === 'sounds_winners' && (
+          <div className="space-y-8">
+            {/* Sound Campaigns Section */}
+            <div className="rounded-2xl border border-white/10 bg-[#0B0C10] p-6 space-y-6">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <h2 className="font-display text-xl font-bold flex items-center gap-2 text-white">
+                    <Music2 className="w-5 h-5 text-[#25F4EE]" aria-hidden="true" />
+                    <span>Work with Artists — Sound Campaigns ({(overview.soundCampaigns || []).length})</span>
+                  </h2>
+                  <p className="text-xs text-white/60 mt-1">
+                    Approve artist sounds or create official TikTok sound campaigns with prize pools, cover art, and deadlines.
+                  </p>
+                </div>
+              </div>
+
+              <form onSubmit={handleCreateSoundCampaign} className="rounded-xl border border-white/10 bg-[#12141A] p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
+                <input
+                  type="text"
+                  required
+                  placeholder="Campaign Title *"
+                  value={newCampaignForm.title}
+                  onChange={(e) => setNewCampaignForm({ ...newCampaignForm, title: e.target.value })}
+                  className="rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                />
+                <input
+                  type="text"
+                  required
+                  placeholder="Artist Name *"
+                  value={newCampaignForm.artistName}
+                  onChange={(e) => setNewCampaignForm({ ...newCampaignForm, artistName: e.target.value })}
+                  className="rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                />
+                <input
+                  type="text"
+                  required
+                  placeholder="Sound Title *"
+                  value={newCampaignForm.soundTitle}
+                  onChange={(e) => setNewCampaignForm({ ...newCampaignForm, soundTitle: e.target.value })}
+                  className="rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                />
+                <input
+                  type="url"
+                  required
+                  placeholder="TikTok Sound URL (https://...) *"
+                  value={newCampaignForm.tiktokSoundUrl}
+                  onChange={(e) => setNewCampaignForm({ ...newCampaignForm, tiktokSoundUrl: e.target.value })}
+                  className="rounded-lg border border-white/15 bg-black px-3 py-2 text-white sm:col-span-2"
+                />
+                <input
+                  type="number"
+                  min="10"
+                  placeholder="Prize Pool USD *"
+                  value={newCampaignForm.prizePoolUsd}
+                  onChange={(e) => setNewCampaignForm({ ...newCampaignForm, prizePoolUsd: e.target.value })}
+                  className="rounded-lg border border-white/15 bg-black px-3 py-2 font-mono text-white"
+                />
+                <input
+                  type="text"
+                  placeholder="Cover Image URL"
+                  value={newCampaignForm.coverImageUrl}
+                  onChange={(e) => setNewCampaignForm({ ...newCampaignForm, coverImageUrl: e.target.value })}
+                  className="rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                />
+                <select
+                  value={newCampaignForm.coverImageUrl}
+                  onChange={(e) => {
+                    if (e.target.value) {
+                      setNewCampaignForm({ ...newCampaignForm, coverImageUrl: e.target.value });
+                    }
+                  }}
+                  className="rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                >
+                  <option value="">Or pick Cover from Media Library...</option>
+                  {(overview.mediaAssets || [])
+                    .filter((m) => m.mediaType === 'image')
+                    .map((m) => (
+                      <option key={m.id} value={m.publicUrl}>
+                        {m.originalFilename || m.storagePath}
+                      </option>
+                    ))}
+                </select>
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    type="number"
+                    min="1"
+                    placeholder="Days"
+                    value={newCampaignForm.deadlineDays}
+                    onChange={(e) => setNewCampaignForm({ ...newCampaignForm, deadlineDays: e.target.value })}
+                    className="rounded-lg border border-white/15 bg-black px-3 py-2 font-mono text-white"
+                  />
+                  <input
+                    type="number"
+                    min="1"
+                    placeholder="Sounds #"
+                    value={newCampaignForm.soundsCount}
+                    onChange={(e) => setNewCampaignForm({ ...newCampaignForm, soundsCount: e.target.value })}
+                    className="rounded-lg border border-white/15 bg-black px-3 py-2 font-mono text-white"
+                  />
+                </div>
+                <select
+                  value={newCampaignForm.accentColor}
+                  onChange={(e) => setNewCampaignForm({ ...newCampaignForm, accentColor: e.target.value })}
+                  className="rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                >
+                  <option value="#3d281f">Accent: Bronze Glow</option>
+                  <option value="#4a1522">Accent: Crimson Glow</option>
+                  <option value="#2e3742">Accent: Slate Glow</option>
+                  <option value="#6e4418">Accent: Amber Glow</option>
+                  <option value="#0e3a42">Accent: Teal Glow</option>
+                  <option value="#141519">Accent: Obsidian</option>
+                </select>
+                <input
+                  type="text"
+                  placeholder="Brief / Rules"
+                  value={newCampaignForm.brief}
+                  onChange={(e) => setNewCampaignForm({ ...newCampaignForm, brief: e.target.value })}
+                  className="rounded-lg border border-white/15 bg-black px-3 py-2 text-white sm:col-span-2"
+                />
+                <div className="sm:col-span-2 lg:col-span-3 flex flex-wrap items-center justify-between gap-3">
+                  <label className="inline-flex items-center gap-2 text-white/80 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={newCampaignForm.isFeatured}
+                      onChange={(e) => setNewCampaignForm({ ...newCampaignForm, isFeatured: e.target.checked })}
+                      className="rounded accent-[#25F4EE]"
+                    />
+                    <span>Feature on top of Work with Artists</span>
+                  </label>
+                  <button
+                    type="submit"
+                    disabled={savingCampaign}
+                    className="rounded-lg bg-[#25F4EE] px-4 py-2 font-extrabold text-black hover:bg-[#52F7F2] disabled:opacity-50"
+                  >
+                    {savingCampaign ? 'Saving...' : '+ Add Sound Campaign'}
+                  </button>
+                </div>
+              </form>
+
+              {(overview.soundCampaigns || []).length === 0 ? (
+                <p className="text-xs text-white/55 text-center py-6">No sound campaigns yet.</p>
+              ) : (
+                <div className="divide-y divide-white/10">
+                  {(overview.soundCampaigns || []).map((c) => (
+                    <div key={c.id} className="py-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4 text-xs">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="w-12 h-12 rounded-xl overflow-hidden bg-black/50 border border-white/15 shrink-0 flex items-center justify-center">
+                          {c.coverImageUrl ? (
+                            <img src={c.coverImageUrl} alt={c.soundTitle} className="w-full h-full object-cover" />
+                          ) : (
+                            <Music2 className="w-5 h-5 text-[#25F4EE]" aria-hidden="true" />
+                          )}
+                        </div>
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-bold text-sm text-white truncate">{c.title}</span>
+                            <span
+                              className={`rounded px-2 py-0.5 text-[10px] font-bold ${
+                                c.status === 'active'
+                                  ? 'bg-emerald-500/20 text-emerald-300'
+                                  : c.status === 'pending_review'
+                                    ? 'bg-amber-400/20 text-amber-300'
+                                    : 'bg-[#FE2C55]/20 text-[#FE2C55]'
+                              }`}
+                            >
+                              {c.status}
+                            </span>
+                            {c.isFeatured && (
+                              <span className="rounded bg-[#25F4EE]/20 text-[#25F4EE] px-2 py-0.5 text-[10px] font-bold">
+                                Featured
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-white/60 mt-0.5 truncate">
+                            {c.artistStageName} · ♪ {c.soundTitle} · Up to ${c.prizePoolUsd} · {c.daysRemaining ?? '—'}d left · {c.submissionsCount} submitted
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => handleUpdateSoundCampaign(c.id, { status: 'active' })}
+                          className="rounded-lg bg-[#25F4EE] px-3 py-1.5 font-extrabold text-black"
+                        >
+                          Approve Live
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleUpdateSoundCampaign(c.id, { isFeatured: !c.isFeatured })}
+                          className="rounded-lg border border-amber-400/45 px-2.5 py-1.5 font-bold text-amber-300"
+                        >
+                          {c.isFeatured ? 'Unfeature' : 'Feature'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleUpdateSoundCampaign(c.id, { status: 'ended' })}
+                          className="rounded-lg border border-white/20 px-2.5 py-1.5 font-bold text-white/75"
+                        >
+                          End
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteSoundCampaign(c.id)}
+                          className="rounded-lg border border-[#FE2C55]/40 px-2.5 py-1.5 text-[#FE2C55]"
+                          aria-label="Delete sound campaign"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Paid Winners Showcase Section */}
+            <div className="rounded-2xl border border-white/10 bg-[#0B0C10] p-6 space-y-6">
+              <div>
+                <h2 className="font-display text-xl font-bold flex items-center gap-2 text-white">
+                  <Trophy className="w-5 h-5 text-amber-400" aria-hidden="true" />
+                  <span>Paid Sound Winners Showcase ({(overview.winners || []).length})</span>
+                </h2>
+                <p className="text-xs text-white/60 mt-1">
+                  Publish creators who won payouts using artist sounds. You can also click &ldquo;Post as Winner&rdquo; on any video in Creator Videos.
+                </p>
+              </div>
+
+              <form onSubmit={handleCreateWinner} className="rounded-xl border border-white/10 bg-[#12141A] p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
+                <input
+                  type="text"
+                  required
+                  placeholder="Winner Display Name *"
+                  value={newWinnerForm.creatorName}
+                  onChange={(e) => setNewWinnerForm({ ...newWinnerForm, creatorName: e.target.value })}
+                  className="rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                />
+                <input
+                  type="text"
+                  required
+                  placeholder="@handle *"
+                  value={newWinnerForm.handle}
+                  onChange={(e) => setNewWinnerForm({ ...newWinnerForm, handle: e.target.value })}
+                  className="rounded-lg border border-white/15 bg-black px-3 py-2 font-mono text-white"
+                />
+                <input
+                  type="text"
+                  placeholder="Country"
+                  value={newWinnerForm.country}
+                  onChange={(e) => setNewWinnerForm({ ...newWinnerForm, country: e.target.value })}
+                  className="rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                />
+                <input
+                  type="text"
+                  required
+                  placeholder="Campaign Title *"
+                  value={newWinnerForm.campaignTitle}
+                  onChange={(e) => setNewWinnerForm({ ...newWinnerForm, campaignTitle: e.target.value })}
+                  className="rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                />
+                <input
+                  type="text"
+                  required
+                  placeholder="Sound Title *"
+                  value={newWinnerForm.soundTitle}
+                  onChange={(e) => setNewWinnerForm({ ...newWinnerForm, soundTitle: e.target.value })}
+                  className="rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                />
+                <input
+                  type="number"
+                  min="1"
+                  required
+                  placeholder="Amount Won (USD) *"
+                  value={newWinnerForm.amountWonUsd}
+                  onChange={(e) => setNewWinnerForm({ ...newWinnerForm, amountWonUsd: e.target.value })}
+                  className="rounded-lg border border-white/15 bg-black px-3 py-2 font-mono text-white"
+                />
+                <input
+                  type="number"
+                  min="0"
+                  placeholder="Views Count"
+                  value={newWinnerForm.viewsCount}
+                  onChange={(e) => setNewWinnerForm({ ...newWinnerForm, viewsCount: e.target.value })}
+                  className="rounded-lg border border-white/15 bg-black px-3 py-2 font-mono text-white"
+                />
+                <input
+                  type="url"
+                  placeholder="TikTok Video URL"
+                  value={newWinnerForm.videoUrl}
+                  onChange={(e) => setNewWinnerForm({ ...newWinnerForm, videoUrl: e.target.value })}
+                  className="rounded-lg border border-white/15 bg-black px-3 py-2 text-white sm:col-span-2"
+                />
+                <input
+                  type="text"
+                  placeholder="Winner quote or note"
+                  value={newWinnerForm.quote}
+                  onChange={(e) => setNewWinnerForm({ ...newWinnerForm, quote: e.target.value })}
+                  className="rounded-lg border border-white/15 bg-black px-3 py-2 text-white sm:col-span-2"
+                />
+                <div className="flex items-center justify-between gap-2">
+                  <label className="inline-flex items-center gap-1.5 text-white/80 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={newWinnerForm.isVerified}
+                      onChange={(e) => setNewWinnerForm({ ...newWinnerForm, isVerified: e.target.checked })}
+                      className="rounded accent-[#1D9BF0]"
+                    />
+                    <span>Blue Tick</span>
+                  </label>
+                  <button
+                    type="submit"
+                    disabled={savingWinner}
+                    className="rounded-lg bg-amber-400 px-4 py-2 font-extrabold text-black hover:bg-amber-300 disabled:opacity-50"
+                  >
+                    {savingWinner ? 'Saving...' : '+ Publish Winner'}
+                  </button>
+                </div>
+              </form>
+
+              {(overview.winners || []).length === 0 ? (
+                <p className="text-xs text-white/55 text-center py-6">No winners published yet.</p>
+              ) : (
+                <div className="divide-y divide-white/10">
+                  {(overview.winners || []).map((w) => (
+                    <div key={w.id} className="py-3.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+                      <div>
+                        <p className="font-bold text-white inline-flex items-center gap-1.5">
+                          <span>{w.creatorName}</span>
+                          {w.isVerified && <VerifiedBadge size="sm" />}
+                          <span className="font-mono text-white/50">{w.handle}</span>
+                          <span className="font-mono text-[#25F4EE]">${w.amountWonUsd.toLocaleString()}</span>
+                        </p>
+                        <p className="text-white/60 mt-0.5">
+                          {w.campaignTitle} · ♪ {w.soundTitle} · {w.viewsCount.toLocaleString()} views
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleToggleWinnerPublish(w.id, !w.isPublished)}
+                          className={`rounded-lg px-3 py-1.5 font-bold ${
+                            w.isPublished
+                              ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/35'
+                              : 'bg-white/10 text-white/70 border border-white/15'
+                          }`}
+                        >
+                          {w.isPublished ? 'Published' : 'Hidden'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteWinner(w.id)}
+                          className="rounded-lg border border-[#FE2C55]/40 px-2.5 py-1.5 text-[#FE2C55]"
+                          aria-label="Delete winner post"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
 
         {/* TAB 7: FULL PLATFORM INSPECTOR, DIAGNOSTICS & SECURITY */}
         {activeTab === 'security' && (() => {

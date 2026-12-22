@@ -5,12 +5,10 @@ import {
   Clock,
   Crown,
   Landmark,
-  Lock,
-  MessageCircle,
+  Music2,
   ShieldCheck,
   Smartphone,
   Sparkles,
-  Unlock,
   Wallet,
   X,
   Zap,
@@ -127,7 +125,7 @@ export function Packages3DShowcase({
         type: 'ok',
         text:
           data.message ||
-          'Free tier selected. You can now submit content links (35% platform fee applies; Direct Chat remains locked until paid upgrade).',
+          'Free tier selected. You can now join Sound Campaigns and submit TikTok videos (35% platform fee applies).',
       });
       onUpdated?.(data.packageSummary);
       onSelectCompleted?.('free');
@@ -193,7 +191,7 @@ export function Packages3DShowcase({
         type: 'ok',
         text:
           data.message ||
-          `Upgrade payment submitted for ${checkoutPlan.name}. Once Admin confirms, 100% payouts & Open Chat unlock immediately!`,
+          `Upgrade payment submitted for ${checkoutPlan.name}. Once Admin confirms, 100% payouts & priority quality review unlock immediately!`,
       });
       setCheckoutPlan(null);
       setTransactionRef('');
@@ -259,10 +257,10 @@ export function Packages3DShowcase({
             Choose a Package to {requireForActionLabel}
           </p>
           <p className="mt-1 text-black/75 dark:text-white/80 leading-relaxed">
-            Pick the <strong>Free Package ($0)</strong> to start submitting links right away (35%
-            platform fee applies &amp; Direct Chat stays locked), or choose any{' '}
+            Pick the <strong>Free Package ($0)</strong> to join Sound Campaigns and submit TikTok
+            videos right away (35% platform fee applies), or choose any{' '}
             <strong>Paid Package</strong> to keep <strong>100% of every payout</strong> and unlock{' '}
-            <strong>Open Chat across all Creators &amp; Artists</strong>.
+            <strong>priority Admin quality review &amp; Blue Tick eligibility</strong>.
           </p>
         </div>
       )}
@@ -289,20 +287,20 @@ export function Packages3DShowcase({
               </span>
               <span
                 className={`inline-flex items-center gap-1 rounded-md px-2.5 py-0.5 text-xs font-bold ${
-                  effectiveSummary.chatEnabled
+                  effectiveSummary.platformFeePercent === 0
                     ? 'bg-[#25F4EE]/15 text-cyan-800 dark:text-[#25F4EE] border border-[#25F4EE]/40'
-                    : 'bg-[#FE2C55]/15 text-[#FE2C55] border border-[#FE2C55]/40'
+                    : 'bg-white/10 text-black/70 dark:text-white/75 border border-black/10 dark:border-white/15'
                 }`}
               >
-                {effectiveSummary.chatEnabled ? (
+                {effectiveSummary.platformFeePercent === 0 ? (
                   <>
-                    <Unlock className="w-3 h-3" aria-hidden="true" />
-                    <span>Open Chat (All Creators &amp; Artists)</span>
+                    <Sparkles className="w-3 h-3" aria-hidden="true" />
+                    <span>Priority Review &amp; Sound Campaigns</span>
                   </>
                 ) : (
                   <>
-                    <Lock className="w-3 h-3" aria-hidden="true" />
-                    <span>Chat Locked (Upgrade Required)</span>
+                    <Music2 className="w-3 h-3" aria-hidden="true" />
+                    <span>Standard Sound Access</span>
                   </>
                 )}
               </span>
@@ -418,18 +416,18 @@ export function Packages3DShowcase({
                       </div>
                       <div
                         className={`flex items-center justify-end gap-1 font-bold ${
-                          plan.chatEnabled ? 'text-[#25F4EE]' : 'text-[#FE2C55]'
+                          plan.platformFeePercent === 0 ? 'text-[#25F4EE]' : 'text-white/70'
                         }`}
                       >
-                        {plan.chatEnabled ? (
+                        {plan.platformFeePercent === 0 ? (
                           <>
-                            <MessageCircle className="w-3 h-3" aria-hidden="true" />
-                            <span>Open Chat</span>
+                            <Sparkles className="w-3 h-3" aria-hidden="true" />
+                            <span>Priority Review</span>
                           </>
                         ) : (
                           <>
-                            <Lock className="w-3 h-3" aria-hidden="true" />
-                            <span>Chat Locked</span>
+                            <Music2 className="w-3 h-3" aria-hidden="true" />
+                            <span>Sound Campaigns</span>
                           </>
                         )}
                       </div>
@@ -483,7 +481,7 @@ export function Packages3DShowcase({
                       }`}
                     >
                       {isCurrent
-                        ? `Current Plan (100% + Open Chat)`
+                        ? `Current Plan (100% Payouts)`
                         : isPendingThis
                           ? 'Pending Admin Approval...'
                           : `Activate ${plan.name} ($${plan.priceUsd.toFixed(0)})`}
@@ -507,14 +505,14 @@ export function Packages3DShowcase({
             <div className="flex items-start justify-between gap-3">
               <div>
                 <span className="text-xs font-bold text-[#25F4EE]">
-                  VYBZ Package Checkout · 100% Payouts + Open Chat
+                  VYBZ Package Checkout · 100% Payouts + Priority Review
                 </span>
                 <h3 className="mt-1 font-display text-xl font-extrabold">
                   Activate {checkoutPlan.name} (${checkoutPlan.priceUsd.toFixed(2)})
                 </h3>
                 <p className="text-xs text-white/65 mt-0.5">
-                  Send your package payment via Admin Escrow. Once Admin confirms, 0% fee deduction
-                  and Open 1-on-1 Chat activate immediately across all Creators &amp; Artists.
+                  Send your package payment via Admin Escrow. Once Admin confirms, 0% fee deduction,
+                  priority video quality review, and Blue Tick eligibility activate immediately.
                 </p>
               </div>
               <button
@@ -538,7 +536,7 @@ export function Packages3DShowcase({
                 <p className="font-bold text-emerald-300">
                   {100 - checkoutPlan.platformFeePercent}% Creator Payouts
                 </p>
-                <p className="text-white/70">Open Chat Included</p>
+                <p className="text-white/70">Priority Review Included</p>
               </div>
             </div>
 

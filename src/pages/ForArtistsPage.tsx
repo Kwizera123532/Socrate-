@@ -1,18 +1,19 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
-  Bookmark,
+  Award,
   CheckCircle2,
   Clock,
   Crown,
   ExternalLink,
   Grid3X3,
   Heart,
-  Lock,
-  MessageCircle,
+  Music2,
   Play,
   Plus,
   PlusCircle,
   ShieldCheck,
+  Trophy,
+  Upload,
   X,
   XCircle,
 } from 'lucide-react';
@@ -22,20 +23,28 @@ import { useVybzTheme } from '../lib/theme';
 import {
   ArtistDashboardData,
   ArtistSubmissionItem,
-  CommunityUserSummary,
-  DirectMessageThreadSummary,
   SiteContentConfig,
+  SoundCampaignItem,
 } from '../types/platform';
 import { EditorialImage } from '../components/EditorialImage';
 import { ForgotPasswordPanel } from '../components/ForgotPasswordPanel';
 import { Packages3DModal, Packages3DShowcase } from '../components/Packages3DSection';
 import {
   AffiliationMonetizationPanel,
-  CommunityDiscoveryPanel,
-  CommunityMessagesPanel,
   TikTokBottomNav,
   TikTokProfileHeader,
 } from '../components/CommunityNetworkSection';
+import { Top20Leaderboard } from '../components/Top20Leaderboard';
+import { WinnersFeedView } from '../components/WinnersFeedView';
+
+const ACCENT_SWATCHES = [
+  { hex: '#3d281f', label: 'Bronze' },
+  { hex: '#4a1522', label: 'Crimson' },
+  { hex: '#2e3742', label: 'Slate' },
+  { hex: '#6e4418', label: 'Amber' },
+  { hex: '#0e3a42', label: 'Teal' },
+  { hex: '#141519', label: 'Obsidian' },
+];
 
 interface ForArtistsPageProps {
   token: string | null;
@@ -95,13 +104,11 @@ export function ForArtistsPage({ token, onAuthToken, siteConfig }: ForArtistsPag
   const [dashboard, setDashboard] = useState<ArtistDashboardData | null>(null);
   const [dashLoading, setDashLoading] = useState(false);
   const [liveTickSec, setLiveTickSec] = useState(0);
-  const [socialStats, setSocialStats] = useState({ followersCount: 0, followingCount: 0 });
-  const [unreadInboxCount, setUnreadInboxCount] = useState(0);
+  const [mySoundCampaigns, setMySoundCampaigns] = useState<SoundCampaignItem[]>([]);
 
   const [activeTab, setActiveTab] = useState<
-    'links' | 'discover' | 'monetization' | 'settings' | 'messages'
-  >('links');
-  const [chatPeer, setChatPeer] = useState<CommunityUserSummary | null>(null);
+    'sounds' | 'links' | 'leaderboard' | 'winners' | 'monetization' | 'settings'
+  >('sounds');
   const [showSubmitModal, setShowSubmitModal] = useState(false);
   const [showPackageGateModal, setShowPackageGateModal] = useState(false);
   const [selectedSubmissionModal, setSelectedSubmissionModal] =
@@ -120,16 +127,20 @@ export function ForArtistsPage({ token, onAuthToken, siteConfig }: ForArtistsPag
   const [savingProfile, setSavingProfile] = useState(false);
   const [editMessage, setEditMessage] = useState<string | null>(null);
 
-  const [chatSettingsMsg, setChatSettingsMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(
-    null,
-  );
-  const [chatSettingsForm, setChatSettingsForm] = useState({
-    chatAccessMode: 'free' as 'free' | 'paid',
-    chatFeeUsd: '10',
-    chatPayoutMethod: 'M-Pesa',
-    chatPayoutDetails: '',
+  const [soundForm, setSoundForm] = useState({
+    title: '',
+    soundTitle: '',
+    tiktokSoundUrl: '',
+    coverImageUrl: '',
+    accentColor: '#4a1522',
+    prizePoolUsd: '600',
+    deadlineDays: '14',
+    soundsCount: '1',
+    brief: '',
+    inspirationGuidelines: '',
   });
-  const [savingChatSettings, setSavingChatSettings] = useState(false);
+  const [soundSubmitting, setSoundSubmitting] = useState(false);
+  const [soundMsg, setSoundMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const [linkForm, setLinkForm] = useState({
     songTitle: '',
@@ -141,36 +152,20 @@ export function ForArtistsPage({ token, onAuthToken, siteConfig }: ForArtistsPag
   const [submittingLink, setSubmittingLink] = useState(false);
   const [linkMsg, setLinkMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
-  const fetchSocialStats = useCallback(
-    async (userId: string) => {
-      if (!token) return;
-      try {
-        const [{ res, data }, { res: msgRes, data: msgData }] = await Promise.all([
-          fetchJsonSafe<{ user?: { followersCount?: number; followingCount?: number } }>(
-            `/api/community/users/${encodeURIComponent(userId)}`,
-            { headers: { Authorization: `Bearer ${token}` } },
-          ),
-          fetchJsonSafe<{ threads?: DirectMessageThreadSummary[] }>('/api/community/messages', {
-            headers: { Authorization: `Bearer ${token}` },
-          }),
-        ]);
-        if (res.ok && data?.user) {
-          setSocialStats({
-            followersCount: data.user.followersCount ?? 0,
-            followingCount: data.user.followingCount ?? 0,
-          });
-        }
-        if (msgRes.ok && Array.isArray(msgData?.threads)) {
-          setUnreadInboxCount(
-            msgData.threads.reduce((sum, t) => sum + (t.unreadCount || 0), 0),
-          );
-        }
-      } catch {
-        // Silent retry
+  const fetchMySoundCampaigns = useCallback(async () => {
+    if (!token) return;
+    try {
+      const { res, data } = await fetchJsonSafe<{ campaigns?: SoundCampaignItem[] }>(
+        '/api/artists/me/sound-campaigns',
+        { headers: { Authorization: `Bearer ${token}` } },
+      );
+      if (res.ok && Array.isArray(data.campaigns)) {
+        setMySoundCampaigns(data.campaigns);
       }
-    },
-    [token],
-  );
+    } catch {
+      // Silent retry
+    }
+  }, [token]);
 
   const fetchDashboard = useCallback(async () => {
     if (!token) return;
@@ -187,21 +182,13 @@ export function ForArtistsPage({ token, onAuthToken, siteConfig }: ForArtistsPag
       if (!res.ok) return;
       setDashboard(data);
       setLiveTickSec(0);
-      setChatSettingsForm({
-        chatAccessMode: data.profile.chatAccessMode === 'paid' ? 'paid' : 'free',
-        chatFeeUsd: String(
-          data.profile.chatFeeUsd && data.profile.chatFeeUsd > 0 ? data.profile.chatFeeUsd : 10,
-        ),
-        chatPayoutMethod: data.profile.chatPayoutMethod || 'M-Pesa',
-        chatPayoutDetails: data.profile.chatPayoutDetails || '',
-      });
-      fetchSocialStats(data.profile.id);
+      fetchMySoundCampaigns();
     } catch {
       // Silent retry
     } finally {
       setDashLoading(false);
     }
-  }, [token, onAuthToken, fetchSocialStats]);
+  }, [token, onAuthToken, fetchMySoundCampaigns]);
 
   useEffect(() => {
     if (!token) {
@@ -348,51 +335,91 @@ export function ForArtistsPage({ token, onAuthToken, siteConfig }: ForArtistsPag
     }
   };
 
-  const handleSaveChatSettings = async (e: React.FormEvent) => {
+  const handleSoundCoverUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+      setSoundMsg({ type: 'err', text: 'Cover art must be JPEG, PNG, or WebP.' });
+      return;
+    }
+    if (file.size > 2 * 1024 * 1024) {
+      setSoundMsg({ type: 'err', text: 'Cover art must be 2 MB or smaller.' });
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setSoundForm((prev) => ({ ...prev, coverImageUrl: reader.result as string }));
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleShareSoundSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!token) return;
-    setChatSettingsMsg(null);
-    const fee = chatSettingsForm.chatAccessMode === 'paid' ? Number(chatSettingsForm.chatFeeUsd) : 0;
-    if (chatSettingsForm.chatAccessMode === 'paid' && (!Number.isFinite(fee) || fee <= 0)) {
-      setChatSettingsMsg({
+    setSoundMsg(null);
+    if (!soundForm.title.trim() || !soundForm.soundTitle.trim() || !soundForm.tiktokSoundUrl.trim()) {
+      setSoundMsg({
         type: 'err',
-        text: 'Enter a valid USD fee greater than $0.00 for Paid Chat.',
+        text: 'Enter campaign title, sound title, and valid TikTok sound link.',
       });
       return;
     }
-    setSavingChatSettings(true);
+    setSoundSubmitting(true);
     try {
-      const { res, data } = await fetchJsonSafe<{ error?: string }>('/api/artists/me', {
-        method: 'PATCH',
+      const { res, data } = await fetchJsonSafe<{
+        ok?: boolean;
+        message?: string;
+        error?: string;
+      }>('/api/artists/me/sound-campaigns', {
+        method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify({
-          chatAccessMode: chatSettingsForm.chatAccessMode,
-          chatFeeUsd: Number(fee.toFixed(2)),
-          chatPayoutMethod: chatSettingsForm.chatPayoutMethod.trim(),
-          chatPayoutDetails: chatSettingsForm.chatPayoutDetails.trim(),
+          title: soundForm.title.trim(),
+          soundTitle: soundForm.soundTitle.trim(),
+          soundUrl: soundForm.tiktokSoundUrl.trim(),
+          coverImageUrl: soundForm.coverImageUrl.trim(),
+          accentColor: soundForm.accentColor,
+          prizePoolUsd: Number(soundForm.prizePoolUsd || 0),
+          durationDays: Number(soundForm.deadlineDays || 14),
+          soundsCount: Number(soundForm.soundsCount || 1),
+          requirements: soundForm.brief.trim(),
+          inspirationNotes: soundForm.inspirationGuidelines.trim(),
         }),
       });
       if (!res.ok) {
-        throw new Error(data.error || 'Could not save chat membership settings.');
+        throw new Error(data.error || 'Could not share your sound campaign.');
       }
-      setChatSettingsMsg({
+      setSoundMsg({
         type: 'ok',
         text:
-          chatSettingsForm.chatAccessMode === 'paid'
-            ? `Paid Chat Membership enabled ($${fee.toFixed(2)} USD via VYBZ Admin Escrow). Your payout details stay strictly private to Admin.`
-            : 'Free Chat enabled. All VYBZ members can message you without paying a chat fee.',
+          data.message ||
+          'Sound campaign sent to VYBZ Admin! Once approved, creators will see it in Work with Artists.',
       });
-      fetchDashboard();
+      setSoundForm({
+        title: '',
+        soundTitle: '',
+        tiktokSoundUrl: '',
+        coverImageUrl: '',
+        accentColor: '#4a1522',
+        prizePoolUsd: '600',
+        deadlineDays: '14',
+        soundsCount: '1',
+        brief: '',
+        inspirationGuidelines: '',
+      });
+      fetchMySoundCampaigns();
     } catch (err) {
-      setChatSettingsMsg({
+      setSoundMsg({
         type: 'err',
-        text: err instanceof Error ? err.message : 'Unable to save chat settings.',
+        text: err instanceof Error ? err.message : 'Unable to submit sound campaign.',
       });
     } finally {
-      setSavingChatSettings(false);
+      setSoundSubmitting(false);
     }
   };
 
@@ -445,7 +472,7 @@ export function ForArtistsPage({ token, onAuthToken, siteConfig }: ForArtistsPag
           type: 'err',
           text:
             data.error ||
-            'Choose an Access Package first (Free 35% Fee or Paid 100% Earnings + Open Chat) before submitting links.',
+            'Choose an Access Package first (Free 35% Fee or Paid 100% Payouts) before submitting links.',
         });
         return;
       }
@@ -495,13 +522,13 @@ export function ForArtistsPage({ token, onAuthToken, siteConfig }: ForArtistsPag
     };
 
     const bottomActiveSection =
-      activeTab === 'discover'
-        ? 'discover'
-        : activeTab === 'messages'
-          ? 'inbox'
-          : activeTab === 'links'
-            ? 'me'
-            : 'home';
+      activeTab === 'sounds'
+        ? 'sounds'
+        : activeTab === 'leaderboard'
+          ? 'leaderboard'
+          : activeTab === 'winners'
+            ? 'winners'
+            : 'account';
 
     return (
       <div
@@ -510,7 +537,7 @@ export function ForArtistsPage({ token, onAuthToken, siteConfig }: ForArtistsPag
         } min-h-screen pt-4 sm:pt-6 pb-24 transition-colors`}
       >
         <div className="max-w-4xl mx-auto px-3 sm:px-6 space-y-5">
-          {/* Centered TikTok-Style Artist Header */}
+          {/* Privacy-Safe Artist Header */}
           <TikTokProfileHeader
             role="artist"
             displayName={dashboard.profile.stageName}
@@ -521,22 +548,21 @@ export function ForArtistsPage({ token, onAuthToken, siteConfig }: ForArtistsPag
             country={dashboard.profile.country || 'Pan-Africa'}
             photoUrl={dashboard.profile.photoUrl}
             referralCode={dashboard.profile.referralCode}
-            followingCount={socialStats.followingCount}
-            followersCount={socialStats.followersCount}
+            videosCount={mySoundCampaigns.length}
+            approvedCount={dashboard.stats.approvedSubmissions}
             totalViews={totalLiveViews}
+            isVerified={Boolean(dashboard.profile.isVerified)}
             packageSummary={pkgSummary}
-            chatAccessMode={dashboard.profile.chatAccessMode === 'paid' ? 'paid' : 'free'}
-            chatFeeUsd={dashboard.profile.chatFeeUsd || 0}
             syncing={dashLoading}
             onSync={fetchDashboard}
             onSignOut={() => onAuthToken(null)}
             onToggleEdit={startEditProfile}
             editing={editingProfile}
             onUploadPhoto={handleUploadProfilePhoto}
-            onOpenDiscover={() => setActiveTab('discover')}
+            onOpenSounds={() => setActiveTab('sounds')}
             onOpenMonetization={() => setActiveTab('monetization')}
             onOpenSubmit={openSubmitOrPackageGate}
-            onOpenChatSettings={() => setActiveTab('settings')}
+            onOpenPackages={() => setActiveTab('settings')}
           />
 
           {editMessage && (
@@ -686,14 +712,16 @@ export function ForArtistsPage({ token, onAuthToken, siteConfig }: ForArtistsPag
             </div>
           )}
 
-          {/* 4-Icon TikTok Profile Tab Bar */}
-          <div className="border-b border-black/10 dark:border-white/15 grid grid-cols-4">
+          {/* 6-Tab Bar: Share Sound, Links, Top 20, Winners, Monetization, Packages */}
+          <div className="border-b border-black/10 dark:border-white/15 grid grid-cols-6">
             {(
               [
-                ['links', 'Music Grid', Grid3X3],
-                ['discover', 'Discover', Bookmark],
-                ['monetization', 'Monetization', Heart],
-                ['settings', 'Packages & Chat', Crown],
+                ['sounds', 'Sounds', Music2],
+                ['links', 'Links', Grid3X3],
+                ['leaderboard', 'Top 20', Trophy],
+                ['winners', 'Winners', Award],
+                ['monetization', 'Payouts', Heart],
+                ['settings', 'Packages', Crown],
               ] as const
             ).map(([key, label, Icon]) => {
               const active = activeTab === key;
@@ -704,26 +732,264 @@ export function ForArtistsPage({ token, onAuthToken, siteConfig }: ForArtistsPag
                   aria-label={label}
                   title={label}
                   onClick={() => setActiveTab(key)}
-                  className={`relative flex items-center justify-center gap-1.5 py-3 text-xs font-bold transition-colors ${
+                  className={`relative flex items-center justify-center gap-1 py-3 text-[11px] font-bold transition-colors ${
                     active
                       ? 'text-[#0F1115] dark:text-white'
                       : 'text-black/45 dark:text-white/45 hover:text-black dark:hover:text-white'
                   }`}
                 >
-                  <Icon className="w-5 h-5" aria-hidden="true" />
-                  <span className="hidden sm:inline">{label}</span>
+                  <Icon className="w-4 h-4 sm:w-5 sm:h-5" aria-hidden="true" />
+                  <span className="hidden md:inline">{label}</span>
                   {active && (
-                    <span className="absolute bottom-0 left-1/2 -translate-x-1/2 w-12 h-0.5 bg-[#0F1115] dark:bg-white rounded-full" />
+                    <span className="absolute bottom-0 left-1/2 -translate-x-1/2 w-10 h-0.5 bg-[#0F1115] dark:bg-white rounded-full" />
                   )}
                 </button>
               );
             })}
           </div>
 
+          {/* TAB 0: SHARE YOUR SOUND CAMPAIGN MANAGER */}
+          {activeTab === 'sounds' && (
+            <div className="space-y-6">
+              <form
+                onSubmit={handleShareSoundSubmit}
+                className="rounded-3xl border border-black/10 dark:border-white/15 bg-white dark:bg-[#0B0C10] p-5 sm:p-7 space-y-5 shadow-sm dark:shadow-none"
+              >
+                <div>
+                  <h2 className="font-display text-xl font-extrabold flex items-center gap-2">
+                    <Music2 className="w-5 h-5 text-[#FE2C55] dark:text-[#25F4EE]" aria-hidden="true" />
+                    <span>Share Your Sound with Creators</span>
+                  </h2>
+                  <p className="mt-1 text-xs text-black/60 dark:text-white/65 leading-relaxed">
+                    Launch a TikTok sound campaign. Once Admin approves, creators see it in{' '}
+                    <strong>Work with Artists</strong>, use your sound on TikTok, and paste their video
+                    links for quality review. Creator &amp; Artist identities stay completely private.
+                  </p>
+                </div>
+
+                {soundMsg && (
+                  <div
+                    role="status"
+                    className={`rounded-2xl px-4 py-3 text-xs border ${
+                      soundMsg.type === 'ok'
+                        ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-800 dark:text-[#25F4EE]'
+                        : 'bg-[#FE2C55]/10 border-[#FE2C55]/40 text-[#FE2C55]'
+                    }`}
+                  >
+                    {soundMsg.text}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+                  <div>
+                    <label className="block font-semibold mb-1">Campaign Title *</label>
+                    <input
+                      type="text"
+                      required
+                      value={soundForm.title}
+                      onChange={(e) => setSoundForm({ ...soundForm, title: e.target.value })}
+                      placeholder="e.g. Viral Dance Challenge: Your Song"
+                      className="w-full rounded-xl border border-black/15 dark:border-white/15 bg-[#F7F7F8] dark:bg-[#12141A] px-3.5 py-2.5 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold mb-1">Sound Title (TikTok Audio) *</label>
+                    <input
+                      type="text"
+                      required
+                      value={soundForm.soundTitle}
+                      onChange={(e) => setSoundForm({ ...soundForm, soundTitle: e.target.value })}
+                      placeholder="e.g. Moonlight (Chorus)"
+                      className="w-full rounded-xl border border-black/15 dark:border-white/15 bg-[#F7F7F8] dark:bg-[#12141A] px-3.5 py-2.5 text-sm"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block font-semibold mb-1">TikTok Sound URL *</label>
+                    <input
+                      type="url"
+                      required
+                      value={soundForm.tiktokSoundUrl}
+                      onChange={(e) => setSoundForm({ ...soundForm, tiktokSoundUrl: e.target.value })}
+                      placeholder="https://www.tiktok.com/music/..."
+                      className="w-full rounded-xl border border-black/15 dark:border-white/15 bg-[#F7F7F8] dark:bg-[#12141A] px-3.5 py-2.5 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold mb-1">Prize Pool (USD) *</label>
+                    <input
+                      type="number"
+                      min="10"
+                      step="10"
+                      required
+                      value={soundForm.prizePoolUsd}
+                      onChange={(e) => setSoundForm({ ...soundForm, prizePoolUsd: e.target.value })}
+                      className="w-full rounded-xl border border-black/15 dark:border-white/15 bg-[#F7F7F8] dark:bg-[#12141A] px-3.5 py-2.5 text-sm font-mono tabular-nums"
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block font-semibold mb-1">Duration (Days)</label>
+                      <input
+                        type="number"
+                        min="1"
+                        max="180"
+                        value={soundForm.deadlineDays}
+                        onChange={(e) => setSoundForm({ ...soundForm, deadlineDays: e.target.value })}
+                        className="w-full rounded-xl border border-black/15 dark:border-white/15 bg-[#F7F7F8] dark:bg-[#12141A] px-3 py-2.5 text-sm font-mono tabular-nums"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold mb-1">Sounds Count</label>
+                      <input
+                        type="number"
+                        min="1"
+                        max="20"
+                        value={soundForm.soundsCount}
+                        onChange={(e) => setSoundForm({ ...soundForm, soundsCount: e.target.value })}
+                        className="w-full rounded-xl border border-black/15 dark:border-white/15 bg-[#F7F7F8] dark:bg-[#12141A] px-3 py-2.5 text-sm font-mono tabular-nums"
+                      />
+                    </div>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block font-semibold mb-1">Cover Art (Upload or Image URL)</label>
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <input
+                        type="text"
+                        value={soundForm.coverImageUrl}
+                        onChange={(e) => setSoundForm({ ...soundForm, coverImageUrl: e.target.value })}
+                        placeholder="https://... or upload image"
+                        className="flex-1 min-w-[200px] rounded-xl border border-black/15 dark:border-white/15 bg-[#F7F7F8] dark:bg-[#12141A] px-3.5 py-2.5 text-xs"
+                      />
+                      <label className="inline-flex items-center gap-1.5 rounded-xl border border-black/15 dark:border-white/15 bg-[#F1F1F2] dark:bg-[#1A1C23] px-3.5 py-2.5 font-bold cursor-pointer hover:opacity-90">
+                        <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Upload Cover</span>
+                        <input
+                          type="file"
+                          accept="image/jpeg,image/png,image/webp"
+                          onChange={handleSoundCoverUpload}
+                          className="sr-only"
+                        />
+                      </label>
+                    </div>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block font-semibold mb-1.5">Card Ambient Gradient</label>
+                    <div className="flex flex-wrap gap-2">
+                      {ACCENT_SWATCHES.map((sw) => (
+                        <button
+                          key={sw.hex}
+                          type="button"
+                          onClick={() => setSoundForm({ ...soundForm, accentColor: sw.hex })}
+                          className={`px-3 py-1.5 rounded-full text-[11px] font-bold border transition-all ${
+                            soundForm.accentColor === sw.hex
+                              ? 'border-[#25F4EE] bg-[#0F1115] text-[#25F4EE]'
+                              : 'border-black/15 dark:border-white/15 bg-[#F7F7F8] dark:bg-[#12141A] text-black/75 dark:text-white/75'
+                          }`}
+                        >
+                          {sw.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block font-semibold mb-1">Creative Brief &amp; Rules</label>
+                    <textarea
+                      rows={2}
+                      value={soundForm.brief}
+                      onChange={(e) => setSoundForm({ ...soundForm, brief: e.target.value })}
+                      placeholder="Explain the vibe, dance, lip-sync, or story creators should film..."
+                      className="w-full rounded-xl border border-black/15 dark:border-white/15 bg-[#F7F7F8] dark:bg-[#12141A] px-3.5 py-2 text-sm"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block font-semibold mb-1">Inspiration / Hook Timestamp</label>
+                    <input
+                      type="text"
+                      value={soundForm.inspirationGuidelines}
+                      onChange={(e) =>
+                        setSoundForm({ ...soundForm, inspirationGuidelines: e.target.value })
+                      }
+                      placeholder="e.g. Start at 0:18 drop, show outdoor energy or duet transition"
+                      className="w-full rounded-xl border border-black/15 dark:border-white/15 bg-[#F7F7F8] dark:bg-[#12141A] px-3.5 py-2 text-xs"
+                    />
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={soundSubmitting}
+                  className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-full bg-[#D91B47] hover:bg-[#FE2C55] text-white px-6 py-3 text-xs sm:text-sm font-extrabold disabled:opacity-50 transition-colors"
+                >
+                  <Music2 className="w-4 h-4" aria-hidden="true" />
+                  <span>{soundSubmitting ? 'Sending Sound...' : 'Submit Sound Campaign'}</span>
+                </button>
+              </form>
+
+              {/* Artist's OWN Sound Campaigns List */}
+              <div className="rounded-3xl border border-black/10 dark:border-white/15 bg-white dark:bg-[#0B0C10] p-5 sm:p-6 space-y-4">
+                <div className="flex items-center justify-between">
+                  <h3 className="font-display text-lg font-extrabold">Your Sound Campaigns</h3>
+                  <span className="font-mono text-xs text-black/55 dark:text-white/55">
+                    {mySoundCampaigns.length} total
+                  </span>
+                </div>
+
+                {mySoundCampaigns.length === 0 ? (
+                  <p className="text-xs text-black/55 dark:text-white/55 py-4 border-t border-black/10 dark:border-white/10">
+                    No sound campaigns submitted yet. Use the form above to launch your first TikTok sound push.
+                  </p>
+                ) : (
+                  <div className="divide-y divide-black/10 dark:divide-white/10 border-t border-black/10 dark:border-white/10">
+                    {mySoundCampaigns.map((c) => (
+                      <div
+                        key={c.id}
+                        className="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className="w-12 h-12 rounded-xl overflow-hidden bg-black/20 border border-black/10 dark:border-white/15 shrink-0 flex items-center justify-center">
+                            {c.coverImageUrl ? (
+                              <img src={c.coverImageUrl} alt={c.soundTitle} className="w-full h-full object-cover" />
+                            ) : (
+                              <Music2 className="w-5 h-5 text-[#25F4EE]" aria-hidden="true" />
+                            )}
+                          </div>
+                          <div className="min-w-0">
+                            <p className="font-bold text-sm truncate">{c.title}</p>
+                            <p className="text-black/60 dark:text-white/60 truncate">
+                              ♪ {c.soundTitle} · Up to ${c.prizePoolUsd.toLocaleString()} ·{' '}
+                              {c.submissionsCount} videos submitted
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span
+                            className={`rounded-md px-2.5 py-1 text-[11px] font-bold ${
+                              c.status === 'active'
+                                ? 'bg-emerald-500/15 text-emerald-700 dark:text-[#25F4EE]'
+                                : c.status === 'pending_review'
+                                  ? 'bg-amber-400/20 text-amber-800 dark:text-amber-300'
+                                  : 'bg-[#FE2C55]/15 text-[#FE2C55]'
+                            }`}
+                          >
+                            {c.status === 'active'
+                              ? `Live (${c.daysRemaining ?? '—'}d left)`
+                              : c.status === 'pending_review'
+                                ? 'Pending Admin'
+                                : c.status}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
           {/* TAB 1: TIKTOK 3-COLUMN MUSIC & LINK GRID */}
           {activeTab === 'links' && (
             <div className="space-y-4">
-              {/* Upload Prompt Row matching TikTok screenshot */}
               <div className="rounded-2xl border border-black/10 dark:border-white/10 bg-[#F7F7F8] dark:bg-[#0B0C10] px-4 py-3 flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5 min-w-0">
                   <PlusCircle
@@ -732,7 +998,7 @@ export function ForArtistsPage({ token, onAuthToken, siteConfig }: ForArtistsPag
                   />
                   <p className="text-xs sm:text-sm font-medium text-black/75 dark:text-white/80 truncate">
                     {!pkgSummary?.hasSelectedPackage
-                      ? 'Choose a 3D Package first (Free 35% Fee or Paid 100% + Open Chat) to upload links'
+                      ? 'Choose a Package first (Free 35% Fee or Paid 100% Payouts) to upload links'
                       : 'Submit your music or release link to track live counts'}
                   </p>
                 </div>
@@ -830,53 +1096,35 @@ export function ForArtistsPage({ token, onAuthToken, siteConfig }: ForArtistsPag
             </div>
           )}
 
-          {/* TAB 2: DISCOVER & FOLLOW */}
-          {activeTab === 'discover' && (
-            <CommunityDiscoveryPanel
-              token={token}
-              currentUserId={dashboard.profile.id}
-              packageSummary={pkgSummary}
-              onPackageUpdated={fetchDashboard}
-              onFollowStatsChanged={() => fetchSocialStats(dashboard.profile.id)}
-              onStartChatWithPeer={(peer) => {
-                setChatPeer(peer);
-                setActiveTab('messages');
-              }}
-            />
-          )}
+          {/* TAB 2: PRIVACY-SAFE TOP 20 LEADERBOARD */}
+          {activeTab === 'leaderboard' && <Top20Leaderboard />}
+
+          {/* TAB 2B: PAID SOUND WINNERS SHOWCASE */}
+          {activeTab === 'winners' && <WinnersFeedView />}
 
           {/* TAB 3: MONETIZATION (Affiliation $10 / 5 Users, $0 Min) */}
           {activeTab === 'monetization' && <AffiliationMonetizationPanel token={token} />}
 
-          {/* TAB 4: 3D ACCESS PACKAGES & OPEN CHAT */}
+          {/* TAB 4: 3D ACCESS PACKAGES */}
           {activeTab === 'settings' && (
             <div className="rounded-3xl border border-black/10 dark:border-white/10 bg-white dark:bg-[#0B0C10] p-5 sm:p-8 space-y-6 shadow-sm dark:shadow-none">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-black/10 dark:border-white/10 pb-5">
                 <div className="space-y-1">
                   <div className="flex items-center gap-2 text-xs font-bold text-[#FE2C55] dark:text-[#25F4EE]">
                     <ShieldCheck className="w-4 h-4" aria-hidden="true" />
-                    <span>3D Membership Packages · 100% Payout &amp; Open Chat</span>
+                    <span>Membership Packages · 100% Payouts &amp; Priority Review</span>
                   </div>
                   <h2 className="font-display text-2xl font-extrabold">
                     {pkgSummary?.hasSelectedPackage
                       ? `Active Package: ${pkgSummary.packageName}`
-                      : 'Choose Your 3D VYBZ Package'}
+                      : 'Choose Your VYBZ Package'}
                   </h2>
                   <p className="text-xs text-black/65 dark:text-white/65 max-w-2xl leading-relaxed">
-                    Free accounts deduct <strong>35% per payout</strong> and keep 1-on-1 Direct Chat
-                    locked. Upgrade to any Paid Package to keep <strong>100% earnings</strong> and
-                    unlock <strong>Open Chat across all Creators &amp; Artists</strong>.
+                    Free accounts deduct <strong>35% per payout</strong>. Upgrade to any Paid
+                    Package to keep <strong>100% earnings</strong> and unlock{' '}
+                    <strong>priority sound campaign approval &amp; Blue Tick eligibility</strong>.
                   </p>
                 </div>
-
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('messages')}
-                  className="inline-flex items-center gap-2 rounded-xl border border-black/15 dark:border-white/15 bg-[#F7F7F8] dark:bg-[#12141A] px-4 py-2.5 text-xs font-bold hover:border-[#25F4EE] shrink-0"
-                >
-                  <MessageCircle className="w-4 h-4 text-[#25F4EE]" aria-hidden="true" />
-                  <span>Direct Messages Inbox ({unreadInboxCount} new)</span>
-                </button>
               </div>
 
               <Packages3DShowcase
@@ -885,18 +1133,6 @@ export function ForArtistsPage({ token, onAuthToken, siteConfig }: ForArtistsPag
                 onUpdated={fetchDashboard}
               />
             </div>
-          )}
-
-          {/* INBOX VIEW: DIRECT MESSAGES */}
-          {activeTab === 'messages' && (
-            <CommunityMessagesPanel
-              token={token}
-              currentUserId={dashboard.profile.id}
-              packageSummary={pkgSummary}
-              onPackageUpdated={fetchDashboard}
-              initialPeer={chatPeer}
-              onThreadsUpdated={(count) => setUnreadInboxCount(count)}
-            />
           )}
         </div>
 
@@ -1125,15 +1361,14 @@ export function ForArtistsPage({ token, onAuthToken, siteConfig }: ForArtistsPag
         {/* Sticky TikTok Bottom Navigation Bar */}
         <TikTokBottomNav
           activeSection={bottomActiveSection}
-          unreadMessagesCount={unreadInboxCount}
-          onSelectHome={() => {
-            setActiveTab('links');
+          onSelectSounds={() => {
+            setActiveTab('sounds');
             window.scrollTo({ top: 0, behavior: 'smooth' });
           }}
-          onSelectDiscover={() => setActiveTab('discover')}
+          onSelectLeaderboard={() => setActiveTab('leaderboard')}
           onSelectSubmit={openSubmitOrPackageGate}
-          onSelectInbox={() => setActiveTab('messages')}
-          onSelectMe={() => setActiveTab('links')}
+          onSelectWinners={() => setActiveTab('winners')}
+          onSelectAccount={() => setActiveTab('links')}
         />
       </div>
     );
@@ -1284,8 +1519,8 @@ export function ForArtistsPage({ token, onAuthToken, siteConfig }: ForArtistsPag
                   Create Artist Account
                 </h2>
                 <p className="mt-1 text-xs text-black/65">
-                  Sign up in seconds, upload your official profile photo, submit music links, and
-                  connect directly with African creators.
+                  Sign up in seconds, share your TikTok sound campaigns for creators to use, and
+                  track results privately inside your dashboard.
                 </p>
               </div>
 

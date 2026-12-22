@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Award,
   Camera,
   Check,
   ChevronDown,
@@ -17,6 +18,7 @@ import {
   LogOut,
   MessageCircle,
   Moon,
+  Music2,
   Plus,
   QrCode,
   RefreshCw,
@@ -24,8 +26,10 @@ import {
   Send,
   ShieldCheck,
   Smartphone,
+  Sparkles,
   Sun,
   Trash2,
+  Trophy,
   User,
   UserCheck,
   UserPlus,
@@ -65,23 +69,21 @@ interface TikTokProfileHeaderProps {
   country: string;
   photoUrl?: string;
   referralCode?: string;
-  followingCount: number;
-  followersCount: number;
+  videosCount?: number;
+  approvedCount?: number;
   totalViews: number;
   isVerified?: boolean;
   packageSummary?: UserPackageSummary | null;
-  chatAccessMode?: 'free' | 'paid';
-  chatFeeUsd?: number;
   syncing?: boolean;
   onSync: () => void;
   onSignOut: () => void;
   onToggleEdit: () => void;
   editing: boolean;
   onUploadPhoto: (dataUrl: string) => Promise<void>;
-  onOpenDiscover?: () => void;
+  onOpenSounds?: () => void;
   onOpenMonetization?: () => void;
   onOpenSubmit?: () => void;
-  onOpenChatSettings?: () => void;
+  onOpenPackages?: () => void;
 }
 
 export function TikTokProfileHeader({
@@ -94,23 +96,21 @@ export function TikTokProfileHeader({
   country,
   photoUrl,
   referralCode,
-  followingCount,
-  followersCount,
+  videosCount = 0,
+  approvedCount = 0,
   totalViews,
   isVerified = false,
   packageSummary,
-  chatAccessMode = 'free',
-  chatFeeUsd = 0,
   syncing,
   onSync,
   onSignOut,
   onToggleEdit,
   editing,
   onUploadPhoto,
-  onOpenDiscover,
+  onOpenSounds,
   onOpenMonetization,
   onOpenSubmit,
-  onOpenChatSettings,
+  onOpenPackages,
 }: TikTokProfileHeaderProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
@@ -165,21 +165,15 @@ export function TikTokProfileHeader({
 
   return (
     <div className="rounded-3xl border border-black/10 dark:border-white/15 bg-white dark:bg-[#0B0C10] px-4 sm:px-8 pt-4 pb-6 shadow-sm dark:shadow-none">
-      {/* Top TikTok Utility Row (Add Friends left, Theme Toggle / Views Counter / Sync / Sign Out right) */}
+      {/* Top Privacy-Safe Utility Row */}
       <div className="flex items-center justify-between gap-2 pb-3">
         <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={onOpenDiscover}
-            title="Find & follow creators/artists"
-            aria-label="Find creators and artists"
-            className="inline-flex items-center justify-center w-9 h-9 rounded-full hover:bg-black/5 dark:hover:bg-white/10 text-[#0F1115] dark:text-white transition-colors"
+          <span
+            title="Private workspace — other members cannot view your profile or message you"
+            className="inline-flex items-center gap-1.5 rounded-full bg-[#F1F1F2] dark:bg-[#1A1C23] px-2.5 py-1 text-[11px] font-mono text-black/65 dark:text-white/65 border border-black/5 dark:border-white/10"
           >
-            <UserPlus className="w-5 h-5" aria-hidden="true" />
-          </button>
-          <span className="hidden sm:inline-flex items-center gap-1 text-[11px] font-mono text-black/55 dark:text-white/55">
-            <UserCheck className="w-3.5 h-3.5 text-[#25F4EE]" aria-hidden="true" />
-            {role === 'creator' ? 'Creator' : 'Artist'} · {referenceId}
+            <ShieldCheck className="w-3.5 h-3.5 text-[#25F4EE]" aria-hidden="true" />
+            <span>{role === 'creator' ? 'Creator' : 'Artist'} · {referenceId}</span>
           </span>
         </div>
 
@@ -312,26 +306,28 @@ export function TikTokProfileHeader({
           )}
         </div>
 
-        {/* @handle + country + Chat Access Pill */}
+        {/* @handle + country */}
         <p className="mt-1 text-xs font-mono text-black/55 dark:text-white/60">
           {normalizedHandle}
           {fullName && fullName !== displayName ? ` · ${fullName}` : ''}
           {country ? ` · ${country}` : ''}
         </p>
 
-        {/* TikTok 3-Column Metrics */}
+        {/* Privacy-Safe 3-Column Metrics */}
         <div className="mt-4 grid grid-cols-3 gap-6 sm:gap-10 w-full max-w-xs">
           <div>
             <p className="font-display text-lg sm:text-xl font-extrabold tabular-nums text-[#0F1115] dark:text-white">
-              {formatCompactCount(followingCount)}
+              {formatCompactCount(videosCount)}
             </p>
-            <p className="text-[11px] text-black/55 dark:text-white/55">Following</p>
+            <p className="text-[11px] text-black/55 dark:text-white/55">
+              {role === 'artist' ? 'Campaigns' : 'Videos'}
+            </p>
           </div>
           <div>
             <p className="font-display text-lg sm:text-xl font-extrabold tabular-nums text-[#0F1115] dark:text-white">
-              {formatCompactCount(followersCount)}
+              {formatCompactCount(approvedCount)}
             </p>
-            <p className="text-[11px] text-black/55 dark:text-white/55">Followers</p>
+            <p className="text-[11px] text-black/55 dark:text-white/55">Approved</p>
           </div>
           <div>
             <p className="font-display text-lg sm:text-xl font-extrabold tabular-nums text-[#0F1115] dark:text-white">
@@ -358,8 +354,18 @@ export function TikTokProfileHeader({
           )}
         </div>
 
-        {/* 2 TikTok Quick Action Buttons (matching Offline videos & Media player pills) */}
+        {/* Quick Action Pills: Sounds, Monetization, Packages */}
         <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
+          {onOpenSounds && (
+            <button
+              type="button"
+              onClick={onOpenSounds}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#F1F1F2] dark:bg-[#1A1C23] px-4 py-2 text-xs font-bold text-[#0F1115] dark:text-white hover:bg-black/10 dark:hover:bg-white/15 transition-colors"
+            >
+              <Music2 className="w-3.5 h-3.5 text-[#25F4EE]" aria-hidden="true" />
+              <span>{role === 'artist' ? 'Share Sound' : 'Sounds'}</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={onOpenMonetization}
@@ -370,41 +376,32 @@ export function TikTokProfileHeader({
           </button>
           <button
             type="button"
-            onClick={onOpenChatSettings || onOpenSubmit}
+            onClick={onOpenPackages || onOpenSubmit}
             className="inline-flex items-center gap-1.5 rounded-lg bg-[#F1F1F2] dark:bg-[#1A1C23] px-4 py-2 text-xs font-bold text-[#0F1115] dark:text-white hover:bg-black/10 dark:hover:bg-white/15 transition-colors"
           >
             {packageSummary ? (
-              packageSummary.chatEnabled ? (
+              packageSummary.platformFeePercent === 0 ? (
                 <>
                   <Crown className="w-3.5 h-3.5 text-[#25F4EE]" aria-hidden="true" />
-                  <span>
-                    {packageSummary.packageName} · Open Chat ·{' '}
-                    {100 - packageSummary.platformFeePercent}%
-                  </span>
+                  <span>{packageSummary.packageName} · 100% Payouts</span>
                 </>
               ) : packageSummary.hasSelectedPackage ? (
                 <>
-                  <Lock className="w-3.5 h-3.5 text-[#FE2C55]" aria-hidden="true" />
+                  <Sparkles className="w-3.5 h-3.5 text-amber-500" aria-hidden="true" />
                   <span>
-                    {packageSummary.packageName} · Chat Locked ({packageSummary.platformFeePercent}%
-                    Fee)
+                    {packageSummary.packageName} ({packageSummary.platformFeePercent}% Fee)
                   </span>
                 </>
               ) : (
                 <>
                   <Crown className="w-3.5 h-3.5 text-amber-500" aria-hidden="true" />
-                  <span>Choose 3D Package</span>
+                  <span>Choose Package</span>
                 </>
               )
-            ) : chatAccessMode === 'paid' && chatFeeUsd > 0 ? (
-              <>
-                <Lock className="w-3.5 h-3.5 text-[#FE2C55]" aria-hidden="true" />
-                <span>Upgrade Package</span>
-              </>
             ) : (
               <>
-                <MessageCircle className="w-3.5 h-3.5 text-[#25F4EE]" aria-hidden="true" />
-                <span>Packages &amp; Chat</span>
+                <Crown className="w-3.5 h-3.5 text-[#25F4EE]" aria-hidden="true" />
+                <span>Packages</span>
               </>
             )}
           </button>
@@ -429,23 +426,21 @@ export function TikTokProfileHeader({
 }
 
 interface TikTokBottomNavProps {
-  activeSection: 'home' | 'discover' | 'submit' | 'inbox' | 'me';
-  unreadMessagesCount: number;
-  onSelectHome: () => void;
-  onSelectDiscover: () => void;
+  activeSection: 'sounds' | 'leaderboard' | 'submit' | 'winners' | 'account';
+  onSelectSounds: () => void;
+  onSelectLeaderboard: () => void;
   onSelectSubmit: () => void;
-  onSelectInbox: () => void;
-  onSelectMe: () => void;
+  onSelectWinners: () => void;
+  onSelectAccount: () => void;
 }
 
 export function TikTokBottomNav({
   activeSection,
-  unreadMessagesCount,
-  onSelectHome,
-  onSelectDiscover,
+  onSelectSounds,
+  onSelectLeaderboard,
   onSelectSubmit,
-  onSelectInbox,
-  onSelectMe,
+  onSelectWinners,
+  onSelectAccount,
 }: TikTokBottomNavProps) {
   return (
     <nav
@@ -455,36 +450,36 @@ export function TikTokBottomNav({
       <div className="max-w-3xl mx-auto h-full px-3 grid grid-cols-5 items-center text-[11px] font-semibold">
         <button
           type="button"
-          onClick={onSelectHome}
+          onClick={onSelectSounds}
           className={`flex flex-col items-center justify-center gap-0.5 py-1 transition-colors ${
-            activeSection === 'home'
+            activeSection === 'sounds'
               ? 'text-[#0F1115] dark:text-white font-extrabold'
               : 'text-black/55 dark:text-white/55 hover:text-black dark:hover:text-white'
           }`}
         >
-          <Home className="w-5 h-5" aria-hidden="true" />
-          <span>Home</span>
+          <Music2 className="w-5 h-5" aria-hidden="true" />
+          <span>Sounds</span>
         </button>
 
         <button
           type="button"
-          onClick={onSelectDiscover}
+          onClick={onSelectLeaderboard}
           className={`flex flex-col items-center justify-center gap-0.5 py-1 transition-colors ${
-            activeSection === 'discover'
+            activeSection === 'leaderboard'
               ? 'text-[#0F1115] dark:text-white font-extrabold'
               : 'text-black/55 dark:text-white/55 hover:text-black dark:hover:text-white'
           }`}
         >
-          <Compass className="w-5 h-5" aria-hidden="true" />
-          <span>Discover</span>
+          <Trophy className="w-5 h-5" aria-hidden="true" />
+          <span>Top 20</span>
         </button>
 
         <div className="flex items-center justify-center">
           <button
             type="button"
             onClick={onSelectSubmit}
-            aria-label="Submit new link"
-            title="Submit Content Link"
+            aria-label="Submit TikTok link"
+            title="Submit TikTok Video Link"
             className="relative inline-flex items-center justify-center w-12 h-8 rounded-lg bg-[#0F1115] text-white dark:bg-white dark:text-black shadow-[ -3px_0_0_#25F4EE,3px_0_0_#FE2C55 ] hover:scale-105 transition-transform"
           >
             <Plus className="w-5 h-5 stroke-[2.75]" aria-hidden="true" />
@@ -493,35 +488,28 @@ export function TikTokBottomNav({
 
         <button
           type="button"
-          onClick={onSelectInbox}
-          className={`relative flex flex-col items-center justify-center gap-0.5 py-1 transition-colors ${
-            activeSection === 'inbox'
+          onClick={onSelectWinners}
+          className={`flex flex-col items-center justify-center gap-0.5 py-1 transition-colors ${
+            activeSection === 'winners'
               ? 'text-[#0F1115] dark:text-white font-extrabold'
               : 'text-black/55 dark:text-white/55 hover:text-black dark:hover:text-white'
           }`}
         >
-          <div className="relative">
-            <Inbox className="w-5 h-5" aria-hidden="true" />
-            {unreadMessagesCount > 0 && (
-              <span className="absolute -top-1.5 -right-2.5 min-w-[18px] h-[16px] px-1 rounded-full bg-[#FE2C55] text-white text-[10px] font-extrabold leading-[16px] text-center tabular-nums">
-                {unreadMessagesCount > 99 ? '99+' : unreadMessagesCount}
-              </span>
-            )}
-          </div>
-          <span>Inbox</span>
+          <Award className="w-5 h-5" aria-hidden="true" />
+          <span>Winners</span>
         </button>
 
         <button
           type="button"
-          onClick={onSelectMe}
+          onClick={onSelectAccount}
           className={`flex flex-col items-center justify-center gap-0.5 py-1 transition-colors ${
-            activeSection === 'me'
+            activeSection === 'account'
               ? 'text-[#0F1115] dark:text-white font-extrabold'
               : 'text-black/55 dark:text-white/55 hover:text-black dark:hover:text-white'
           }`}
         >
           <User className="w-5 h-5" aria-hidden="true" />
-          <span>Me</span>
+          <span>Account</span>
         </button>
       </div>
     </nav>

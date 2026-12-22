@@ -69,6 +69,22 @@ import {
   SETTING_KEY_PASSWORD_RESETS,
   validateWithdrawalPaymentDetails,
 } from './server/communityAffiliation';
+import {
+  buildPublicSoundCampaigns,
+  buildPublicWinnersList,
+  buildTop20Leaderboard,
+  EMPTY_SOUND_HUB_STATE,
+  enrichCreatorPostWithSoundMeta,
+  normalizeSoundHubState,
+  SETTING_KEY_SOUND_HUB,
+} from './server/soundCampaigns';
+import type {
+  PostQualityRating,
+  SoundCampaignRecord,
+  SoundCampaignStatus,
+  SoundHubState,
+  WinnerPostRecord,
+} from './server/dbTypes';
 
 interface FetcherLike {
   fetch(request: Request): Promise<Response>;
@@ -1548,20 +1564,22 @@ export default {
       if (method === 'GET' && pathname === '/api/creators/me/dashboard') {
         const auth = await authenticateRequest(request, env, repo, ['creator'], secHeaders);
         if (auth instanceof Response) return auth;
-        const [db, rawComm] = await Promise.all([
+        const [db, rawComm, rawSoundHub] = await Promise.all([
           repo.readCreatorDashboardTables(),
           repo.getSettingJson<CommunityState>(SETTING_KEY_COMMUNITY, EMPTY_COMMUNITY_STATE),
+          repo.getSettingJson<SoundHubState>(SETTING_KEY_SOUND_HUB, EMPTY_SOUND_HUB_STATE),
         ]);
         const account = db.creator_accounts.find((c) => c.id === auth.sub);
         if (!account) return json({ error: 'Creator account not found.' }, 404, secHeaders);
         const community = normalizeCommunityState(rawComm);
+        const soundHub = normalizeSoundHubState(rawSoundHub);
 
         const rawPosts = db.creator_posts
           .filter((p) => p.creatorId === account.id)
           .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
 
         const posts = rawPosts.map((p) => ({
-          ...p,
+          ...enrichCreatorPostWithSoundMeta(p, soundHub),
           liveViews: computeLiveViews(p),
           earningsUsd: computePostEarningsUsd(p),
         }));
@@ -1691,16 +1709,34 @@ export default {
         const title = cleanText(body.title, 160);
         const platform = cleanText(body.platform, 60);
         const contentUrl = cleanText(body.contentUrl, 400);
-        const songOrCampaign = cleanText(body.songOrCampaign, 160);
+        const songOrCampaignInput = cleanText(body.songOrCampaign, 160);
         const notes = cleanText(body.notes, 600);
+        const rawCampaignId = cleanText(body.campaignId, 120) || undefined;
+        const rawSoundTitle = cleanText(body.soundTitle, 160) || undefined;
 
         if (!title || !platform || !isValidHttpUrl(contentUrl)) {
           return json({ error: 'Please provide a post title, platform, and valid http(s) link.' }, 400, secHeaders);
         }
 
-        const db = await repo.readFullDatabase();
+        const [db, rawSoundHub] = await Promise.all([
+          repo.readFullDatabase(),
+          repo.getSettingJson<SoundHubState>(SETTING_KEY_SOUND_HUB, EMPTY_SOUND_HUB_STATE),
+        ]);
         const account = db.creator_accounts.find((c) => c.id === auth.sub);
         if (!account) return json({ error: 'Creator account not found.' }, 404, secHeaders);
+        const soundHub = normalizeSoundHubState(rawSoundHub);
+        let linkedCampaignId = rawCampaignId;
+        let linkedSoundTitle = rawSoundTitle;
+        let songOrCampaign = songOrCampaignInput;
+        if (linkedCampaignId) {
+          const matched = soundHub.campaigns.find((c) => c.id === linkedCampaignId);
+          if (matched) {
+            linkedSoundTitle = linkedSoundTitle || matched.soundTitle;
+            if (!songOrCampaign) songOrCampaign = matched.title;
+          } else {
+            linkedCampaignId = undefined;
+          }
+        }
 
         const post = await repo.insertCreatorPost({
           referenceId: makeRef('PST'),
@@ -1718,12 +1754,21 @@ export default {
           bonusEarningsUsd: 0,
         });
 
+        if (linkedCampaignId || linkedSoundTitle) {
+          soundHub.postMeta[post.id] = {
+            ...(soundHub.postMeta[post.id] || {}),
+            campaignId: linkedCampaignId,
+            soundTitle: linkedSoundTitle,
+          };
+          await repo.saveSettingJson(SETTING_KEY_SOUND_HUB, soundHub);
+        }
+
         return json(
           {
             ok: true,
-            post: { ...post, liveViews: 0, earningsUsd: 0 },
+            post: { ...enrichCreatorPostWithSoundMeta(post, soundHub), liveViews: 0, earningsUsd: 0 },
             message:
-              'Post submitted to Admin for review (15 minutes to 24 hours). Live counts & earnings start once approved.',
+              'TikTok video link submitted for Admin quality review (15 min – 24 hrs). Approved videos start live counts & earnings.',
           },
           201,
           secHeaders,
@@ -2278,310 +2323,133 @@ export default {
         return json({ ok: true, message: 'Password updated successfully. You can now sign in.' }, 200, secHeaders);
       }
 
-      if (method === 'GET' && pathname === '/api/community/users') {
-        const authHeader = request.headers.get('Authorization');
-        let viewerId: string | undefined;
-        if (authHeader && authHeader.startsWith('Bearer ')) {
-          const decoded = await verifySessionToken(authHeader.slice(7).trim(), env);
-          viewerId = decoded?.sub;
-        }
-        const q = cleanText(url.searchParams.get('q'), 80);
-        const [db, rawComm] = await Promise.all([
-          repo.readCommunityTables(),
-          repo.getSettingJson<CommunityState>(SETTING_KEY_COMMUNITY, EMPTY_COMMUNITY_STATE),
-        ]);
-        const users = buildCommunityUsersList(db, normalizeCommunityState(rawComm), viewerId, q);
-        return json({ users }, 200, secHeaders);
+      const peerPrivacyError =
+        'Direct peer chat and member browsing are disabled for privacy. Use Sound Campaigns and the Top 20 Leaderboard instead.';
+
+      if (pathname.startsWith('/api/community/')) {
+        return json({ error: peerPrivacyError, disabled: true }, 403, secHeaders);
       }
 
-      if (method === 'GET' && pathname.startsWith('/api/community/users/')) {
-        const targetId = pathname.slice('/api/community/users/'.length);
-        const authHeader = request.headers.get('Authorization');
-        let viewerId: string | undefined;
-        if (authHeader && authHeader.startsWith('Bearer ')) {
-          const decoded = await verifySessionToken(authHeader.slice(7).trim(), env);
-          viewerId = decoded?.sub;
-        }
-        const [db, rawComm] = await Promise.all([
-          repo.readCommunityTables(),
-          repo.getSettingJson<CommunityState>(SETTING_KEY_COMMUNITY, EMPTY_COMMUNITY_STATE),
+      if (method === 'GET' && pathname === '/api/sound-campaigns') {
+        const [db, rawSoundHub] = await Promise.all([
+          repo.readFullDatabase(),
+          repo.getSettingJson<SoundHubState>(SETTING_KEY_SOUND_HUB, EMPTY_SOUND_HUB_STATE),
         ]);
-        const detail = buildCommunityUserDetail(db, normalizeCommunityState(rawComm), targetId, viewerId);
-        if (!detail) return json({ error: 'Member profile not found.' }, 404, secHeaders);
-        return json(detail, 200, secHeaders);
+        const soundHub = normalizeSoundHubState(rawSoundHub);
+        return json(
+          { campaigns: buildPublicSoundCampaigns(soundHub, db.creator_posts, { includeAllStatuses: false }) },
+          200,
+          { ...secHeaders, 'Cache-Control': 'no-store' },
+        );
       }
 
-      if (method === 'POST' && pathname.startsWith('/api/community/follow/')) {
-        const auth = await authenticateRequest(request, env, repo, ['creator', 'artist'], secHeaders);
+      if (method === 'GET' && pathname === '/api/artists/me/sound-campaigns') {
+        const auth = await authenticateRequest(request, env, repo, ['artist'], secHeaders);
         if (auth instanceof Response) return auth;
-        const targetId = pathname.slice('/api/community/follow/'.length);
-        if (!targetId || targetId === auth.sub) {
-          return json({ error: 'You cannot follow your own account.' }, 400, secHeaders);
-        }
-        const [db, rawComm] = await Promise.all([
-          repo.readCommunityTables(),
-          repo.getSettingJson<CommunityState>(SETTING_KEY_COMMUNITY, EMPTY_COMMUNITY_STATE),
+        const [db, rawSoundHub] = await Promise.all([
+          repo.readFullDatabase(),
+          repo.getSettingJson<SoundHubState>(SETTING_KEY_SOUND_HUB, EMPTY_SOUND_HUB_STATE),
         ]);
-        const target = findCommunityUserAccount(db, targetId);
-        if (!target) return json({ error: 'User profile not found.' }, 404, secHeaders);
-
-        const community = normalizeCommunityState(rawComm);
-        const idx = community.follows.findIndex(
-          (f) => f.followerId === auth.sub && f.followingId === targetId,
+        const soundHub = normalizeSoundHubState(rawSoundHub);
+        return json(
+          { campaigns: buildPublicSoundCampaigns(soundHub, db.creator_posts, { artistId: auth.sub }) },
+          200,
+          { ...secHeaders, 'Cache-Control': 'no-store' },
         );
-        let following: boolean;
-        if (idx >= 0) {
-          community.follows.splice(idx, 1);
-          following = false;
-        } else {
-          community.follows.push({
-            followerId: auth.sub,
-            followingId: targetId,
-            createdAt: new Date().toISOString(),
-          });
-          following = true;
-        }
-        await repo.saveSettingJson(SETTING_KEY_COMMUNITY, community);
-        const followersCount = community.follows.filter((f) => f.followingId === targetId).length;
-        const followingCount = community.follows.filter((f) => f.followerId === targetId).length;
-        return json({ ok: true, following, followersCount, followingCount }, 200, secHeaders);
       }
 
-      if (method === 'GET' && pathname === '/api/community/chat-payment-info') {
-        const authHeader = request.headers.get('Authorization');
-        let viewerId: string | undefined;
-        if (authHeader && authHeader.startsWith('Bearer ')) {
-          const decoded = await verifySessionToken(authHeader.slice(7).trim(), env);
-          viewerId = decoded?.sub;
-        }
-        const targetUserId = cleanText(url.searchParams.get('targetUserId'), 80) || undefined;
-        const community = normalizeCommunityState(
-          await repo.getSettingJson<CommunityState>(SETTING_KEY_COMMUNITY, EMPTY_COMMUNITY_STATE),
-        );
-        const instructions = community.chatPaymentInstructions || DEFAULT_CHAT_PAYMENT_INSTRUCTIONS;
-        const pairAccess =
-          viewerId && targetUserId ? getChatPairAccess(community, viewerId, targetUserId) : null;
-        const myRequests = viewerId
-          ? (community.chatUnlockRequests || []).filter((r) => r.requesterId === viewerId)
-          : [];
-        return json({ instructions, pairAccess, myRequests }, 200, secHeaders);
-      }
-
-      if (method === 'POST' && pathname === '/api/community/chat-unlock') {
-        const auth = await authenticateRequest(request, env, repo, ['creator', 'artist'], secHeaders);
+      if (method === 'POST' && pathname === '/api/artists/me/sound-campaigns') {
+        const auth = await authenticateRequest(request, env, repo, ['artist'], secHeaders);
         if (auth instanceof Response) return auth;
         const body = await readJsonBody(request);
         if (!body) return json({ error: 'Invalid JSON request.' }, 400, secHeaders);
 
-        const targetUserId = cleanText(body.targetUserId, 80);
-        const payMethod = cleanText(body.method, 30) as WithdrawalMethod;
-        const transactionRef = cleanText(body.transactionRef, 120);
-        const payerNote = cleanText(body.payerNote, 400);
-        const rawDetails = (body.paymentDetails || {}) as Record<string, unknown>;
+        const title = cleanText(body.title, 140);
+        const soundTitle = cleanText(body.soundTitle, 140);
+        const soundUrl = cleanText(body.soundUrl, 500);
+        const rawCover = typeof body.coverImageUrl === 'string' ? cleanText(body.coverImageUrl, 500) : '';
+        const coverImageUrl = rawCover && (isValidMediaUrl(rawCover) || isValidHttpUrl(rawCover)) ? rawCover : undefined;
+        const accentColor = cleanText(body.accentColor, 20) || '#3d281f';
+        const prizePoolUsd = Number(body.prizePoolUsd || 0);
+        const daysInput = Number(body.durationDays || 14);
+        const rawEndsAt = cleanText(body.endsAt, 60);
+        const endsAt =
+          rawEndsAt && Number.isFinite(Date.parse(rawEndsAt))
+            ? new Date(rawEndsAt).toISOString()
+            : new Date(Date.now() + Math.max(1, Math.min(180, Math.floor(daysInput || 14))) * 86400000).toISOString();
+        const soundsCount = Number(body.soundsCount || 1);
+        const requirements = cleanText(body.requirements, 1200) || 'Use this official sound on TikTok, post publicly, and paste your video link on VYBZ for quality review.';
+        const inspirationNotes = cleanText(body.inspirationNotes, 800) || undefined;
 
-        if (!targetUserId || !['mpesa', 'wire_transfer', 'paypal'].includes(payMethod)) {
-          return json(
-            { error: 'Select a valid member and payment method (M-Pesa, Wire Transfer, or PayPal).' },
-            400,
-            secHeaders,
-          );
-        }
-        const validated = validateWithdrawalPaymentDetails(payMethod, rawDetails);
-        if (validated.error || !validated.details) {
-          return json({ error: validated.error || 'Please provide payment sender details.' }, 400, secHeaders);
+        if (!title || !soundTitle || !isValidHttpUrl(soundUrl)) {
+          return json({ error: 'Please provide a campaign title, sound title, and valid http(s) TikTok sound link.' }, 400, secHeaders);
         }
 
-        const [db, rawComm] = await Promise.all([
+        const [db, rawComm, rawSoundHub] = await Promise.all([
           repo.readCommunityTables(),
           repo.getSettingJson<CommunityState>(SETTING_KEY_COMMUNITY, EMPTY_COMMUNITY_STATE),
+          repo.getSettingJson<SoundHubState>(SETTING_KEY_SOUND_HUB, EMPTY_SOUND_HUB_STATE),
         ]);
-        const requester = findCommunityUserAccount(db, auth.sub);
-        const target = findCommunityUserAccount(db, targetUserId);
-        if (!requester || !target) {
-          return json({ error: 'Member account not found or suspended.' }, 404, secHeaders);
-        }
-        if (requester.id === target.id) {
-          return json({ error: 'You do not need to unlock chat with yourself.' }, 400, secHeaders);
-        }
+        const artist = db.artist_accounts.find((a) => a.id === auth.sub);
         const community = normalizeCommunityState(rawComm);
-        const access = getChatPairAccess(community, requester.id, target.id);
-        if (access.allowed) {
-          return json({ error: 'Chat with this member is already unlocked.' }, 400, secHeaders);
-        }
-        if (access.status === 'pending_admin') {
-          return json(
-            { error: 'You already have a pending chat membership payment awaiting Admin approval.' },
-            400,
-            secHeaders,
-          );
-        }
-
-        const requestRecord = createChatUnlockRequestRecord({
-          requesterId: requester.id,
-          requesterRole: requester.role,
-          requesterName: requester.stageName,
-          targetUserId: target.id,
-          targetRole: target.role,
-          targetName: target.stageName,
-          amountUsd: access.feeUsd,
-          method: payMethod,
-          paymentDetails: validated.details,
-          transactionRef,
-          payerNote,
-        });
-        if (!Array.isArray(community.chatUnlockRequests)) community.chatUnlockRequests = [];
-        community.chatUnlockRequests.push(requestRecord);
-        await repo.saveSettingJson(SETTING_KEY_COMMUNITY, community);
-
+        const soundHub = normalizeSoundHubState(rawSoundHub);
+        const nowIso = new Date().toISOString();
+        const campaign: SoundCampaignRecord = {
+          id: crypto.randomUUID(),
+          referenceId: makeRef('SND'),
+          artistId: auth.sub,
+          artistStageName: artist?.stageName || auth.name || 'Artist',
+          artistHandle: community.profilesMeta[auth.sub]?.handle || undefined,
+          title,
+          soundTitle,
+          soundUrl,
+          coverImageUrl,
+          accentColor: /^#[0-9a-fA-F]{6}$/.test(accentColor) ? accentColor : '#3d281f',
+          prizePoolUsd: Number.isFinite(prizePoolUsd) ? Math.max(0, Number(prizePoolUsd.toFixed(2))) : 0,
+          endsAt,
+          soundsCount: Number.isFinite(soundsCount) ? Math.max(1, Math.min(50, Math.floor(soundsCount))) : 1,
+          requirements,
+          inspirationNotes,
+          status: 'pending_review',
+          isFeatured: false,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+        soundHub.campaigns.unshift(campaign);
+        await repo.saveSettingJson(SETTING_KEY_SOUND_HUB, soundHub);
         return json(
           {
             ok: true,
-            request: requestRecord,
-            message: `Chat unlock payment (${requestRecord.referenceId}) sent to VYBZ Admin for verification.`,
+            campaign,
+            message: 'Sound campaign submitted to Admin. Once approved, creators will see it in Work with Artists!',
           },
           201,
           secHeaders,
         );
       }
 
-      if (method === 'GET' && pathname === '/api/community/messages') {
-        const auth = await authenticateRequest(request, env, repo, ['creator', 'artist'], secHeaders);
-        if (auth instanceof Response) return auth;
-        const [db, rawComm] = await Promise.all([
-          repo.readCommunityTables(),
+      if (method === 'GET' && pathname === '/api/leaderboard/top-creators') {
+        const [db, rawComm, rawSoundHub] = await Promise.all([
+          repo.readFullDatabase(),
           repo.getSettingJson<CommunityState>(SETTING_KEY_COMMUNITY, EMPTY_COMMUNITY_STATE),
+          repo.getSettingJson<SoundHubState>(SETTING_KEY_SOUND_HUB, EMPTY_SOUND_HUB_STATE),
         ]);
-        const threads = getDirectMessageThreads(db, normalizeCommunityState(rawComm), auth.sub);
-        return json({ threads }, 200, secHeaders);
-      }
-
-      if (method === 'DELETE' && pathname.startsWith('/api/community/messages/thread/')) {
-        const auth = await authenticateRequest(request, env, repo, ['creator', 'artist'], secHeaders);
-        if (auth instanceof Response) return auth;
-        const peerId = pathname.slice('/api/community/messages/thread/'.length);
-        const community = normalizeCommunityState(
-          await repo.getSettingJson<CommunityState>(SETTING_KEY_COMMUNITY, EMPTY_COMMUNITY_STATE),
+        const leaders = buildTop20Leaderboard(
+          db.creator_accounts,
+          db.creator_posts,
+          normalizeCommunityState(rawComm),
+          normalizeSoundHubState(rawSoundHub),
         );
-        const { removedCount } = clearThreadFromCommunity(community, auth.sub, peerId);
-        if (removedCount > 0) {
-          await repo.saveSettingJson(SETTING_KEY_COMMUNITY, community);
-        }
-        return json({ ok: true, removedCount }, 200, secHeaders);
+        return json({ leaders, updatedAt: new Date().toISOString() }, 200, {
+          ...secHeaders,
+          'Cache-Control': 'no-store',
+        });
       }
 
-      if (method === 'DELETE' && pathname.startsWith('/api/community/messages/')) {
-        const auth = await authenticateRequest(request, env, repo, ['creator', 'artist'], secHeaders);
-        if (auth instanceof Response) return auth;
-        const messageId = pathname.slice('/api/community/messages/'.length);
-        const community = normalizeCommunityState(
-          await repo.getSettingJson<CommunityState>(SETTING_KEY_COMMUNITY, EMPTY_COMMUNITY_STATE),
-        );
-        const { deleted } = deleteMessageFromCommunity(community, auth.sub, messageId);
-        if (!deleted) {
-          return json(
-            { error: 'Message not found or you can only delete your own messages.' },
-            404,
-            secHeaders,
-          );
-        }
-        await repo.saveSettingJson(SETTING_KEY_COMMUNITY, community);
-        return json({ ok: true }, 200, secHeaders);
-      }
-
-      if (method === 'GET' && pathname.startsWith('/api/community/messages/')) {
-        const auth = await authenticateRequest(request, env, repo, ['creator', 'artist'], secHeaders);
-        if (auth instanceof Response) return auth;
-        const peerId = pathname.slice('/api/community/messages/'.length);
-        const [db, rawComm] = await Promise.all([
-          repo.readCommunityTables(),
-          repo.getSettingJson<CommunityState>(SETTING_KEY_COMMUNITY, EMPTY_COMMUNITY_STATE),
-        ]);
-        const community = normalizeCommunityState(rawComm);
-        const detail = buildCommunityUserDetail(db, community, peerId, auth.sub);
-        if (!detail) return json({ error: 'Member conversation not found.' }, 404, secHeaders);
-
-        let changed = false;
-        const nowIso = new Date().toISOString();
-        const messages = community.messages
-          .filter(
-            (m) =>
-              (m.senderId === auth.sub && m.recipientId === peerId) ||
-              (m.senderId === peerId && m.recipientId === auth.sub),
-          )
-          .map((m) => {
-            if (m.senderId === peerId && m.recipientId === auth.sub && !m.readAt) {
-              changed = true;
-              return { ...m, readAt: nowIso };
-            }
-            return m;
-          })
-          .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
-
-        if (changed) {
-          community.messages = community.messages.map((m) =>
-            m.senderId === peerId && m.recipientId === auth.sub && !m.readAt
-              ? { ...m, readAt: nowIso }
-              : m,
-          );
-          await repo.saveSettingJson(SETTING_KEY_COMMUNITY, community);
-        }
-
-        const chatAccess = getChatPairAccess(community, auth.sub, peerId);
-        return json({ peer: detail.user, messages, chatAccess }, 200, secHeaders);
-      }
-
-      if (method === 'POST' && pathname === '/api/community/messages') {
-        const auth = await authenticateRequest(request, env, repo, ['creator', 'artist'], secHeaders);
-        if (auth instanceof Response) return auth;
-        const body = await readJsonBody(request);
-        if (!body) return json({ error: 'Invalid JSON request.' }, 400, secHeaders);
-
-        const recipientId = cleanText(body.recipientId, 80);
-        const text = typeof body.text === 'string' ? body.text.trim().slice(0, 1500) : '';
-        if (!recipientId || recipientId === auth.sub) {
-          return json({ error: 'Select another member to message.' }, 400, secHeaders);
-        }
-        if (!text) {
-          return json({ error: 'Message text cannot be empty.' }, 400, secHeaders);
-        }
-
-        const [db, rawComm] = await Promise.all([
-          repo.readCommunityTables(),
-          repo.getSettingJson<CommunityState>(SETTING_KEY_COMMUNITY, EMPTY_COMMUNITY_STATE),
-        ]);
-        const recipient = findCommunityUserAccount(db, recipientId);
-        if (!recipient) return json({ error: 'Recipient account not found.' }, 404, secHeaders);
-
-        const community = normalizeCommunityState(rawComm);
-        const chatAccess = getChatPairAccess(community, auth.sub, recipientId);
-        if (!chatAccess.allowed) {
-          return json(
-            {
-              error:
-                chatAccess.status === 'pending_admin'
-                  ? `Your chat membership payment ($${chatAccess.feeUsd.toFixed(2)}) for ${recipient.stageName} is pending Admin confirmation.`
-                  : `${recipient.stageName} requires a $${chatAccess.feeUsd.toFixed(2)} Chat Membership fee paid through VYBZ Admin Escrow before messaging.`,
-              requiresPayment: true,
-              chatAccess,
-            },
-            402,
-            secHeaders,
-          );
-        }
-
-        const message = {
-          id: crypto.randomUUID(),
-          senderId: auth.sub,
-          recipientId,
-          text,
-          createdAt: new Date().toISOString(),
-        };
-        community.messages.push(message);
-        if (community.messages.length > 5000) {
-          community.messages = community.messages.slice(-5000);
-        }
-        await repo.saveSettingJson(SETTING_KEY_COMMUNITY, community);
-        return json({ ok: true, message }, 201, secHeaders);
+      if (method === 'GET' && pathname === '/api/winners') {
+        const rawSoundHub = await repo.getSettingJson<SoundHubState>(SETTING_KEY_SOUND_HUB, EMPTY_SOUND_HUB_STATE);
+        const winners = buildPublicWinnersList(normalizeSoundHubState(rawSoundHub), false);
+        return json({ winners }, 200, { ...secHeaders, 'Cache-Control': 'no-store' });
       }
 
       if (method === 'GET' && pathname === '/api/affiliation/me') {
@@ -3027,13 +2895,15 @@ export default {
       if (method === 'GET' && pathname === '/api/admin/overview') {
         const auth = await authenticateRequest(request, env, repo, ['admin'], secHeaders);
         if (auth instanceof Response) return auth;
-        const [db, rawComm, rawAff] = await Promise.all([
+        const [db, rawComm, rawAff, rawSoundHub] = await Promise.all([
           repo.readFullDatabase(),
           repo.getSettingJson<CommunityState>(SETTING_KEY_COMMUNITY, EMPTY_COMMUNITY_STATE),
           repo.getSettingJson<AffiliationState>(SETTING_KEY_AFFILIATION, EMPTY_AFFILIATION_STATE),
+          repo.getSettingJson<SoundHubState>(SETTING_KEY_SOUND_HUB, EMPTY_SOUND_HUB_STATE),
         ]);
         const community = normalizeCommunityState(rawComm);
         const affiliation = normalizeAffiliationState(rawAff);
+        const soundHub = normalizeSoundHubState(rawSoundHub);
 
         const artistSubmissions = db.artist_submissions
           .slice()
@@ -3044,7 +2914,7 @@ export default {
           .slice()
           .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
           .map((p) => ({
-            ...p,
+            ...enrichCreatorPostWithSoundMeta(p, soundHub),
             liveViews: computeLiveViews(p),
             earningsUsd: computePostEarningsUsd(p),
           }));
@@ -3157,7 +3027,12 @@ export default {
               contactMessages: db.contact_messages.length,
               unreadContactMessages: db.contact_messages.filter((m) => m.status === 'received').length,
               newsletterSubscribers: db.newsletter_subscribers.length,
+              activeSoundCampaigns: soundHub.campaigns.filter((c) => c.status === 'active').length,
+              pendingSoundCampaigns: soundHub.campaigns.filter((c) => c.status === 'pending_review').length,
+              publishedWinners: soundHub.winners.filter((w) => w.isPublished).length,
             },
+            soundCampaigns: buildPublicSoundCampaigns(soundHub, db.creator_posts, { includeAllStatuses: true }),
+            winners: buildPublicWinnersList(soundHub, true),
             artistSubmissions,
             creatorPosts,
             creators,
@@ -4315,11 +4190,45 @@ export default {
           earning_per_1k_views_usd: earningPer1kViewsUsd,
         });
         if (!updated) return json({ error: 'Creator post not found.' }, 404, secHeaders);
+
+        const soundHub = normalizeSoundHubState(
+          await repo.getSettingJson<SoundHubState>(SETTING_KEY_SOUND_HUB, EMPTY_SOUND_HUB_STATE),
+        );
+        const rawQuality = cleanText(body.qualityRating, 30);
+        const hasQualityUpdate =
+          ['excellent', 'good', 'needs_work', 'poor'].includes(rawQuality) ||
+          typeof body.qualityFeedback === 'string' ||
+          typeof body.prizeAwardedUsd === 'number' ||
+          typeof body.campaignId === 'string' ||
+          typeof body.soundTitle === 'string';
+        if (hasQualityUpdate) {
+          const prevMeta = soundHub.postMeta[id] || {};
+          soundHub.postMeta[id] = {
+            ...prevMeta,
+            ...(['excellent', 'good', 'needs_work', 'poor'].includes(rawQuality)
+              ? { qualityRating: rawQuality as PostQualityRating }
+              : {}),
+            ...(typeof body.qualityFeedback === 'string'
+              ? { qualityFeedback: cleanText(body.qualityFeedback, 500) }
+              : {}),
+            ...(typeof body.prizeAwardedUsd === 'number' && Number.isFinite(body.prizeAwardedUsd)
+              ? { prizeAwardedUsd: Math.max(0, Number(body.prizeAwardedUsd.toFixed(2))) }
+              : {}),
+            ...(typeof body.campaignId === 'string'
+              ? { campaignId: cleanText(body.campaignId, 120) || undefined }
+              : {}),
+            ...(typeof body.soundTitle === 'string'
+              ? { soundTitle: cleanText(body.soundTitle, 160) || undefined }
+              : {}),
+          };
+          await repo.saveSettingJson(SETTING_KEY_SOUND_HUB, soundHub);
+        }
+
         return json(
           {
             ok: true,
             post: {
-              ...updated,
+              ...enrichCreatorPostWithSoundMeta(updated, soundHub),
               liveViews: computeLiveViews(updated),
               earningsUsd: computePostEarningsUsd(updated),
             },
@@ -4327,6 +4236,269 @@ export default {
           200,
           secHeaders,
         );
+      }
+
+      if (
+        method === 'POST' &&
+        pathname.startsWith('/api/admin/creator-posts/') &&
+        pathname.endsWith('/promote-winner')
+      ) {
+        const auth = await authenticateRequest(request, env, repo, ['admin'], secHeaders);
+        if (auth instanceof Response) return auth;
+        const postId = pathname.slice('/api/admin/creator-posts/'.length, -'/promote-winner'.length);
+        const body = (await readJsonBody(request)) || {};
+        const [db, rawComm, rawSoundHub] = await Promise.all([
+          repo.readFullDatabase(),
+          repo.getSettingJson<CommunityState>(SETTING_KEY_COMMUNITY, EMPTY_COMMUNITY_STATE),
+          repo.getSettingJson<SoundHubState>(SETTING_KEY_SOUND_HUB, EMPTY_SOUND_HUB_STATE),
+        ]);
+        const post = db.creator_posts.find((p) => p.id === postId);
+        if (!post) return json({ error: 'Creator post not found.' }, 404, secHeaders);
+        const creator = db.creator_accounts.find((c) => c.id === post.creatorId);
+        const community = normalizeCommunityState(rawComm);
+        const soundHub = normalizeSoundHubState(rawSoundHub);
+        const meta = creator ? community.profilesMeta[creator.id] || {} : {};
+        const postMeta = soundHub.postMeta[post.id] || {};
+        const liveViews = computeLiveViews(post);
+        const amountWonUsd =
+          typeof body.amountWonUsd === 'number' && Number.isFinite(body.amountWonUsd)
+            ? Math.max(0, Number(body.amountWonUsd.toFixed(2)))
+            : postMeta.prizeAwardedUsd ?? computePostEarningsUsd(post);
+        const rawHandle = (meta.handle || creator?.stageName || post.creatorStageName || 'creator')
+          .toLowerCase()
+          .replace(/[^a-z0-9._]/g, '');
+        const nowIso = new Date().toISOString();
+        const winner: WinnerPostRecord = {
+          id: crypto.randomUUID(),
+          referenceId: makeRef('WIN'),
+          creatorId: creator?.id || post.creatorId,
+          creatorName: creator?.stageName || post.creatorStageName,
+          handle: rawHandle ? `@${rawHandle}` : '@creator',
+          photoUrl: meta.photoUrl || creator?.photoUrl,
+          isVerified: Boolean(meta.isVerified || meta.slideVerificationStatus === 'approved'),
+          country: creator?.country || 'Pan-Africa',
+          campaignTitle: post.songOrCampaign || post.title,
+          soundTitle: postMeta.soundTitle || post.songOrCampaign || post.title,
+          videoUrl: post.contentUrl,
+          amountWonUsd,
+          viewsCount: liveViews,
+          quote: typeof body.quote === 'string' ? cleanText(body.quote, 320) || undefined : undefined,
+          awardedAt: nowIso,
+          isPublished: true,
+          createdAt: nowIso,
+        };
+        soundHub.winners.unshift(winner);
+        await repo.saveSettingJson(SETTING_KEY_SOUND_HUB, soundHub);
+        return json({ ok: true, winner }, 201, secHeaders);
+      }
+
+      if (method === 'GET' && pathname === '/api/admin/sound-campaigns') {
+        const auth = await authenticateRequest(request, env, repo, ['admin'], secHeaders);
+        if (auth instanceof Response) return auth;
+        const [db, rawSoundHub] = await Promise.all([
+          repo.readFullDatabase(),
+          repo.getSettingJson<SoundHubState>(SETTING_KEY_SOUND_HUB, EMPTY_SOUND_HUB_STATE),
+        ]);
+        return json(
+          { campaigns: buildPublicSoundCampaigns(normalizeSoundHubState(rawSoundHub), db.creator_posts, { includeAllStatuses: true }) },
+          200,
+          secHeaders,
+        );
+      }
+
+      if (method === 'POST' && pathname === '/api/admin/sound-campaigns') {
+        const auth = await authenticateRequest(request, env, repo, ['admin'], secHeaders);
+        if (auth instanceof Response) return auth;
+        const body = await readJsonBody(request);
+        if (!body) return json({ error: 'Invalid JSON request.' }, 400, secHeaders);
+        const title = cleanText(body.title, 140);
+        const soundTitle = cleanText(body.soundTitle, 140);
+        const soundUrl = cleanText(body.soundUrl, 500);
+        if (!title || !soundTitle || !isValidHttpUrl(soundUrl)) {
+          return json({ error: 'Campaign title, sound title, and valid http(s) sound link are required.' }, 400, secHeaders);
+        }
+        const rawCover = typeof body.coverImageUrl === 'string' ? cleanText(body.coverImageUrl, 500) : '';
+        const coverImageUrl = rawCover && (isValidMediaUrl(rawCover) || isValidHttpUrl(rawCover)) ? rawCover : undefined;
+        const accentColor = cleanText(body.accentColor, 20) || '#3d281f';
+        const prizePoolUsd = Number(body.prizePoolUsd || 0);
+        const daysInput = Number(body.durationDays || 14);
+        const rawEndsAt = cleanText(body.endsAt, 60);
+        const endsAt =
+          rawEndsAt && Number.isFinite(Date.parse(rawEndsAt))
+            ? new Date(rawEndsAt).toISOString()
+            : new Date(Date.now() + Math.max(1, Math.min(365, Math.floor(daysInput || 14))) * 86400000).toISOString();
+        const rawStatus = cleanText(body.status, 30);
+        const status: SoundCampaignStatus = ['pending_review', 'active', 'ended', 'rejected'].includes(rawStatus)
+          ? (rawStatus as SoundCampaignStatus)
+          : 'active';
+        const soundHub = normalizeSoundHubState(
+          await repo.getSettingJson<SoundHubState>(SETTING_KEY_SOUND_HUB, EMPTY_SOUND_HUB_STATE),
+        );
+        const nowIso = new Date().toISOString();
+        const campaign: SoundCampaignRecord = {
+          id: crypto.randomUUID(),
+          referenceId: makeRef('SND'),
+          artistStageName: cleanText(body.artistStageName, 120) || 'VYBZ Artist',
+          artistHandle: cleanText(body.artistHandle, 60) || undefined,
+          title,
+          soundTitle,
+          soundUrl,
+          coverImageUrl,
+          accentColor: /^#[0-9a-fA-F]{6}$/.test(accentColor) ? accentColor : '#3d281f',
+          prizePoolUsd: Number.isFinite(prizePoolUsd) ? Math.max(0, Number(prizePoolUsd.toFixed(2))) : 0,
+          endsAt,
+          soundsCount: Number.isFinite(Number(body.soundsCount)) ? Math.max(1, Math.min(50, Math.floor(Number(body.soundsCount)))) : 1,
+          requirements: cleanText(body.requirements, 1200) || 'Use this official sound on TikTok and paste your video link on VYBZ for quality review.',
+          inspirationNotes: cleanText(body.inspirationNotes, 800) || undefined,
+          status,
+          isFeatured: Boolean(body.isFeatured),
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+        soundHub.campaigns.unshift(campaign);
+        await repo.saveSettingJson(SETTING_KEY_SOUND_HUB, soundHub);
+        return json({ ok: true, campaign }, 201, secHeaders);
+      }
+
+      if ((method === 'PATCH' || method === 'DELETE') && pathname.startsWith('/api/admin/sound-campaigns/')) {
+        const auth = await authenticateRequest(request, env, repo, ['admin'], secHeaders);
+        if (auth instanceof Response) return auth;
+        const id = pathname.slice('/api/admin/sound-campaigns/'.length);
+        const soundHub = normalizeSoundHubState(
+          await repo.getSettingJson<SoundHubState>(SETTING_KEY_SOUND_HUB, EMPTY_SOUND_HUB_STATE),
+        );
+        if (method === 'DELETE') {
+          const before = soundHub.campaigns.length;
+          soundHub.campaigns = soundHub.campaigns.filter((c) => c.id !== id);
+          if (soundHub.campaigns.length === before) return json({ error: 'Sound campaign not found.' }, 404, secHeaders);
+          await repo.saveSettingJson(SETTING_KEY_SOUND_HUB, soundHub);
+          return json({ ok: true }, 200, secHeaders);
+        }
+        const body = await readJsonBody(request);
+        if (!body) return json({ error: 'Invalid JSON request.' }, 400, secHeaders);
+        const target = soundHub.campaigns.find((c) => c.id === id);
+        if (!target) return json({ error: 'Sound campaign not found.' }, 404, secHeaders);
+        if (typeof body.title === 'string') target.title = cleanText(body.title, 140);
+        if (typeof body.soundTitle === 'string') target.soundTitle = cleanText(body.soundTitle, 140);
+        if (typeof body.soundUrl === 'string') {
+          const u = cleanText(body.soundUrl, 500);
+          if (!isValidHttpUrl(u)) return json({ error: 'Sound URL must start with http:// or https://.' }, 400, secHeaders);
+          target.soundUrl = u;
+        }
+        if (typeof body.artistStageName === 'string') target.artistStageName = cleanText(body.artistStageName, 120);
+        if (typeof body.artistHandle === 'string') target.artistHandle = cleanText(body.artistHandle, 60) || undefined;
+        if (typeof body.coverImageUrl === 'string') {
+          const rawCover = cleanText(body.coverImageUrl, 500);
+          target.coverImageUrl = rawCover && (isValidMediaUrl(rawCover) || isValidHttpUrl(rawCover)) ? rawCover : undefined;
+        }
+        if (typeof body.accentColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(cleanText(body.accentColor, 20))) {
+          target.accentColor = cleanText(body.accentColor, 20);
+        }
+        if (typeof body.prizePoolUsd === 'number' && Number.isFinite(body.prizePoolUsd)) {
+          target.prizePoolUsd = Math.max(0, Number(body.prizePoolUsd.toFixed(2)));
+        }
+        if (typeof body.endsAt === 'string' && Number.isFinite(Date.parse(body.endsAt))) {
+          target.endsAt = new Date(body.endsAt).toISOString();
+        }
+        if (typeof body.soundsCount === 'number' && Number.isFinite(body.soundsCount)) {
+          target.soundsCount = Math.max(1, Math.min(50, Math.floor(body.soundsCount)));
+        }
+        if (typeof body.requirements === 'string') target.requirements = cleanText(body.requirements, 1200);
+        if (typeof body.inspirationNotes === 'string') target.inspirationNotes = cleanText(body.inspirationNotes, 800) || undefined;
+        if (typeof body.adminNote === 'string') target.adminNote = cleanText(body.adminNote, 400) || undefined;
+        if (typeof body.isFeatured === 'boolean') target.isFeatured = body.isFeatured;
+        if (typeof body.status === 'string' && ['pending_review', 'active', 'ended', 'rejected'].includes(body.status)) {
+          target.status = body.status as SoundCampaignStatus;
+        }
+        target.updatedAt = new Date().toISOString();
+        await repo.saveSettingJson(SETTING_KEY_SOUND_HUB, soundHub);
+        return json({ ok: true, campaign: target }, 200, secHeaders);
+      }
+
+      if (method === 'GET' && pathname === '/api/admin/winners') {
+        const auth = await authenticateRequest(request, env, repo, ['admin'], secHeaders);
+        if (auth instanceof Response) return auth;
+        const rawSoundHub = await repo.getSettingJson<SoundHubState>(SETTING_KEY_SOUND_HUB, EMPTY_SOUND_HUB_STATE);
+        return json({ winners: buildPublicWinnersList(normalizeSoundHubState(rawSoundHub), true) }, 200, secHeaders);
+      }
+
+      if (method === 'POST' && pathname === '/api/admin/winners') {
+        const auth = await authenticateRequest(request, env, repo, ['admin'], secHeaders);
+        if (auth instanceof Response) return auth;
+        const body = await readJsonBody(request);
+        if (!body) return json({ error: 'Invalid JSON request.' }, 400, secHeaders);
+        const creatorName = cleanText(body.creatorName, 120);
+        const campaignTitle = cleanText(body.campaignTitle, 140);
+        if (!creatorName || !campaignTitle) {
+          return json({ error: 'Winner creator name and campaign title are required.' }, 400, secHeaders);
+        }
+        const rawHandle = cleanText(body.handle, 60) || creatorName.toLowerCase().replace(/[^a-z0-9._]/g, '');
+        const rawVideo = typeof body.videoUrl === 'string' ? cleanText(body.videoUrl, 500) : '';
+        const rawPhoto = typeof body.photoUrl === 'string' ? cleanText(body.photoUrl, 500) : '';
+        const soundHub = normalizeSoundHubState(
+          await repo.getSettingJson<SoundHubState>(SETTING_KEY_SOUND_HUB, EMPTY_SOUND_HUB_STATE),
+        );
+        const nowIso = new Date().toISOString();
+        const winner: WinnerPostRecord = {
+          id: crypto.randomUUID(),
+          referenceId: makeRef('WIN'),
+          creatorName,
+          handle: rawHandle.startsWith('@') ? rawHandle : `@${rawHandle || 'creator'}`,
+          country: cleanText(body.country, 80) || 'Pan-Africa',
+          campaignTitle,
+          soundTitle: cleanText(body.soundTitle, 140) || campaignTitle,
+          videoUrl: rawVideo && isValidHttpUrl(rawVideo) ? rawVideo : undefined,
+          photoUrl: rawPhoto && (isValidMediaUrl(rawPhoto) || isValidHttpUrl(rawPhoto)) ? rawPhoto : undefined,
+          amountWonUsd: Number.isFinite(Number(body.amountWonUsd)) ? Math.max(0, Number(Number(body.amountWonUsd).toFixed(2))) : 0,
+          viewsCount: Number.isFinite(Number(body.viewsCount)) ? Math.max(0, Math.floor(Number(body.viewsCount))) : 0,
+          quote: typeof body.quote === 'string' ? cleanText(body.quote, 320) || undefined : undefined,
+          isVerified: Boolean(body.isVerified),
+          awardedAt: nowIso,
+          isPublished: body.isPublished !== false,
+          createdAt: nowIso,
+        };
+        soundHub.winners.unshift(winner);
+        await repo.saveSettingJson(SETTING_KEY_SOUND_HUB, soundHub);
+        return json({ ok: true, winner }, 201, secHeaders);
+      }
+
+      if ((method === 'PATCH' || method === 'DELETE') && pathname.startsWith('/api/admin/winners/')) {
+        const auth = await authenticateRequest(request, env, repo, ['admin'], secHeaders);
+        if (auth instanceof Response) return auth;
+        const id = pathname.slice('/api/admin/winners/'.length);
+        const soundHub = normalizeSoundHubState(
+          await repo.getSettingJson<SoundHubState>(SETTING_KEY_SOUND_HUB, EMPTY_SOUND_HUB_STATE),
+        );
+        if (method === 'DELETE') {
+          const before = soundHub.winners.length;
+          soundHub.winners = soundHub.winners.filter((w) => w.id !== id);
+          if (soundHub.winners.length === before) return json({ error: 'Winner post not found.' }, 404, secHeaders);
+          await repo.saveSettingJson(SETTING_KEY_SOUND_HUB, soundHub);
+          return json({ ok: true }, 200, secHeaders);
+        }
+        const body = await readJsonBody(request);
+        if (!body) return json({ error: 'Invalid JSON request.' }, 400, secHeaders);
+        const target = soundHub.winners.find((w) => w.id === id);
+        if (!target) return json({ error: 'Winner post not found.' }, 404, secHeaders);
+        if (typeof body.creatorName === 'string') target.creatorName = cleanText(body.creatorName, 120);
+        if (typeof body.handle === 'string') {
+          const h = cleanText(body.handle, 60);
+          target.handle = h.startsWith('@') ? h : `@${h}`;
+        }
+        if (typeof body.country === 'string') target.country = cleanText(body.country, 80);
+        if (typeof body.campaignTitle === 'string') target.campaignTitle = cleanText(body.campaignTitle, 140);
+        if (typeof body.soundTitle === 'string') target.soundTitle = cleanText(body.soundTitle, 140);
+        if (typeof body.quote === 'string') target.quote = cleanText(body.quote, 320) || undefined;
+        if (typeof body.amountWonUsd === 'number' && Number.isFinite(body.amountWonUsd)) {
+          target.amountWonUsd = Math.max(0, Number(body.amountWonUsd.toFixed(2)));
+        }
+        if (typeof body.viewsCount === 'number' && Number.isFinite(body.viewsCount)) {
+          target.viewsCount = Math.max(0, Math.floor(body.viewsCount));
+        }
+        if (typeof body.isVerified === 'boolean') target.isVerified = body.isVerified;
+        if (typeof body.isPublished === 'boolean') target.isPublished = body.isPublished;
+        await repo.saveSettingJson(SETTING_KEY_SOUND_HUB, soundHub);
+        return json({ ok: true, winner: target }, 200, secHeaders);
       }
 
       if (

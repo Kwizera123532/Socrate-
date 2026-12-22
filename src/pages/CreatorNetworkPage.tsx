@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertTriangle,
-  Bookmark,
+  Award,
   Calendar,
   CheckCircle2,
   Clock,
@@ -10,13 +10,13 @@ import {
   Grid3X3,
   Heart,
   Landmark,
-  Lock,
-  MessageCircle,
+  Music2,
   Play,
   Plus,
   PlusCircle,
   ShieldCheck,
   Smartphone,
+  Trophy,
   Wallet,
   X,
   XCircle,
@@ -25,12 +25,12 @@ import { AFRICAN_COUNTRIES, DEFAULT_SITE_CONFIG } from '../content/platformConte
 import { fetchJsonSafe } from '../lib/safeFetch';
 import { useVybzTheme } from '../lib/theme';
 import {
-  CommunityUserSummary,
   CreatorDashboardData,
   CreatorPostItem,
-  DirectMessageThreadSummary,
+  PostQualityRating,
   RoutePath,
   SiteContentConfig,
+  SoundCampaignItem,
   WithdrawalMethod,
   WithdrawalRequestItem,
 } from '../types/platform';
@@ -40,11 +40,12 @@ import { VerifiedBadge } from '../components/VerifiedBadge';
 import { Packages3DModal, Packages3DShowcase } from '../components/Packages3DSection';
 import {
   AffiliationMonetizationPanel,
-  CommunityDiscoveryPanel,
-  CommunityMessagesPanel,
   TikTokBottomNav,
   TikTokProfileHeader,
 } from '../components/CommunityNetworkSection';
+import { SoundCampaignsView } from '../components/SoundCampaignsView';
+import { Top20Leaderboard } from '../components/Top20Leaderboard';
+import { WinnersFeedView } from '../components/WinnersFeedView';
 
 interface CreatorNetworkPageProps {
   token: string | null;
@@ -61,6 +62,21 @@ function formatGridViews(val: number): string {
   if (val >= 1_000_000) return `${(val / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
   if (val >= 1_000) return `${(val / 1_000).toFixed(1).replace(/\.0$/, '')}K`;
   return String(val);
+}
+
+function getQualityBadge(rating?: PostQualityRating) {
+  switch (rating) {
+    case 'excellent':
+      return { label: 'Excellent', cls: 'bg-emerald-500/25 text-emerald-300 border border-emerald-400/40' };
+    case 'good':
+      return { label: 'Good', cls: 'bg-[#25F4EE]/20 text-[#25F4EE] border border-[#25F4EE]/40' };
+    case 'needs_work':
+      return { label: 'Needs Work', cls: 'bg-amber-400/20 text-amber-300 border border-amber-400/40' };
+    case 'poor':
+      return { label: 'Low Quality', cls: 'bg-[#FE2C55]/25 text-[#FE2C55] border border-[#FE2C55]/45' };
+    default:
+      return null;
+  }
 }
 
 function readInitialReferralCode(): string {
@@ -103,13 +119,11 @@ export function CreatorNetworkPage({
   const [dashboard, setDashboard] = useState<CreatorDashboardData | null>(null);
   const [dashLoading, setDashLoading] = useState(false);
   const [liveTickSec, setLiveTickSec] = useState(0);
-  const [socialStats, setSocialStats] = useState({ followersCount: 0, followingCount: 0 });
-  const [unreadInboxCount, setUnreadInboxCount] = useState(0);
+  const [activeCampaigns, setActiveCampaigns] = useState<SoundCampaignItem[]>([]);
 
   const [activeTab, setActiveTab] = useState<
-    'content' | 'discover' | 'monetization' | 'settings' | 'messages'
-  >('content');
-  const [chatPeer, setChatPeer] = useState<CommunityUserSummary | null>(null);
+    'sounds' | 'content' | 'leaderboard' | 'winners' | 'monetization' | 'settings'
+  >('sounds');
   const [showSubmitModal, setShowSubmitModal] = useState(false);
   const [showPackageGateModal, setShowPackageGateModal] = useState(false);
   const [selectedPostModal, setSelectedPostModal] = useState<CreatorPostItem | null>(null);
@@ -127,30 +141,17 @@ export function CreatorNetworkPage({
     profileLinks: '',
     payoutMethod: '',
     payoutDetails: '',
-    chatAccessMode: 'free' as 'free' | 'paid',
-    chatFeeUsd: '0',
-    chatPayoutMethod: 'M-Pesa',
-    chatPayoutDetails: '',
   });
   const [savingProfile, setSavingProfile] = useState(false);
   const [editMessage, setEditMessage] = useState<string | null>(null);
-
-  const [chatSettingsMsg, setChatSettingsMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(
-    null,
-  );
-  const [chatSettingsForm, setChatSettingsForm] = useState({
-    chatAccessMode: 'free' as 'free' | 'paid',
-    chatFeeUsd: '5',
-    chatPayoutMethod: 'M-Pesa',
-    chatPayoutDetails: '',
-  });
-  const [savingChatSettings, setSavingChatSettings] = useState(false);
 
   const [postForm, setPostForm] = useState({
     title: '',
     platform: 'TikTok',
     contentUrl: '',
     songOrCampaign: '',
+    campaignId: '',
+    soundTitle: '',
     notes: '',
   });
   const [postSubmitting, setPostSubmitting] = useState(false);
@@ -176,36 +177,18 @@ export function CreatorNetworkPage({
   const [wdSubmitting, setWdSubmitting] = useState(false);
   const [wdStatusMsg, setWdStatusMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
-  const fetchSocialStats = useCallback(
-    async (userId: string) => {
-      if (!token) return;
-      try {
-        const [{ res, data }, { res: msgRes, data: msgData }] = await Promise.all([
-          fetchJsonSafe<{ user?: { followersCount?: number; followingCount?: number } }>(
-            `/api/community/users/${encodeURIComponent(userId)}`,
-            { headers: { Authorization: `Bearer ${token}` } },
-          ),
-          fetchJsonSafe<{ threads?: DirectMessageThreadSummary[] }>('/api/community/messages', {
-            headers: { Authorization: `Bearer ${token}` },
-          }),
-        ]);
-        if (res.ok && data?.user) {
-          setSocialStats({
-            followersCount: data.user.followersCount ?? 0,
-            followingCount: data.user.followingCount ?? 0,
-          });
-        }
-        if (msgRes.ok && Array.isArray(msgData?.threads)) {
-          setUnreadInboxCount(
-            msgData.threads.reduce((sum, t) => sum + (t.unreadCount || 0), 0),
-          );
-        }
-      } catch {
-        // Silent retry on next sync
+  const fetchActiveCampaigns = useCallback(async () => {
+    try {
+      const { res, data } = await fetchJsonSafe<{ campaigns?: SoundCampaignItem[] }>(
+        '/api/sound-campaigns',
+      );
+      if (res.ok && Array.isArray(data.campaigns)) {
+        setActiveCampaigns(data.campaigns);
       }
-    },
-    [token],
-  );
+    } catch {
+      // Silent retry on next sync
+    }
+  }, []);
 
   const fetchDashboard = useCallback(async () => {
     if (!token) return;
@@ -222,19 +205,13 @@ export function CreatorNetworkPage({
       if (!res.ok) return;
       setDashboard(data);
       setLiveTickSec(0);
-      setChatSettingsForm({
-        chatAccessMode: data.profile.chatAccessMode === 'paid' ? 'paid' : 'free',
-        chatFeeUsd: String(data.profile.chatFeeUsd && data.profile.chatFeeUsd > 0 ? data.profile.chatFeeUsd : 5),
-        chatPayoutMethod: data.profile.chatPayoutMethod || 'M-Pesa',
-        chatPayoutDetails: data.profile.chatPayoutDetails || '',
-      });
-      fetchSocialStats(data.profile.id);
+      fetchActiveCampaigns();
     } catch {
       // Silent retry
     } finally {
       setDashLoading(false);
     }
-  }, [token, onAuthToken, fetchSocialStats]);
+  }, [token, onAuthToken, fetchActiveCampaigns]);
 
   useEffect(() => {
     if (!token) {
@@ -353,10 +330,6 @@ export function CreatorNetworkPage({
       profileLinks: dashboard.profile.profileLinks || '',
       payoutMethod: dashboard.profile.payoutMethod || '',
       payoutDetails: dashboard.profile.payoutDetails || '',
-      chatAccessMode: dashboard.profile.chatAccessMode === 'paid' ? 'paid' : 'free',
-      chatFeeUsd: String(dashboard.profile.chatFeeUsd || 0),
-      chatPayoutMethod: dashboard.profile.chatPayoutMethod || 'M-Pesa',
-      chatPayoutDetails: dashboard.profile.chatPayoutDetails || '',
     });
     setEditMessage(null);
     setEditingProfile(true);
@@ -373,10 +346,7 @@ export function CreatorNetworkPage({
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({
-          ...editForm,
-          chatFeeUsd: Number(editForm.chatFeeUsd || 0),
-        }),
+        body: JSON.stringify(editForm),
       });
       if (!res.ok) {
         setEditMessage(data.error || 'Could not update profile.');
@@ -390,51 +360,6 @@ export function CreatorNetworkPage({
       setEditMessage(err instanceof Error ? err.message : 'Unable to save profile right now.');
     } finally {
       setSavingProfile(false);
-    }
-  };
-
-  const handleSaveChatSettings = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!token) return;
-    setChatSettingsMsg(null);
-    const fee = chatSettingsForm.chatAccessMode === 'paid' ? Number(chatSettingsForm.chatFeeUsd) : 0;
-    if (chatSettingsForm.chatAccessMode === 'paid' && (!Number.isFinite(fee) || fee <= 0)) {
-      setChatSettingsMsg({ type: 'err', text: 'Enter a valid USD fee greater than $0.00 for Paid Chat.' });
-      return;
-    }
-    setSavingChatSettings(true);
-    try {
-      const { res, data } = await fetchJsonSafe<{ error?: string }>('/api/creators/me', {
-        method: 'PATCH',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          chatAccessMode: chatSettingsForm.chatAccessMode,
-          chatFeeUsd: Number(fee.toFixed(2)),
-          chatPayoutMethod: chatSettingsForm.chatPayoutMethod.trim(),
-          chatPayoutDetails: chatSettingsForm.chatPayoutDetails.trim(),
-        }),
-      });
-      if (!res.ok) {
-        throw new Error(data.error || 'Could not save chat membership settings.');
-      }
-      setChatSettingsMsg({
-        type: 'ok',
-        text:
-          chatSettingsForm.chatAccessMode === 'paid'
-            ? `Paid Chat Membership enabled ($${fee.toFixed(2)} USD via VYBZ Admin Escrow). Your payout details stay strictly private to Admin.`
-            : 'Free Chat enabled. All VYBZ members can message you without paying a chat fee.',
-      });
-      fetchDashboard();
-    } catch (err) {
-      setChatSettingsMsg({
-        type: 'err',
-        text: err instanceof Error ? err.message : 'Unable to save chat settings.',
-      });
-    } finally {
-      setSavingChatSettings(false);
     }
   };
 
@@ -488,16 +413,26 @@ export function CreatorNetworkPage({
           type: 'err',
           text:
             data.error ||
-            'Choose an Access Package first (Free 35% Fee or Paid 100% Earnings + Open Chat) before submitting links.',
+            'Choose an Access Package first (Free 35% Fee or Paid 100% Earnings + Priority Review) before submitting TikTok links.',
         });
         return;
       }
       if (!res.ok) throw new Error(data.error || 'Could not submit post.');
       setPostStatusMsg({
         type: 'ok',
-        text: data.message || 'Post submitted to Admin for review (15 min – 24 hrs).',
+        text:
+          data.message ||
+          'TikTok video submitted to Admin for quality review (15 min – 24 hrs).',
       });
-      setPostForm({ title: '', platform: 'TikTok', contentUrl: '', songOrCampaign: '', notes: '' });
+      setPostForm({
+        title: '',
+        platform: 'TikTok',
+        contentUrl: '',
+        songOrCampaign: '',
+        campaignId: '',
+        soundTitle: '',
+        notes: '',
+      });
       setShowSubmitModal(false);
       fetchDashboard();
     } catch (err) {
@@ -640,13 +575,13 @@ export function CreatorNetworkPage({
     };
 
     const bottomActiveSection =
-      activeTab === 'discover'
-        ? 'discover'
-        : activeTab === 'messages'
-          ? 'inbox'
-          : activeTab === 'content'
-            ? 'me'
-            : 'home';
+      activeTab === 'sounds'
+        ? 'sounds'
+        : activeTab === 'leaderboard'
+          ? 'leaderboard'
+          : activeTab === 'winners'
+            ? 'winners'
+            : 'account';
 
     return (
       <div
@@ -655,7 +590,7 @@ export function CreatorNetworkPage({
         } min-h-screen pt-4 sm:pt-6 pb-24 transition-colors`}
       >
         <div className="max-w-4xl mx-auto px-3 sm:px-6 space-y-5">
-          {/* Centered TikTok-Style Profile Header */}
+          {/* Privacy-Safe Creator Profile Header */}
           <TikTokProfileHeader
             role="creator"
             displayName={dashboard.profile.stageName}
@@ -669,23 +604,21 @@ export function CreatorNetworkPage({
             }
             photoUrl={dashboard.profile.photoUrl}
             referralCode={dashboard.profile.referralCode}
-            followingCount={socialStats.followingCount}
-            followersCount={socialStats.followersCount}
+            videosCount={computedPosts.length}
+            approvedCount={dashboard.stats.approvedPosts}
             totalViews={totalLiveViews}
             isVerified={Boolean(dashboard.profile.isVerified)}
             packageSummary={pkgSummary}
-            chatAccessMode={dashboard.profile.chatAccessMode === 'paid' ? 'paid' : 'free'}
-            chatFeeUsd={dashboard.profile.chatFeeUsd || 0}
             syncing={dashLoading}
             onSync={fetchDashboard}
             onSignOut={() => onAuthToken(null)}
             onToggleEdit={startEditProfile}
             editing={editingProfile}
             onUploadPhoto={handleUploadProfilePhoto}
-            onOpenDiscover={() => setActiveTab('discover')}
+            onOpenSounds={() => setActiveTab('sounds')}
             onOpenMonetization={() => setActiveTab('monetization')}
             onOpenSubmit={openSubmitOrPackageGate}
-            onOpenChatSettings={() => setActiveTab('settings')}
+            onOpenPackages={() => setActiveTab('settings')}
           />
 
           {/* Official Admin Verification & Homepage Slide Status */}
@@ -900,14 +833,16 @@ export function CreatorNetworkPage({
             </div>
           )}
 
-          {/* 4-Icon TikTok Profile Tab Bar */}
-          <div className="border-b border-black/10 dark:border-white/15 grid grid-cols-4">
+          {/* 6-Tab Bar: Sounds, My Videos, Top 20, Winners, Monetization, Packages */}
+          <div className="border-b border-black/10 dark:border-white/15 grid grid-cols-6">
             {(
               [
-                ['content', 'Posts Grid', Grid3X3],
-                ['discover', 'Discover', Bookmark],
-                ['monetization', 'Monetization', Heart],
-                ['settings', 'Packages & Chat', Crown],
+                ['sounds', 'Sounds', Music2],
+                ['content', 'Videos', Grid3X3],
+                ['leaderboard', 'Top 20', Trophy],
+                ['winners', 'Winners', Award],
+                ['monetization', 'Payouts', Heart],
+                ['settings', 'Packages', Crown],
               ] as const
             ).map(([key, label, Icon]) => {
               const active = activeTab === key;
@@ -918,26 +853,38 @@ export function CreatorNetworkPage({
                   aria-label={label}
                   title={label}
                   onClick={() => setActiveTab(key)}
-                  className={`relative flex items-center justify-center gap-1.5 py-3 text-xs font-bold transition-colors ${
+                  className={`relative flex items-center justify-center gap-1 py-3 text-[11px] font-bold transition-colors ${
                     active
                       ? 'text-[#0F1115] dark:text-white'
                       : 'text-black/45 dark:text-white/45 hover:text-black dark:hover:text-white'
                   }`}
                 >
-                  <Icon className="w-5 h-5" aria-hidden="true" />
-                  <span className="hidden sm:inline">{label}</span>
+                  <Icon className="w-4 h-4 sm:w-5 sm:h-5" aria-hidden="true" />
+                  <span className="hidden md:inline">{label}</span>
                   {active && (
-                    <span className="absolute bottom-0 left-1/2 -translate-x-1/2 w-12 h-0.5 bg-[#0F1115] dark:bg-white rounded-full" />
+                    <span className="absolute bottom-0 left-1/2 -translate-x-1/2 w-10 h-0.5 bg-[#0F1115] dark:bg-white rounded-full" />
                   )}
                 </button>
               );
             })}
           </div>
 
-          {/* TAB 1: TIKTOK 3-COLUMN CONTENT GRID (No dollar figures shown openly here) */}
+          {/* TAB 0: TIKTOK "WORK WITH ARTISTS" SOUND CAMPAIGNS */}
+          {activeTab === 'sounds' && (
+            <SoundCampaignsView
+              token={token}
+              role="creator"
+              isSuspended={isSuspended}
+              onSubmitted={() => {
+                fetchDashboard();
+              }}
+              onRequiresPackage={() => setShowPackageGateModal(true)}
+            />
+          )}
+
+          {/* TAB 1: TIKTOK 3-COLUMN CONTENT GRID (With Admin Quality Rating Badges) */}
           {activeTab === 'content' && (
             <div className="space-y-4">
-              {/* Upload Prompt Row matching TikTok screenshot ("+ Upload moments... [Upload]") */}
               <div className="rounded-2xl border border-black/10 dark:border-white/10 bg-[#F7F7F8] dark:bg-[#0B0C10] px-4 py-3 flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5 min-w-0">
                   <PlusCircle
@@ -946,8 +893,8 @@ export function CreatorNetworkPage({
                   />
                   <p className="text-xs sm:text-sm font-medium text-black/75 dark:text-white/80 truncate">
                     {!pkgSummary?.hasSelectedPackage
-                      ? 'Choose a 3D Package first (Free 35% Fee or Paid 100% + Open Chat) to upload links'
-                      : 'Submit content links to track live views & qualify for 26th payouts'}
+                      ? 'Choose a Package first (Free 35% Fee or Paid 100% Payouts) to submit TikTok links'
+                      : 'Paste your TikTok video link for Admin quality review & 26th payouts'}
                   </p>
                 </div>
                 <button
@@ -1025,12 +972,19 @@ export function CreatorNetworkPage({
                         </div>
 
                         <div className="my-auto">
+                          {getQualityBadge(post.qualityRating) && (
+                            <span
+                              className={`inline-flex items-center rounded px-1.5 py-0.5 text-[9px] font-extrabold mb-1.5 ${getQualityBadge(post.qualityRating)?.cls}`}
+                            >
+                              {getQualityBadge(post.qualityRating)?.label}
+                            </span>
+                          )}
                           <p className="font-display text-xs sm:text-sm font-bold leading-snug line-clamp-3 group-hover:text-[#25F4EE] transition-colors">
                             {post.title}
                           </p>
-                          {post.songOrCampaign && (
+                          {(post.soundTitle || post.songOrCampaign) && (
                             <p className="mt-1 text-[10px] text-white/60 truncate">
-                              {post.songOrCampaign}
+                              ♪ {post.soundTitle || post.songOrCampaign}
                             </p>
                           )}
                         </div>
@@ -1040,8 +994,10 @@ export function CreatorNetworkPage({
                             <Play className="w-3 h-3 fill-white" aria-hidden="true" />
                             <span>{formatGridViews(post.liveViews)}</span>
                           </span>
-                          <span className="text-[10px] text-white/50 font-mono">
-                            {post.referenceId.slice(-6)}
+                          <span className="text-[10px] text-emerald-300 font-mono">
+                            {post.prizeAwardedUsd && post.prizeAwardedUsd > 0
+                              ? `$${post.prizeAwardedUsd}`
+                              : post.referenceId.slice(-6)}
                           </span>
                         </div>
                       </button>
@@ -1052,20 +1008,11 @@ export function CreatorNetworkPage({
             </div>
           )}
 
-          {/* TAB 2: DISCOVER & FOLLOW */}
-          {activeTab === 'discover' && (
-            <CommunityDiscoveryPanel
-              token={token}
-              currentUserId={dashboard.profile.id}
-              packageSummary={pkgSummary}
-              onPackageUpdated={fetchDashboard}
-              onFollowStatsChanged={() => fetchSocialStats(dashboard.profile.id)}
-              onStartChatWithPeer={(peer) => {
-                setChatPeer(peer);
-                setActiveTab('messages');
-              }}
-            />
-          )}
+          {/* TAB 2: PRIVACY-SAFE TOP 20 LEADERBOARD */}
+          {activeTab === 'leaderboard' && <Top20Leaderboard />}
+
+          {/* TAB 2B: PAID SOUND WINNERS SHOWCASE */}
+          {activeTab === 'winners' && <WinnersFeedView />}
 
           {/* TAB 3: MONETIZATION (26th Content Payouts + Affiliation $10 / 5 Users, $0 Min) */}
           {activeTab === 'monetization' && (
@@ -1097,7 +1044,7 @@ export function CreatorNetworkPage({
                       className="mt-2 inline-flex items-center gap-1 text-[11px] font-bold text-[#FE2C55] dark:text-[#25F4EE] hover:underline"
                     >
                       <Crown className="w-3 h-3" aria-hidden="true" />
-                      <span>Upgrade to keep 100% + Open Chat</span>
+                      <span>Upgrade to keep 100% Payouts</span>
                     </button>
                   )}
                 </div>
@@ -1462,35 +1409,26 @@ export function CreatorNetworkPage({
             </div>
           )}
 
-          {/* TAB 4: 3D ACCESS PACKAGES & OPEN CHAT */}
+          {/* TAB 4: 3D ACCESS PACKAGES */}
           {activeTab === 'settings' && (
             <div className="rounded-3xl border border-black/10 dark:border-white/10 bg-white dark:bg-[#0B0C10] p-5 sm:p-8 space-y-6 shadow-sm dark:shadow-none">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-black/10 dark:border-white/10 pb-5">
                 <div className="space-y-1">
                   <div className="flex items-center gap-2 text-xs font-bold text-[#FE2C55] dark:text-[#25F4EE]">
                     <ShieldCheck className="w-4 h-4" aria-hidden="true" />
-                    <span>3D Membership Packages · 100% Payout &amp; Open Chat</span>
+                    <span>Membership Packages · 100% Payouts &amp; Priority Review</span>
                   </div>
                   <h2 className="font-display text-2xl font-extrabold">
                     {pkgSummary?.hasSelectedPackage
                       ? `Active Package: ${pkgSummary.packageName}`
-                      : 'Choose Your 3D VYBZ Package'}
+                      : 'Choose Your VYBZ Package'}
                   </h2>
                   <p className="text-xs text-black/65 dark:text-white/65 max-w-2xl leading-relaxed">
-                    Free accounts deduct <strong>35% per payout</strong> and keep 1-on-1 Direct Chat
-                    locked. Upgrade to any Paid Package to keep <strong>100% earnings</strong> and
-                    unlock <strong>Open Chat across all Creators &amp; Artists</strong>.
+                    Free accounts deduct <strong>35% per payout</strong>. Upgrade to any Paid
+                    Package to keep <strong>100% of every earning</strong> and unlock{' '}
+                    <strong>priority Admin quality review &amp; Blue Tick eligibility</strong>.
                   </p>
                 </div>
-
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('messages')}
-                  className="inline-flex items-center gap-2 rounded-xl border border-black/15 dark:border-white/15 bg-[#F7F7F8] dark:bg-[#12141A] px-4 py-2.5 text-xs font-bold hover:border-[#25F4EE] shrink-0"
-                >
-                  <MessageCircle className="w-4 h-4 text-[#25F4EE]" aria-hidden="true" />
-                  <span>Direct Messages Inbox ({unreadInboxCount} new)</span>
-                </button>
               </div>
 
               <Packages3DShowcase
@@ -1502,18 +1440,6 @@ export function CreatorNetworkPage({
                 }}
               />
             </div>
-          )}
-
-          {/* INBOX VIEW: DIRECT MESSAGES */}
-          {activeTab === 'messages' && (
-            <CommunityMessagesPanel
-              token={token}
-              currentUserId={dashboard.profile.id}
-              packageSummary={pkgSummary}
-              onPackageUpdated={fetchDashboard}
-              initialPeer={chatPeer}
-              onThreadsUpdated={(count) => setUnreadInboxCount(count)}
-            />
           )}
         </div>
 
@@ -1561,6 +1487,37 @@ export function CreatorNetworkPage({
                   />
                 </div>
 
+                {activeCampaigns.length > 0 && (
+                  <div>
+                    <label htmlFor="postCampaignId" className="block text-xs font-semibold mb-1">
+                      Sound Campaign (optional — link to Artist Sound)
+                    </label>
+                    <select
+                      id="postCampaignId"
+                      value={postForm.campaignId}
+                      onChange={(e) => {
+                        const selected = activeCampaigns.find((c) => c.id === e.target.value);
+                        setPostForm({
+                          ...postForm,
+                          campaignId: e.target.value,
+                          soundTitle: selected?.soundTitle || '',
+                          songOrCampaign: selected
+                            ? `${selected.artistStageName} — ${selected.soundTitle}`
+                            : postForm.songOrCampaign,
+                        });
+                      }}
+                      className="w-full rounded-lg border border-black/15 dark:border-white/15 bg-[#F7F7F8] dark:bg-[#12141A] px-3.5 py-2.5 text-sm"
+                    >
+                      <option value="">General video submission (no specific sound)</option>
+                      {activeCampaigns.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.soundTitle} — Up to ${c.prizePoolUsd} ({c.artistStageName})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label htmlFor="postPlatform" className="block text-xs font-semibold mb-1">
@@ -1581,14 +1538,14 @@ export function CreatorNetworkPage({
                   </div>
                   <div>
                     <label htmlFor="songOrCampaign" className="block text-xs font-semibold mb-1">
-                      Song / Campaign Name
+                      Song / Sound Name
                     </label>
                     <input
                       id="songOrCampaign"
                       type="text"
                       value={postForm.songOrCampaign}
                       onChange={(e) => setPostForm({ ...postForm, songOrCampaign: e.target.value })}
-                      placeholder="Track or campaign title"
+                      placeholder="Track or sound title"
                       className="w-full rounded-lg border border-black/15 dark:border-white/15 bg-[#F7F7F8] dark:bg-[#12141A] px-3.5 py-2.5 text-sm"
                     />
                   </div>
@@ -1699,6 +1656,35 @@ export function CreatorNetworkPage({
                 <ExternalLink className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               </a>
 
+              {(selectedPostModal.qualityRating ||
+                selectedPostModal.qualityFeedback ||
+                (selectedPostModal.prizeAwardedUsd && selectedPostModal.prizeAwardedUsd > 0)) && (
+                <div className="rounded-xl border border-black/10 dark:border-white/15 bg-[#F7F7F8] dark:bg-[#12141C] p-3.5 space-y-1.5 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-black/75 dark:text-white/80">
+                      Video Quality Review
+                    </span>
+                    {getQualityBadge(selectedPostModal.qualityRating) && (
+                      <span
+                        className={`rounded px-2 py-0.5 text-[10px] font-extrabold ${getQualityBadge(selectedPostModal.qualityRating)?.cls}`}
+                      >
+                        {getQualityBadge(selectedPostModal.qualityRating)?.label}
+                      </span>
+                    )}
+                  </div>
+                  {selectedPostModal.prizeAwardedUsd && selectedPostModal.prizeAwardedUsd > 0 ? (
+                    <p className="font-mono font-extrabold text-emerald-700 dark:text-[#25F4EE]">
+                      Prize Awarded: ${selectedPostModal.prizeAwardedUsd.toFixed(2)} USD
+                    </p>
+                  ) : null}
+                  {selectedPostModal.qualityFeedback && (
+                    <p className="text-black/70 dark:text-white/75 leading-relaxed">
+                      {selectedPostModal.qualityFeedback}
+                    </p>
+                  )}
+                </div>
+              )}
+
               {selectedPostModal.notes && (
                 <p className="text-xs text-black/75 dark:text-white/75 leading-relaxed">
                   {selectedPostModal.notes}
@@ -1732,15 +1718,14 @@ export function CreatorNetworkPage({
         {/* Sticky TikTok Bottom Navigation Bar */}
         <TikTokBottomNav
           activeSection={bottomActiveSection}
-          unreadMessagesCount={unreadInboxCount}
-          onSelectHome={() => {
-            setActiveTab('content');
+          onSelectSounds={() => {
+            setActiveTab('sounds');
             window.scrollTo({ top: 0, behavior: 'smooth' });
           }}
-          onSelectDiscover={() => setActiveTab('discover')}
+          onSelectLeaderboard={() => setActiveTab('leaderboard')}
           onSelectSubmit={openSubmitOrPackageGate}
-          onSelectInbox={() => setActiveTab('messages')}
-          onSelectMe={() => setActiveTab('content')}
+          onSelectWinners={() => setActiveTab('winners')}
+          onSelectAccount={() => setActiveTab('content')}
         />
       </div>
     );
@@ -1891,8 +1876,8 @@ export function CreatorNetworkPage({
                   Create Your VYBZ Creator Account
                 </h2>
                 <p className="mt-1 text-xs text-black/65">
-                  Fast setup — submit your content links, customize your profile photo, follow
-                  creators, and track monetization inside your dashboard.
+                  Fast setup — browse artist sounds, paste your TikTok videos for quality review,
+                  earn rewards, and climb the Top 20 Leaderboard.
                 </p>
               </div>
 

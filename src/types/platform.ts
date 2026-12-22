@@ -171,6 +171,69 @@ export interface CreatorProfile {
   createdAt: string;
 }
 
+export type PostQualityRating = 'excellent' | 'good' | 'needs_work' | 'poor';
+export type SoundCampaignStatus = 'pending_review' | 'active' | 'ended' | 'rejected';
+
+export interface SoundCampaignItem {
+  id: string;
+  referenceId: string;
+  artistId?: string;
+  artistStageName: string;
+  artistHandle?: string;
+  title: string;
+  soundTitle: string;
+  soundUrl: string;
+  coverImageUrl?: string;
+  accentColor: string;
+  prizePoolUsd: number;
+  endsAt: string;
+  soundsCount: number;
+  requirements: string;
+  inspirationNotes?: string;
+  status: SoundCampaignStatus;
+  adminNote?: string;
+  isFeatured: boolean;
+  daysRemaining: number | null;
+  submissionsCount: number;
+  approvedVideosCount: number;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface WinnerPostItem {
+  id: string;
+  referenceId: string;
+  creatorId?: string;
+  creatorName: string;
+  handle: string;
+  photoUrl?: string;
+  isVerified: boolean;
+  country: string;
+  campaignTitle: string;
+  soundTitle: string;
+  videoUrl?: string;
+  amountWonUsd: number;
+  viewsCount: number;
+  quote?: string;
+  awardedAt: string;
+  isPublished: boolean;
+  createdAt: string;
+}
+
+export interface Top20LeaderboardEntry {
+  rank: number;
+  displayName: string;
+  handle: string;
+  photoUrl?: string;
+  country: string;
+  isVerified: boolean;
+  totalEarningsUsd: number;
+  totalViews: number;
+  approvedVideosCount: number;
+  campaignsJoinedCount: number;
+  badge: string;
+}
+
 export interface CreatorPostItem {
   id: string;
   referenceId: string;
@@ -188,6 +251,11 @@ export interface CreatorPostItem {
   earningPer1kViewsUsd: number;
   bonusEarningsUsd: number;
   approvedAt?: string;
+  campaignId?: string;
+  soundTitle?: string;
+  qualityRating?: PostQualityRating;
+  qualityFeedback?: string;
+  prizeAwardedUsd?: number;
   createdAt: string;
   liveViews: number;
   earningsUsd: number;
@@ -253,6 +321,7 @@ export interface ArtistProfile {
   chatPayoutDetails?: string;
   accountStatus: 'active' | 'suspended';
   adminDashboardNote?: string;
+  isVerified?: boolean;
   packageSummary?: UserPackageSummary;
   createdAt: string;
 }
@@ -376,6 +445,7 @@ export interface SiteContentConfig {
   footerTagline: string;
   footerSubtext: string;
   sponsorshipHeroImageUrl: string;
+  verifiedFeaturedCreatorIds?: string[];
   pages: SitePagesConfig;
 }
 

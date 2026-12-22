@@ -61,6 +61,11 @@ import {
   PackagesState,
   PackageTierId,
   PasswordResetRecord,
+  PostQualityRating,
+  SoundCampaignRecord,
+  SoundCampaignStatus,
+  SoundHubState,
+  WinnerPostRecord,
 } from './dbTypes.js';
 import {
   DEFAULT_PACKAGES_STATE,
@@ -70,6 +75,15 @@ import {
   resolveUserPackageSummary,
   SETTING_KEY_PACKAGES,
 } from './packages.js';
+import {
+  buildPublicSoundCampaigns,
+  buildPublicWinnersList,
+  buildTop20Leaderboard,
+  EMPTY_SOUND_HUB_STATE,
+  enrichCreatorPostWithSoundMeta,
+  normalizeSoundHubState,
+  SETTING_KEY_SOUND_HUB,
+} from './soundCampaigns.js';
 import {
   buildAffiliationDashboard,
   buildCommunityUserDetail,
@@ -322,6 +336,16 @@ async function getPackagesState(): Promise<PackagesState> {
 
 async function savePackagesState(state: PackagesState): Promise<void> {
   await saveSettingJson(SETTING_KEY_PACKAGES, state);
+}
+
+async function getSoundHubState(): Promise<SoundHubState> {
+  return normalizeSoundHubState(
+    await getSettingJson(SETTING_KEY_SOUND_HUB, EMPTY_SOUND_HUB_STATE),
+  );
+}
+
+async function saveSoundHubState(state: SoundHubState): Promise<void> {
+  await saveSettingJson(SETTING_KEY_SOUND_HUB, state);
 }
 
 function makeRef(prefix: string): string {
@@ -1069,11 +1093,14 @@ export async function createCreatorPost(input: {
   contentUrl: string;
   songOrCampaign: string;
   notes: string;
+  campaignId?: string;
+  soundTitle?: string;
 }) {
-  const [db, community, packagesState] = await Promise.all([
+  const [db, community, packagesState, soundHub] = await Promise.all([
     readDb(),
     getCommunityState(),
     getPackagesState(),
+    getSoundHubState(),
   ]);
   const account = db.creator_accounts.find((c) => c.id === input.creatorId);
   if (!account) {
@@ -1083,11 +1110,24 @@ export async function createCreatorPost(input: {
   const pkg = resolveUserPackageSummary(packagesState, community, account.id);
   if (!pkg.hasSelectedPackage) {
     const err = new Error(
-      'Please choose one of the 4 Creator Packages (Free with 35% fee or a Paid Package for 100% earnings & open chat) before submitting your content link.',
+      'Please choose one of the 4 Creator Packages (Free with 35% fee or a Paid Package for 100% earnings) before submitting your content link.',
     ) as Error & { statusCode?: number; requiresPackage?: boolean };
     err.statusCode = 402;
     err.requiresPackage = true;
     throw err;
+  }
+
+  let linkedCampaignId = input.campaignId?.trim() || undefined;
+  let linkedSoundTitle = input.soundTitle?.trim() || undefined;
+  let songOrCampaign = input.songOrCampaign;
+  if (linkedCampaignId) {
+    const matched = soundHub.campaigns.find((c) => c.id === linkedCampaignId);
+    if (matched) {
+      linkedSoundTitle = linkedSoundTitle || matched.soundTitle;
+      if (!songOrCampaign) songOrCampaign = matched.title;
+    } else {
+      linkedCampaignId = undefined;
+    }
   }
 
   const basePost: Omit<CreatorPostRecord, 'id' | 'createdAt'> = {
@@ -1097,7 +1137,7 @@ export async function createCreatorPost(input: {
     title: input.title,
     platform: input.platform,
     contentUrl: input.contentUrl,
-    songOrCampaign: input.songOrCampaign,
+    songOrCampaign,
     notes: input.notes,
     status: 'pending_review',
     baseViews: 0,
@@ -1106,31 +1146,47 @@ export async function createCreatorPost(input: {
     bonusEarningsUsd: 0,
   };
 
+  let createdPost: CreatorPostRecord;
   const repo = await getRepo();
   if (repo) {
-    const post = await repo.insertCreatorPost(basePost);
-    return { ...post, liveViews: 0, earningsUsd: 0 };
+    createdPost = await repo.insertCreatorPost(basePost);
+  } else {
+    createdPost = await enqueueMutation(async () => {
+      const local = readLocalDb();
+      const post: CreatorPostRecord = {
+        id: crypto.randomUUID(),
+        ...basePost,
+        createdAt: new Date().toISOString(),
+      };
+      local.creator_posts.push(post);
+      writeLocalDb(local);
+      return post;
+    });
   }
 
-  return enqueueMutation(async () => {
-    const local = readLocalDb();
-    const post: CreatorPostRecord = {
-      id: crypto.randomUUID(),
-      ...basePost,
-      createdAt: new Date().toISOString(),
+  if (linkedCampaignId || linkedSoundTitle) {
+    soundHub.postMeta[createdPost.id] = {
+      ...(soundHub.postMeta[createdPost.id] || {}),
+      campaignId: linkedCampaignId,
+      soundTitle: linkedSoundTitle,
     };
-    local.creator_posts.push(post);
-    writeLocalDb(local);
-    return { ...post, liveViews: 0, earningsUsd: 0 };
-  });
+    await saveSoundHubState(soundHub);
+  }
+
+  return {
+    ...enrichCreatorPostWithSoundMeta(createdPost, soundHub),
+    liveViews: 0,
+    earningsUsd: 0,
+  };
 }
 
 export async function getCreatorDashboardData(creatorId: string) {
   const repo = await getRepo();
-  const [db, community, packagesState] = await Promise.all([
+  const [db, community, packagesState, soundHub] = await Promise.all([
     repo ? repo.readCreatorDashboardTables() : Promise.resolve(readLocalDb()),
     getCommunityState(),
     getPackagesState(),
+    getSoundHubState(),
   ]);
   const account = db.creator_accounts.find((c) => c.id === creatorId);
   if (!account) return null;
@@ -1141,7 +1197,7 @@ export async function getCreatorDashboardData(creatorId: string) {
     .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
 
   const posts = rawPosts.map((p) => ({
-    ...p,
+    ...enrichCreatorPostWithSoundMeta(p, soundHub),
     liveViews: computeLiveViews(p),
     earningsUsd: computePostEarningsUsd(p),
   }));
@@ -1561,11 +1617,12 @@ export async function getArtistDashboardData(artistId: string) {
 // ---------- ADMIN OVERVIEW & PUBLIC CONTENT ----------
 
 export async function getAdminOverviewData() {
-  const [db, community, affiliation, packagesState] = await Promise.all([
+  const [db, community, affiliation, packagesState, soundHub] = await Promise.all([
     readDb(),
     getCommunityState(),
     getAffiliationState(),
     getPackagesState(),
+    getSoundHubState(),
   ]);
 
   const artistSubmissions = db.artist_submissions
@@ -1580,7 +1637,7 @@ export async function getAdminOverviewData() {
     .slice()
     .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
     .map((p) => ({
-      ...p,
+      ...enrichCreatorPostWithSoundMeta(p, soundHub),
       liveViews: computeLiveViews(p),
       earningsUsd: computePostEarningsUsd(p),
     }));
@@ -1709,10 +1766,17 @@ export async function getAdminOverviewData() {
       contactMessages: db.contact_messages.length,
       unreadContactMessages: db.contact_messages.filter((m) => m.status === 'received').length,
       newsletterSubscribers: db.newsletter_subscribers.length,
+      activeSoundCampaigns: soundHub.campaigns.filter((c) => c.status === 'active').length,
+      pendingSoundCampaigns: soundHub.campaigns.filter((c) => c.status === 'pending_review').length,
+      publishedWinners: soundHub.winners.filter((w) => w.isPublished).length,
     },
     packagePlans: packagesState.plans,
     packageOrders,
     packagePaymentInstructions: packagesState.paymentInstructions,
+    soundCampaigns: buildPublicSoundCampaigns(soundHub, db.creator_posts, {
+      includeAllStatuses: true,
+    }),
+    winners: buildPublicWinnersList(soundHub, true),
     artistSubmissions,
     creatorPosts,
     creators,
@@ -2550,11 +2614,38 @@ export async function reviewCreatorPost(
     songOrCampaign?: string;
     notes?: string;
     syncApprovedAt?: string;
+    qualityRating?: PostQualityRating;
+    qualityFeedback?: string;
+    prizeAwardedUsd?: number;
+    campaignId?: string;
+    soundTitle?: string;
   },
 ) {
-  const db = await readDb();
+  const [db, soundHub] = await Promise.all([readDb(), getSoundHubState()]);
   const target = db.creator_posts.find((p) => p.id === postId);
   if (!target) return null;
+
+  const hasQualityUpdate =
+    decision.qualityRating !== undefined ||
+    decision.qualityFeedback !== undefined ||
+    decision.prizeAwardedUsd !== undefined ||
+    decision.campaignId !== undefined ||
+    decision.soundTitle !== undefined;
+
+  if (hasQualityUpdate) {
+    const prevMeta = soundHub.postMeta[postId] || {};
+    soundHub.postMeta[postId] = {
+      ...prevMeta,
+      ...(decision.qualityRating !== undefined ? { qualityRating: decision.qualityRating } : {}),
+      ...(decision.qualityFeedback !== undefined ? { qualityFeedback: decision.qualityFeedback } : {}),
+      ...(decision.prizeAwardedUsd !== undefined
+        ? { prizeAwardedUsd: Math.max(0, Number(decision.prizeAwardedUsd.toFixed(2))) }
+        : {}),
+      ...(decision.campaignId !== undefined ? { campaignId: decision.campaignId || undefined } : {}),
+      ...(decision.soundTitle !== undefined ? { soundTitle: decision.soundTitle || undefined } : {}),
+    };
+    await saveSoundHubState(soundHub);
+  }
 
   const approvedAt =
     decision.status === 'approved'
@@ -2612,7 +2703,7 @@ export async function reviewCreatorPost(
     });
     return updated
       ? {
-          ...updated,
+          ...enrichCreatorPostWithSoundMeta(updated, soundHub),
           liveViews: computeLiveViews(updated),
           earningsUsd: computePostEarningsUsd(updated),
         }
@@ -2637,7 +2728,7 @@ export async function reviewCreatorPost(
     row.earningPer1kViewsUsd = earningPer1kViewsUsd;
     writeLocalDb(local);
     return {
-      ...row,
+      ...enrichCreatorPostWithSoundMeta(row, soundHub),
       liveViews: computeLiveViews(row),
       earningsUsd: computePostEarningsUsd(row),
     };
@@ -4134,5 +4225,277 @@ export async function adminUpdateUserPackageControl(
   await saveCommunityState(community);
 
   return resolveUserPackageSummary(packagesState, community, userId);
+}
+
+// ---------- SOUND CAMPAIGNS ("WORK WITH ARTISTS"), TOP 20 LEADERBOARD & WINNERS ----------
+
+export async function getPublicSoundCampaignsData(options?: {
+  includeAllStatuses?: boolean;
+  artistId?: string;
+}) {
+  const [db, soundHub] = await Promise.all([readDb(), getSoundHubState()]);
+  return buildPublicSoundCampaigns(soundHub, db.creator_posts, options);
+}
+
+export async function createSoundCampaign(input: {
+  artistId?: string;
+  artistStageName: string;
+  artistHandle?: string;
+  title: string;
+  soundTitle: string;
+  soundUrl: string;
+  coverImageUrl?: string;
+  accentColor?: string;
+  prizePoolUsd: number;
+  endsAt: string;
+  soundsCount?: number;
+  requirements: string;
+  inspirationNotes?: string;
+  status?: SoundCampaignStatus;
+  isFeatured?: boolean;
+}) {
+  const soundHub = await getSoundHubState();
+  const nowIso = new Date().toISOString();
+  const record: SoundCampaignRecord = {
+    id: crypto.randomUUID(),
+    referenceId: makeRef('SND'),
+    artistId: input.artistId || undefined,
+    artistStageName: input.artistStageName,
+    artistHandle: input.artistHandle || undefined,
+    title: input.title,
+    soundTitle: input.soundTitle,
+    soundUrl: input.soundUrl,
+    coverImageUrl: input.coverImageUrl || undefined,
+    accentColor:
+      input.accentColor && /^#[0-9a-fA-F]{6}$/.test(input.accentColor)
+        ? input.accentColor
+        : '#3d281f',
+    prizePoolUsd: Math.max(0, Number(input.prizePoolUsd.toFixed(2))),
+    endsAt: input.endsAt,
+    soundsCount:
+      typeof input.soundsCount === 'number' && Number.isFinite(input.soundsCount)
+        ? Math.max(1, Math.min(50, Math.floor(input.soundsCount)))
+        : 1,
+    requirements: input.requirements,
+    inspirationNotes: input.inspirationNotes || undefined,
+    status: input.status || 'pending_review',
+    isFeatured: Boolean(input.isFeatured),
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+  soundHub.campaigns.unshift(record);
+  await saveSoundHubState(soundHub);
+  return record;
+}
+
+export async function updateSoundCampaign(
+  id: string,
+  updates: Partial<{
+    title: string;
+    soundTitle: string;
+    soundUrl: string;
+    artistStageName: string;
+    artistHandle: string;
+    coverImageUrl: string;
+    accentColor: string;
+    prizePoolUsd: number;
+    endsAt: string;
+    soundsCount: number;
+    requirements: string;
+    inspirationNotes: string;
+    status: SoundCampaignStatus;
+    adminNote: string;
+    isFeatured: boolean;
+  }>,
+) {
+  const soundHub = await getSoundHubState();
+  const target = soundHub.campaigns.find((c) => c.id === id);
+  if (!target) return null;
+
+  if (updates.title !== undefined) target.title = updates.title;
+  if (updates.soundTitle !== undefined) target.soundTitle = updates.soundTitle;
+  if (updates.soundUrl !== undefined) target.soundUrl = updates.soundUrl;
+  if (updates.artistStageName !== undefined) target.artistStageName = updates.artistStageName;
+  if (updates.artistHandle !== undefined) target.artistHandle = updates.artistHandle || undefined;
+  if (updates.coverImageUrl !== undefined) target.coverImageUrl = updates.coverImageUrl || undefined;
+  if (updates.accentColor && /^#[0-9a-fA-F]{6}$/.test(updates.accentColor)) {
+    target.accentColor = updates.accentColor;
+  }
+  if (typeof updates.prizePoolUsd === 'number' && Number.isFinite(updates.prizePoolUsd)) {
+    target.prizePoolUsd = Math.max(0, Number(updates.prizePoolUsd.toFixed(2)));
+  }
+  if (updates.endsAt !== undefined) target.endsAt = updates.endsAt;
+  if (typeof updates.soundsCount === 'number' && Number.isFinite(updates.soundsCount)) {
+    target.soundsCount = Math.max(1, Math.min(50, Math.floor(updates.soundsCount)));
+  }
+  if (updates.requirements !== undefined) target.requirements = updates.requirements;
+  if (updates.inspirationNotes !== undefined) {
+    target.inspirationNotes = updates.inspirationNotes || undefined;
+  }
+  if (updates.status !== undefined) target.status = updates.status;
+  if (updates.adminNote !== undefined) target.adminNote = updates.adminNote || undefined;
+  if (typeof updates.isFeatured === 'boolean') target.isFeatured = updates.isFeatured;
+  target.updatedAt = new Date().toISOString();
+
+  await saveSoundHubState(soundHub);
+  return target;
+}
+
+export async function deleteSoundCampaign(id: string): Promise<boolean> {
+  const soundHub = await getSoundHubState();
+  const before = soundHub.campaigns.length;
+  soundHub.campaigns = soundHub.campaigns.filter((c) => c.id !== id);
+  if (soundHub.campaigns.length === before) return false;
+  await saveSoundHubState(soundHub);
+  return true;
+}
+
+export async function getLeaderboardTop20() {
+  const [db, community, soundHub] = await Promise.all([
+    readDb(),
+    getCommunityState(),
+    getSoundHubState(),
+  ]);
+  return buildTop20Leaderboard(db.creator_accounts, db.creator_posts, community, soundHub);
+}
+
+export async function getPublicWinners(includeUnpublished = false) {
+  const soundHub = await getSoundHubState();
+  return buildPublicWinnersList(soundHub, includeUnpublished);
+}
+
+export async function createWinnerPost(input: {
+  creatorId?: string;
+  creatorName: string;
+  handle: string;
+  photoUrl?: string;
+  isVerified?: boolean;
+  country: string;
+  campaignTitle: string;
+  soundTitle: string;
+  videoUrl?: string;
+  amountWonUsd: number;
+  viewsCount: number;
+  quote?: string;
+  awardedAt?: string;
+  isPublished?: boolean;
+}) {
+  const soundHub = await getSoundHubState();
+  const nowIso = new Date().toISOString();
+  const cleanHandle = input.handle.startsWith('@') ? input.handle : `@${input.handle}`;
+  const record: WinnerPostRecord = {
+    id: crypto.randomUUID(),
+    referenceId: makeRef('WIN'),
+    creatorId: input.creatorId || undefined,
+    creatorName: input.creatorName,
+    handle: cleanHandle,
+    photoUrl: input.photoUrl || undefined,
+    isVerified: Boolean(input.isVerified),
+    country: input.country || 'Pan-Africa',
+    campaignTitle: input.campaignTitle,
+    soundTitle: input.soundTitle,
+    videoUrl: input.videoUrl || undefined,
+    amountWonUsd: Math.max(0, Number(input.amountWonUsd.toFixed(2))),
+    viewsCount: Math.max(0, Math.floor(input.viewsCount)),
+    quote: input.quote || undefined,
+    awardedAt: input.awardedAt || nowIso,
+    isPublished: input.isPublished !== false,
+    createdAt: nowIso,
+  };
+  soundHub.winners.unshift(record);
+  await saveSoundHubState(soundHub);
+  return record;
+}
+
+export async function updateWinnerPost(
+  id: string,
+  updates: Partial<{
+    creatorName: string;
+    handle: string;
+    photoUrl: string;
+    isVerified: boolean;
+    country: string;
+    campaignTitle: string;
+    soundTitle: string;
+    videoUrl: string;
+    amountWonUsd: number;
+    viewsCount: number;
+    quote: string;
+    isPublished: boolean;
+  }>,
+) {
+  const soundHub = await getSoundHubState();
+  const target = soundHub.winners.find((w) => w.id === id);
+  if (!target) return null;
+  if (updates.creatorName !== undefined) target.creatorName = updates.creatorName;
+  if (updates.handle !== undefined) {
+    target.handle = updates.handle.startsWith('@') ? updates.handle : `@${updates.handle}`;
+  }
+  if (updates.photoUrl !== undefined) target.photoUrl = updates.photoUrl || undefined;
+  if (typeof updates.isVerified === 'boolean') target.isVerified = updates.isVerified;
+  if (updates.country !== undefined) target.country = updates.country;
+  if (updates.campaignTitle !== undefined) target.campaignTitle = updates.campaignTitle;
+  if (updates.soundTitle !== undefined) target.soundTitle = updates.soundTitle;
+  if (updates.videoUrl !== undefined) target.videoUrl = updates.videoUrl || undefined;
+  if (typeof updates.amountWonUsd === 'number' && Number.isFinite(updates.amountWonUsd)) {
+    target.amountWonUsd = Math.max(0, Number(updates.amountWonUsd.toFixed(2)));
+  }
+  if (typeof updates.viewsCount === 'number' && Number.isFinite(updates.viewsCount)) {
+    target.viewsCount = Math.max(0, Math.floor(updates.viewsCount));
+  }
+  if (updates.quote !== undefined) target.quote = updates.quote || undefined;
+  if (typeof updates.isPublished === 'boolean') target.isPublished = updates.isPublished;
+  await saveSoundHubState(soundHub);
+  return target;
+}
+
+export async function deleteWinnerPost(id: string): Promise<boolean> {
+  const soundHub = await getSoundHubState();
+  const before = soundHub.winners.length;
+  soundHub.winners = soundHub.winners.filter((w) => w.id !== id);
+  if (soundHub.winners.length === before) return false;
+  await saveSoundHubState(soundHub);
+  return true;
+}
+
+export async function promoteCreatorPostToWinner(
+  postId: string,
+  options?: { amountWonUsd?: number; quote?: string },
+) {
+  const [db, community, soundHub] = await Promise.all([
+    readDb(),
+    getCommunityState(),
+    getSoundHubState(),
+  ]);
+  const post = db.creator_posts.find((p) => p.id === postId);
+  if (!post) return null;
+  const creator = db.creator_accounts.find((c) => c.id === post.creatorId);
+  const meta = creator ? community.profilesMeta[creator.id] || {} : {};
+  const postMeta = soundHub.postMeta[post.id] || {};
+  const liveViews = computeLiveViews(post);
+  const amountWonUsd =
+    typeof options?.amountWonUsd === 'number' && Number.isFinite(options.amountWonUsd)
+      ? Math.max(0, options.amountWonUsd)
+      : postMeta.prizeAwardedUsd ?? computePostEarningsUsd(post);
+
+  const rawHandle = (meta.handle || creator?.stageName || post.creatorStageName || 'creator')
+    .toLowerCase()
+    .replace(/[^a-z0-9._]/g, '');
+
+  return createWinnerPost({
+    creatorId: creator?.id || post.creatorId,
+    creatorName: creator?.stageName || post.creatorStageName,
+    handle: rawHandle ? `@${rawHandle}` : '@creator',
+    photoUrl: meta.photoUrl || creator?.photoUrl,
+    isVerified: Boolean(meta.isVerified || meta.slideVerificationStatus === 'approved'),
+    country: creator?.country || 'Pan-Africa',
+    campaignTitle: post.songOrCampaign || post.title,
+    soundTitle: postMeta.soundTitle || post.songOrCampaign || post.title,
+    videoUrl: post.contentUrl,
+    amountWonUsd,
+    viewsCount: liveViews,
+    quote: options?.quote,
+    isPublished: true,
+  });
 }
 
