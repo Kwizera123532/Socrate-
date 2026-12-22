@@ -398,7 +398,7 @@ export function ForArtistsPage({ token, onAuthToken, siteConfig }: ForArtistsPag
         type: 'ok',
         text:
           data.message ||
-          'Sound campaign sent to VYBZ Admin! Once approved, creators will see it in Work with Artists.',
+          'Your sound is now LIVE in Work with Artists! All creators can immediately use it on TikTok and earn money.',
       });
       setSoundForm({
         title: '',
@@ -761,9 +761,10 @@ export function ForArtistsPage({ token, onAuthToken, siteConfig }: ForArtistsPag
                     <span>Share Your Sound with Creators</span>
                   </h2>
                   <p className="mt-1 text-xs text-black/60 dark:text-white/65 leading-relaxed">
-                    Launch a TikTok sound campaign. Once Admin approves, creators see it in{' '}
-                    <strong>Work with Artists</strong>, use your sound on TikTok, and paste their video
-                    links for quality review. Creator &amp; Artist identities stay completely private.
+                    Launch a TikTok sound campaign. The moment you post, it goes{' '}
+                    <strong>LIVE immediately</strong> in <strong>Work with Artists</strong> so every
+                    creator can use your sound on TikTok and earn money. Creator &amp; Artist
+                    identities stay completely private.
                   </p>
                 </div>
 

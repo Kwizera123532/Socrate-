@@ -25,6 +25,7 @@ import {
   ReviewStatus,
   SectionTarget,
   SiteContentConfig,
+  SlideVerificationStatus,
   WithdrawalMethod,
   WithdrawalPaymentDetails,
   WithdrawalRequestRecord,
@@ -1277,26 +1278,107 @@ export default {
       if (method === 'GET' && pathname === '/api/creators/public') {
         const q = cleanText(url.searchParams.get('q'), 100).toLowerCase();
         const category = cleanText(url.searchParams.get('category'), 60).toLowerCase();
-        const db = await repo.readFullDatabase();
+        const [db, rawComm] = await Promise.all([
+          repo.readFullDatabase(),
+          repo.getSettingJson<CommunityState>(SETTING_KEY_COMMUNITY, EMPTY_COMMUNITY_STATE),
+        ]);
+        const community = normalizeCommunityState(rawComm);
         const verifiedSet = new Set(db.siteConfig?.verifiedFeaturedCreatorIds || []);
-        const profiles = db.featured_creators
-          .filter((profile) => {
-            const matchesCat =
-              !category ||
-              category === 'all' ||
-              profile.categories.some((c) => c.toLowerCase() === category);
-            const matchesQ =
-              !q ||
-              profile.name.toLowerCase().includes(q) ||
-              profile.primaryRole.toLowerCase().includes(q) ||
-              profile.portfolioSummary.toLowerCase().includes(q) ||
-              profile.categories.some((c) => c.toLowerCase().includes(q));
-            return matchesCat && matchesQ;
+        const tones: Array<'gold' | 'cobalt' | 'ember' | 'stone'> = ['gold', 'cobalt', 'ember', 'stone'];
+        const pickTone = (id: string) => {
+          let sum = 0;
+          for (let i = 0; i < id.length; i += 1) sum = (sum + id.charCodeAt(i)) % 997;
+          return tones[sum % tones.length];
+        };
+
+        const verifiedAccountProfiles: PublicCreatorProfile[] = db.creator_accounts
+          .map((account) => {
+            const sanitized = sanitizeCreatorProfile(account);
+            const enriched = enrichCreatorProfile({ ...account, photoUrl: sanitized.photoUrl }, community);
+            return { account, enriched };
           })
-          .map((profile) => ({
-            ...profile,
-            isVerified: verifiedSet.has(profile.id) || Boolean(profile.isVerified),
-          }));
+          .filter(({ enriched }) => enriched.slideVerificationStatus === 'approved' && enriched.isVerified)
+          .sort((a, b) => {
+            const tA = Date.parse(a.enriched.verifiedAt || a.enriched.createdAt) || 0;
+            const tB = Date.parse(b.enriched.verifiedAt || b.enriched.createdAt) || 0;
+            return tB - tA;
+          })
+          .map(({ account, enriched }) => {
+            const approvedPosts = db.creator_posts.filter(
+              (p) => p.creatorId === account.id && p.status === 'approved',
+            );
+            const totalLiveViews = approvedPosts.reduce((acc, p) => acc + computeLiveViews(p), 0);
+            const categories =
+              Array.isArray(enriched.categories) && enriched.categories.length > 0
+                ? enriched.categories
+                : ['Entertainment'];
+            const platforms =
+              Array.isArray(enriched.platforms) && enriched.platforms.length > 0
+                ? enriched.platforms
+                : ['TikTok'];
+            const locationLabel = [enriched.city, enriched.country]
+              .filter((part) => part && part.trim() && part.trim().toLowerCase() !== 'africa')
+              .join(', ');
+
+            return {
+              id: `creator-${account.id}`,
+              sourceCreatorId: account.id,
+              slug: enriched.handle || makeSlug(enriched.stageName, 'creator'),
+              name: enriched.stageName || enriched.fullName,
+              primaryRole: categories.slice(0, 2).join(' / ') || 'Verified Creator',
+              categories,
+              isIllustrativeSample: false,
+              isVerified: true,
+              imageUrl: enriched.photoUrl || undefined,
+              portraitTone: pickTone(account.id),
+              countryLabel: locationLabel || enriched.country || 'Pan-Africa',
+              audienceStatsLabel:
+                totalLiveViews > 0
+                  ? `${totalLiveViews.toLocaleString()} live views · ${platforms.join(', ')}`
+                  : `${platforms.join(', ')} · Verified VYBZ Creator`,
+              languagesLabel: enriched.languages || 'Multilingual',
+              previousCampaignsLabel:
+                approvedPosts.length > 0
+                  ? `${approvedPosts.length} approved VYBZ campaign${approvedPosts.length === 1 ? '' : 's'}`
+                  : 'Verified VYBZ Creator Network',
+              portfolioSummary:
+                (enriched.bio || '').trim() ||
+                `${enriched.stageName || enriched.fullName} — Verified African content creator on VYBZ NETWORK (${platforms.join(', ')}).`,
+              availableFormats: [
+                ...platforms.slice(0, 2).map((pl) => `${pl} Music Promotion`),
+                'Custom Brand & Music Collaboration',
+              ],
+              safeguardingNote: enriched.isMinorWithGuardianConsent
+                ? 'Parent/guardian safeguarded profile coordinated through VYBZ NETWORK Admin.'
+                : 'Verified directly by VYBZ NETWORK Admin. Collaboration inquiries reviewed individually.',
+              disclaimer:
+                'Verified VYBZ NETWORK Creator Profile. Collaboration inquiries reviewed individually.',
+            };
+          });
+
+        const manualFeaturedProfiles = db.featured_creators.map((profile) => ({
+          ...profile,
+          isVerified: Boolean(
+            community.profilesMeta[`fc:${profile.id}`]?.isVerified ||
+              verifiedSet.has(profile.id) ||
+              profile.isVerified,
+          ),
+        }));
+
+        const profiles = [...verifiedAccountProfiles, ...manualFeaturedProfiles].filter((profile) => {
+          const matchesCat =
+            !category ||
+            category === 'all' ||
+            profile.categories.some((c) => c.toLowerCase() === category);
+          const matchesQ =
+            !q ||
+            profile.name.toLowerCase().includes(q) ||
+            profile.primaryRole.toLowerCase().includes(q) ||
+            profile.portfolioSummary.toLowerCase().includes(q) ||
+            profile.categories.some((c) => c.toLowerCase().includes(q));
+          return matchesCat && matchesQ;
+        });
+
         return json(
           {
             profiles,
@@ -2410,7 +2492,7 @@ export default {
           soundsCount: Number.isFinite(soundsCount) ? Math.max(1, Math.min(50, Math.floor(soundsCount))) : 1,
           requirements,
           inspirationNotes,
-          status: 'pending_review',
+          status: 'active',
           isFeatured: false,
           createdAt: nowIso,
           updatedAt: nowIso,
@@ -2421,7 +2503,8 @@ export default {
           {
             ok: true,
             campaign,
-            message: 'Sound campaign submitted to Admin. Once approved, creators will see it in Work with Artists!',
+            message:
+              'Your sound is now LIVE in Work with Artists! All creators can immediately use it on TikTok and earn money.',
           },
           201,
           secHeaders,
@@ -4502,12 +4585,79 @@ export default {
       }
 
       if (
+        method === 'PATCH' &&
+        pathname.startsWith('/api/admin/creators/') &&
+        pathname.endsWith('/verification')
+      ) {
+        const auth = await authenticateRequest(request, env, repo, ['admin'], secHeaders);
+        if (auth instanceof Response) return auth;
+        const id = decodeURIComponent(
+          pathname.slice('/api/admin/creators/'.length, -'/verification'.length),
+        );
+        const body = (await readJsonBody(request)) || {};
+        const status = cleanText(body.status, 30) as SlideVerificationStatus;
+        if (!['pending', 'approved', 'rejected'].includes(status)) {
+          return json(
+            { error: 'Invalid verification status. Use pending, approved, or rejected.' },
+            400,
+            secHeaders,
+          );
+        }
+        const note = typeof body.note === 'string' ? cleanText(body.note, 400) : undefined;
+        const [db, rawComm] = await Promise.all([
+          repo.readFullDatabase(),
+          repo.getSettingJson<CommunityState>(SETTING_KEY_COMMUNITY, EMPTY_COMMUNITY_STATE),
+        ]);
+        const account = db.creator_accounts.find((c) => c.id === id);
+        if (!account) return json({ error: 'Creator account not found.' }, 404, secHeaders);
+
+        let activeAccount = account;
+        if (status === 'approved' && (account.accountStatus || 'active') === 'suspended') {
+          const reactivated = await repo.updateCreatorAccount(id, { account_status: 'active' });
+          if (reactivated) activeAccount = { ...account, accountStatus: 'active' };
+        }
+
+        const community = normalizeCommunityState(rawComm);
+        const prevMeta = community.profilesMeta[id] || {};
+        const isApproved = status === 'approved';
+        community.profilesMeta[id] = {
+          ...prevMeta,
+          handle:
+            prevMeta.handle ||
+            normalizeHandle(
+              '',
+              activeAccount.stageName || activeAccount.fullName,
+              activeAccount.referenceId,
+            ),
+          bio: prevMeta.bio !== undefined ? prevMeta.bio : activeAccount.bio,
+          photoUrl: prevMeta.photoUrl || sanitizeCreatorProfile(activeAccount).photoUrl,
+          slideVerificationStatus: status,
+          isVerified: isApproved,
+          verifiedAt: isApproved ? prevMeta.verifiedAt || new Date().toISOString() : undefined,
+          verificationNote: note !== undefined ? note || undefined : prevMeta.verificationNote,
+        };
+        await repo.saveSettingJson(SETTING_KEY_COMMUNITY, community);
+
+        return json(
+          {
+            ok: true,
+            creator: enrichCreatorProfile(
+              { ...activeAccount, photoUrl: sanitizeCreatorProfile(activeAccount).photoUrl },
+              community,
+            ),
+          },
+          200,
+          secHeaders,
+        );
+      }
+
+      if (
         (method === 'PATCH' || method === 'DELETE') &&
         pathname.startsWith('/api/admin/creators/')
       ) {
         const auth = await authenticateRequest(request, env, repo, ['admin'], secHeaders);
         if (auth instanceof Response) return auth;
-        const id = pathname.slice('/api/admin/creators/'.length);
+        const id = decodeURIComponent(pathname.slice('/api/admin/creators/'.length));
 
         if (method === 'DELETE') {
           const ok = await repo.deleteCreatorAccount(id);
@@ -4557,7 +4707,37 @@ export default {
 
         const updated = await repo.updateCreatorAccount(id, patch);
         if (!updated) return json({ error: 'Creator account not found.' }, 404, secHeaders);
-        return json({ ok: true, creator: sanitizeCreatorProfile(updated) }, 200, secHeaders);
+
+        const rawComm = await repo.getSettingJson<CommunityState>(
+          SETTING_KEY_COMMUNITY,
+          EMPTY_COMMUNITY_STATE,
+        );
+        const community = normalizeCommunityState(rawComm);
+        const hasVerifyPatch =
+          (typeof body.slideVerificationStatus === 'string' &&
+            ['pending', 'approved', 'rejected'].includes(body.slideVerificationStatus)) ||
+          typeof body.verificationNote === 'string';
+        if (hasVerifyPatch) {
+          const prevMeta = community.profilesMeta[id] || {};
+          const nextMeta = { ...prevMeta };
+          if (
+            typeof body.slideVerificationStatus === 'string' &&
+            ['pending', 'approved', 'rejected'].includes(body.slideVerificationStatus)
+          ) {
+            const vStatus = body.slideVerificationStatus as SlideVerificationStatus;
+            nextMeta.slideVerificationStatus = vStatus;
+            nextMeta.isVerified = vStatus === 'approved';
+            nextMeta.verifiedAt =
+              vStatus === 'approved' ? prevMeta.verifiedAt || new Date().toISOString() : undefined;
+          }
+          if (typeof body.verificationNote === 'string') {
+            nextMeta.verificationNote = cleanText(body.verificationNote, 400) || undefined;
+          }
+          community.profilesMeta[id] = nextMeta;
+          await repo.saveSettingJson(SETTING_KEY_COMMUNITY, community);
+        }
+
+        return json({ ok: true, creator: enrichCreatorProfile(updated, community) }, 200, secHeaders);
       }
 
       if (

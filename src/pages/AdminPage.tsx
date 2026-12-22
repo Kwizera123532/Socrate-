@@ -2409,6 +2409,26 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
         showError((data as { error?: string }).error || 'Unable to update creator verification status.');
         return;
       }
+      const updatedCreator = (data as { creator?: { verificationNote?: string } }).creator;
+      setOverview((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          creators: prev.creators.map((c) =>
+            c.id === creatorId
+              ? {
+                  ...c,
+                  isVerified: status === 'approved',
+                  slideVerificationStatus: status,
+                  accountStatus: status === 'approved' ? 'active' : c.accountStatus,
+                  verificationNote:
+                    updatedCreator?.verificationNote ??
+                    (note !== undefined ? note || undefined : c.verificationNote),
+                }
+              : c,
+          ),
+        };
+      });
       if (status === 'approved') {
         showSuccess(
           `Verified with Blue Tick! "${stageName}" is now LIVE on the Homepage Slide & Featured Creators.`,
@@ -7575,7 +7595,7 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                           </button>
                         </div>
 
-                        {/* Admin Direct Package, Open Chat & Fee % Override */}
+                        {/* Admin Direct Package & Payout Fee % Override */}
                         {(() => {
                           const key = `creator:${c.id}`;
                           const pkgDraft = userPackageDrafts[key] || {
@@ -7594,7 +7614,7 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                               [key]: { ...pkgDraft, ...patch },
                             }));
                           return (
-                            <div className="rounded-xl border border-amber-400/25 bg-[#121018] p-3.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 text-xs items-end">
+                            <div className="rounded-xl border border-amber-400/25 bg-[#121018] p-3.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs items-end">
                               <div>
                                 <p className="text-[11px] font-bold text-amber-300 mb-1">
                                   Active Tier: {c.packageSummary?.packageName || 'Not Selected'}
@@ -7607,26 +7627,10 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                                   className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
                                 >
                                   <option value="">Unset (Ask on submit)</option>
-                                  <option value="free">Free (35% Fee · Chat Locked)</option>
-                                  <option value="starter">Starter Pro (100% · Open Chat)</option>
-                                  <option value="growth">Growth Pass (100% · Open Chat)</option>
-                                  <option value="vip">VIP All-Access (100% · Open Chat)</option>
-                                </select>
-                              </div>
-                              <div>
-                                <label className="block text-white/65 mb-1">Direct Chat Override</label>
-                                <select
-                                  value={pkgDraft.chatOverrideMode}
-                                  onChange={(e) =>
-                                    setPkgDraft({
-                                      chatOverrideMode: e.target.value as PackageChatOverrideMode,
-                                    })
-                                  }
-                                  className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
-                                >
-                                  <option value="auto">Auto (Follow Package)</option>
-                                  <option value="open">Force Open Chat</option>
-                                  <option value="locked">Force Lock Chat</option>
+                                  <option value="free">Free (35% Fee)</option>
+                                  <option value="starter">Starter Pro (100% Payout)</option>
+                                  <option value="growth">Growth Pass (100% Payout)</option>
+                                  <option value="vip">VIP All-Access (100% Payout)</option>
                                 </select>
                               </div>
                               <div>
@@ -7647,16 +7651,8 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                               </div>
                               <div className="text-white/70">
                                 <p>
-                                  Chat:{' '}
-                                  <strong
-                                    className={
-                                      c.packageSummary?.chatEnabled
-                                        ? 'text-emerald-400'
-                                        : 'text-[#FE2C55]'
-                                    }
-                                  >
-                                    {c.packageSummary?.chatEnabled ? 'OPEN' : 'LOCKED'}
-                                  </strong>
+                                  Privacy:{' '}
+                                  <strong className="text-emerald-400">Hidden Mode</strong>
                                 </p>
                                 <p>
                                   Payout:{' '}
@@ -7968,7 +7964,7 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                         </button>
                       </div>
 
-                      {/* Admin Direct Package & Open Chat Override for Artist */}
+                      {/* Admin Direct Package Override for Artist */}
                       {(() => {
                         const key = `artist:${a.id}`;
                         const pkgDraft = userPackageDrafts[key] || {
@@ -7987,7 +7983,7 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                             [key]: { ...pkgDraft, ...patch },
                           }));
                         return (
-                          <div className="rounded-xl border border-amber-400/25 bg-[#121018] p-3.5 grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs items-end">
+                          <div className="rounded-xl border border-amber-400/25 bg-[#121018] p-3.5 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs items-end">
                             <div>
                               <p className="text-[11px] font-bold text-amber-300 mb-1">
                                 Active Tier: {a.packageSummary?.packageName || 'Not Selected'}
@@ -8000,40 +7996,16 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                                 className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
                               >
                                 <option value="">Unset (Ask on submit)</option>
-                                <option value="free">Free (35% Fee · Chat Locked)</option>
-                                <option value="starter">Starter Pro (100% · Open Chat)</option>
-                                <option value="growth">Growth Pass (100% · Open Chat)</option>
-                                <option value="vip">VIP All-Access (100% · Open Chat)</option>
-                              </select>
-                            </div>
-                            <div>
-                              <label className="block text-white/65 mb-1">Direct Chat Override</label>
-                              <select
-                                value={pkgDraft.chatOverrideMode}
-                                onChange={(e) =>
-                                  setPkgDraft({
-                                    chatOverrideMode: e.target.value as PackageChatOverrideMode,
-                                  })
-                                }
-                                className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
-                              >
-                                <option value="auto">Auto (Follow Package)</option>
-                                <option value="open">Force Open Chat</option>
-                                <option value="locked">Force Lock Chat</option>
+                                <option value="free">Free (35% Fee)</option>
+                                <option value="starter">Starter Pro (100% Payout)</option>
+                                <option value="growth">Growth Pass (100% Payout)</option>
+                                <option value="vip">VIP All-Access (100% Payout)</option>
                               </select>
                             </div>
                             <div className="text-white/70">
                               <p>
-                                Direct Chat:{' '}
-                                <strong
-                                  className={
-                                    a.packageSummary?.chatEnabled
-                                      ? 'text-emerald-400'
-                                      : 'text-[#FE2C55]'
-                                  }
-                                >
-                                  {a.packageSummary?.chatEnabled ? 'OPEN FOR ALL' : 'LOCKED'}
-                                </strong>
+                                Sound Publishing:{' '}
+                                <strong className="text-emerald-400">Instant Live</strong>
                               </p>
                               <p>
                                 Payout Split:{' '}

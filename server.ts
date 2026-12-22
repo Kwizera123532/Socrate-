@@ -957,14 +957,15 @@ async function createServer() {
         soundsCount: Number.isFinite(soundsCount) ? soundsCount : 1,
         requirements: requirements || 'Use this official sound on TikTok, post publicly, and paste your video link on VYBZ for quality review.',
         inspirationNotes,
-        status: 'pending_review',
+        status: 'active',
         isFeatured: false,
       });
 
       res.status(201).json({
         ok: true,
         campaign,
-        message: 'Sound campaign submitted to Admin. Once approved, creators will see it in Work with Artists!',
+        message:
+          'Your sound is now LIVE in Work with Artists! All creators can immediately use it on TikTok and earn money.',
       });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to submit sound campaign.' });
