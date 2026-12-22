@@ -47,9 +47,11 @@ import {
   HomepageBannerItem,
   MediaAssetItem,
   NewsletterSubscriberItem,
+  PackageAccentTone,
   PackageChatOverrideMode,
   PackageOrderItem,
   PackageOrderStatus,
+  PackagePaymentMethodConfig,
   PackagePlanItem,
   PackageTierId,
   PayoutItem,
@@ -152,6 +154,7 @@ interface AdminOverviewData {
   packagePlans?: PackagePlanItem[];
   packageOrders?: PackageOrderItem[];
   packagePaymentInstructions?: string;
+  packagePaymentMethods?: PackagePaymentMethodConfig[];
   newsletterSubscribers: NewsletterSubscriberItem[];
   collaborationRequests: Array<{
     id: string;
@@ -588,6 +591,7 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
   const [packagePlansDraft, setPackagePlansDraft] = useState<PackagePlanItem[]>([]);
   const [packagePlansDirty, setPackagePlansDirty] = useState(false);
   const [packageInstructionsDraft, setPackageInstructionsDraft] = useState('');
+  const [packageMethodsDraft, setPackageMethodsDraft] = useState<PackagePaymentMethodConfig[]>([]);
   const [savingPackages, setSavingPackages] = useState(false);
   const [reviewingPackageOrderId, setReviewingPackageOrderId] = useState<string | null>(null);
   const [userPackageDrafts, setUserPackageDrafts] = useState<
@@ -726,13 +730,16 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
         if (typeof data.packagePaymentInstructions === 'string') {
           setPackageInstructionsDraft(data.packagePaymentInstructions);
         }
+        if (Array.isArray(data.packagePaymentMethods)) {
+          setPackageMethodsDraft(data.packagePaymentMethods);
+        }
       }
     } catch {
       showError('Network error while refreshing Admin dashboard.');
     } finally {
       setLoading(false);
     }
-  }, [token, onAuthToken, siteConfigDirty, chatInstructionsDirty, showError]);
+  }, [token, onAuthToken, siteConfigDirty, chatInstructionsDirty, packagePlansDirty, showError]);
 
   useEffect(() => {
     if (!token) {
@@ -2211,12 +2218,13 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
         body: JSON.stringify({
           plans: packagePlansDraft,
           paymentInstructions: packageInstructionsDraft,
+          paymentMethods: packageMethodsDraft,
         }),
       });
       const data = await res.json().catch(() => ({}));
       if (res.ok) {
         setPackagePlansDirty(false);
-        showSuccess('Saved all 4 3D Package prices, fees, Open Chat rules & Escrow instructions.');
+        showSuccess('Saved all 5 Packages, prices, payout splits, features & payment methods!');
         onSiteContentUpdated?.();
         fetchOverview();
       } else {
@@ -2254,7 +2262,7 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
       }
       if (status === 'approved') {
         showSuccess(
-          `Approved ${packageName} for ${requesterName}! 100% payouts & Open Chat across all members unlocked immediately.`,
+          `Approved ${packageName} for ${requesterName}! Membership & payout split are now LIVE.`,
         );
       } else if (status === 'declined') {
         showSuccess(`Declined package order for ${requesterName}.`);
@@ -2885,7 +2893,7 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
               ],
               [
                 'packages',
-                `3D Packages (${(overview.summary.pendingPackageOrders ?? 0) > 0 ? `${overview.summary.pendingPackageOrders} orders` : '4 tiers'})`,
+                `Packages (${(overview.summary.pendingPackageOrders ?? 0) > 0 ? `${overview.summary.pendingPackageOrders} orders` : '5 tiers'})`,
               ],
               ['site_cms', 'Edit Site, Photos & Creators'],
               [
@@ -6675,24 +6683,24 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
           </div>
         )}
 
-        {/* TAB 3B: 3D PACKAGES, PRICING & ESCROW ORDERS APPROVAL */}
+        {/* TAB 3B: 5-TIER PACKAGES, FULL ADMIN EDITOR & PAYMENT METHODS */}
         {activeTab === 'packages' && (
           <div className="space-y-6">
-            {/* Escrow Package Upgrade Orders */}
+            {/* Package Purchase Requests */}
             <div className="rounded-2xl border border-[#25F4EE]/35 bg-[#0B0C10] p-6 space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
                   <div className="flex items-center gap-2 text-xs font-bold text-[#25F4EE]">
                     <Crown className="w-4 h-4" aria-hidden="true" />
-                    <span>Paid Package Escrow Orders · 100% Payouts &amp; Open Chat</span>
+                    <span>Membership &amp; Custom Plan Payments</span>
                   </div>
                   <h2 className="font-display text-xl font-bold text-white mt-0.5">
                     Package Purchase Requests ({(overview.packageOrders || []).length})
                   </h2>
                   <p className="text-xs text-white/60 mt-0.5">
-                    Verify M-Pesa / Bank / PayPal receipts and click{' '}
-                    <strong>Approve &amp; Open Chat</strong>. Approved members immediately keep 100%
-                    of earnings and can message ALL creators &amp; artists.
+                    Verify Mobile Money / Bank / PayPal / Card receipts and click{' '}
+                    <strong>Approve &amp; Activate</strong>. Approved members immediately receive
+                    their membership tier and payout split.
                   </p>
                 </div>
                 <span className="font-mono text-xs text-amber-300 font-bold">
@@ -6703,7 +6711,7 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
 
               {!overview.packageOrders || overview.packageOrders.length === 0 ? (
                 <p className="text-xs text-white/55 py-4 border-t border-white/10">
-                  No Paid Package orders submitted yet.
+                  No Paid or Custom Package orders submitted yet.
                 </p>
               ) : (
                 <div className="divide-y divide-white/10 border-t border-white/10">
@@ -6720,6 +6728,11 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                           <span className="text-white/60">({ord.userRole} · {ord.userEmail})</span>
                           <span>·</span>
                           <span className="font-bold text-[#25F4EE]">{ord.packageName}</span>
+                          {ord.isCustomAmount && (
+                            <span className="rounded bg-purple-500/20 border border-purple-400/40 px-1.5 py-0.5 text-[10px] font-bold text-purple-200">
+                              Custom Quote
+                            </span>
+                          )}
                           <span>·</span>
                           <span
                             className={`font-bold ${
@@ -6730,7 +6743,7 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                                   : 'text-amber-300'
                             }`}
                           >
-                            {ord.status === 'pending_admin' ? 'Pending Admin Approval' : ord.status}
+                            {ord.status === 'pending_admin' ? 'Pending Verification' : ord.status}
                           </span>
                         </div>
                         <p className="font-mono text-white/80">
@@ -6739,7 +6752,9 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                             ? `${ord.paymentDetails.mpesaFullName || ''} (${ord.paymentDetails.mpesaPhone || ''})`
                             : ord.method === 'wire_transfer'
                               ? `${ord.paymentDetails.bankAccountName || ''} · ${ord.paymentDetails.bankName || ''}`
-                              : `${ord.paymentDetails.paypalAccountName || ''} (${ord.paymentDetails.paypalEmail || ''})`}
+                              : ord.method === 'paypal'
+                                ? `${ord.paymentDetails.paypalAccountName || ''} (${ord.paymentDetails.paypalEmail || ''})`
+                                : `${ord.paymentDetails.otherChannel || 'Other'} · ${ord.paymentDetails.otherSenderName || ''} ${ord.paymentDetails.otherSenderContact ? `(${ord.paymentDetails.otherSenderContact})` : ''}`}
                         </p>
                         {ord.payerNote && <p className="text-white/55">Note: {ord.payerNote}</p>}
                       </div>
@@ -6770,7 +6785,7 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                           }
                           className="rounded-lg bg-emerald-500 px-3 py-1.5 font-extrabold text-black hover:bg-emerald-400 disabled:opacity-50"
                         >
-                          Approve &amp; Open Chat
+                          Approve &amp; Activate
                         </button>
                         <button
                           type="button"
@@ -6794,16 +6809,17 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
               )}
             </div>
 
-            {/* 4-Tier 3D Package Pricing & Rules Editor */}
+            {/* 5-Tier Full Package Editor */}
             <div className="rounded-2xl border border-white/10 bg-[#0B0C10] p-6 space-y-5">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
                   <h2 className="font-display text-xl font-bold text-white">
-                    4-Tier 3D Packages · Prices, Payout Split &amp; Chat Rules
+                    5-Tier Packages Editor · Edit Everything
                   </h2>
                   <p className="text-xs text-white/60 mt-0.5">
-                    Edit prices ($ USD), platform fee % (e.g. 35% on Free vs 0% for 100% payouts on
-                    Paid tiers), chat access, and Escrow instructions shown to creators &amp; artists.
+                    Edit name, badge, price ($ USD), custom price label, billing text, button text,
+                    accent color, platform fee % (35% on Free vs 0% for 100% payouts), features,
+                    and visibility for all 5 packages.
                   </p>
                 </div>
                 <button
@@ -6813,25 +6829,123 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                   className="inline-flex items-center gap-1.5 rounded-xl bg-[#25F4EE] px-4 py-2.5 text-xs font-extrabold text-black hover:bg-[#52F7F2] disabled:opacity-60 shrink-0"
                 >
                   <Save className="w-4 h-4" aria-hidden="true" />
-                  <span>{savingPackages ? 'Saving Packages...' : 'Save All 4 Packages'}</span>
+                  <span>{savingPackages ? 'Saving All...' : 'Save All 5 Packages & Payments'}</span>
                 </button>
               </div>
 
-              <div className="rounded-xl border border-white/10 bg-[#12141A] p-4 space-y-2 text-xs">
-                <label className="block font-bold text-white/85">
-                  Official Package Escrow Payment Instructions (shown inside 3D checkout modal)
-                </label>
-                <textarea
-                  rows={2}
-                  value={packageInstructionsDraft}
-                  onChange={(e) => {
-                    setPackagePlansDirty(true);
-                    setPackageInstructionsDraft(e.target.value);
-                  }}
-                  className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
-                />
+              {/* Payment Methods & Account Numbers Editor */}
+              <div className="rounded-2xl border border-emerald-400/25 bg-[#0F1319] p-4 sm:p-5 space-y-4 text-xs">
+                <div>
+                  <h3 className="font-display text-base font-extrabold text-emerald-300">
+                    Checkout Payment Methods (Shown Immediately When User Picks a Package)
+                  </h3>
+                  <p className="text-white/60 mt-0.5">
+                    Enable or disable any payment method and enter the exact number, Paybill, Bank
+                    account, PayPal email, or payment link users should pay into.
+                  </p>
+                </div>
+
+                <div>
+                  <label className="block font-bold text-white/80 mb-1">
+                    General Payment Instructions (fallback note)
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={packageInstructionsDraft}
+                    onChange={(e) => {
+                      setPackagePlansDirty(true);
+                      setPackageInstructionsDraft(e.target.value);
+                    }}
+                    className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                  {packageMethodsDraft.map((pm, mIdx) => {
+                    const updateMethod = (patch: Partial<PackagePaymentMethodConfig>) => {
+                      setPackagePlansDirty(true);
+                      setPackageMethodsDraft((prev) =>
+                        prev.map((item, i) => (i === mIdx ? { ...item, ...patch } : item)),
+                      );
+                    };
+                    return (
+                      <div
+                        key={pm.id}
+                        className="rounded-xl border border-white/15 bg-black/70 p-3.5 space-y-2.5"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono font-bold text-[#25F4EE] uppercase">
+                            {pm.id}
+                          </span>
+                          <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={pm.enabled}
+                              onChange={(e) => updateMethod({ enabled: e.target.checked })}
+                            />
+                            <span className={pm.enabled ? 'text-emerald-300 font-bold' : 'text-white/45'}>
+                              {pm.enabled ? 'Enabled' : 'Hidden'}
+                            </span>
+                          </label>
+                        </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <label className="block text-white/55 mb-0.5">Display Name</label>
+                            <input
+                              type="text"
+                              value={pm.label}
+                              onChange={(e) => updateMethod({ label: e.target.value })}
+                              className="w-full rounded-lg border border-white/15 bg-[#12141A] px-2.5 py-1.5 text-white"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-white/55 mb-0.5">Account Title / Name</label>
+                            <input
+                              type="text"
+                              value={pm.accountTitle || ''}
+                              onChange={(e) => updateMethod({ accountTitle: e.target.value })}
+                              placeholder="e.g. VYBZ NETWORK"
+                              className="w-full rounded-lg border border-white/15 bg-[#12141A] px-2.5 py-1.5 text-white"
+                            />
+                          </div>
+                        </div>
+                        <div>
+                          <label className="block text-white/55 mb-0.5">
+                            Number / Email / Bank Account / Payment Link (Copy button)
+                          </label>
+                          <input
+                            type="text"
+                            value={pm.accountValue || ''}
+                            onChange={(e) => updateMethod({ accountValue: e.target.value })}
+                            placeholder="e.g. +255..., pay@vybznetwork.com, or https://..."
+                            className="w-full rounded-lg border border-white/15 bg-[#12141A] px-2.5 py-1.5 font-mono text-white"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-white/55 mb-0.5">Sub-label (Supported Networks)</label>
+                          <input
+                            type="text"
+                            value={pm.extraInfo || ''}
+                            onChange={(e) => updateMethod({ extraInfo: e.target.value })}
+                            className="w-full rounded-lg border border-white/15 bg-[#12141A] px-2.5 py-1.5 text-white"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-white/55 mb-0.5">Method Instructions</label>
+                          <textarea
+                            rows={2}
+                            value={pm.instructions || ''}
+                            onChange={(e) => updateMethod({ instructions: e.target.value })}
+                            className="w-full rounded-lg border border-white/15 bg-[#12141A] px-2.5 py-1.5 text-white"
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
 
+              {/* All 5 Package Cards Editor */}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
                 {packagePlansDraft.map((plan, idx) => {
                   const updatePlan = (patch: Partial<PackagePlanItem>) => {
@@ -6843,20 +6957,24 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                   return (
                     <div
                       key={plan.id}
-                      className="rounded-2xl border border-white/15 bg-[#12141A] p-5 space-y-3.5 text-xs"
+                      className={`rounded-2xl border bg-[#12141A] p-5 space-y-3.5 text-xs ${
+                        plan.id === 'custom'
+                          ? 'border-purple-400/45 md:col-span-2'
+                          : 'border-white/15'
+                      }`}
                     >
-                      <div className="flex items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="font-mono font-bold text-[#25F4EE] uppercase">
                           Tier #{idx + 1} · {plan.id}
                         </span>
-                        <div className="flex items-center gap-3">
+                        <div className="flex flex-wrap items-center gap-3">
                           <label className="inline-flex items-center gap-1.5 cursor-pointer">
                             <input
                               type="checkbox"
                               checked={plan.isActive}
                               onChange={(e) => updatePlan({ isActive: e.target.checked })}
                             />
-                            <span className="text-white/80">Active</span>
+                            <span className="text-white/80">Visible</span>
                           </label>
                           <label className="inline-flex items-center gap-1.5 cursor-pointer">
                             <input
@@ -6866,10 +6984,20 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                             />
                             <span className="text-amber-300">Highlight Popular</span>
                           </label>
+                          {plan.id !== 'free' && (
+                            <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={Boolean(plan.isCustomQuote)}
+                                onChange={(e) => updatePlan({ isCustomQuote: e.target.checked })}
+                              />
+                              <span className="text-purple-300">Allow Custom Budget</span>
+                            </label>
+                          )}
                         </div>
                       </div>
 
-                      <div className="grid grid-cols-2 gap-3">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <div>
                           <label className="block text-white/60 mb-1">Package Name</label>
                           <input
@@ -6880,10 +7008,10 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                           />
                         </div>
                         <div>
-                          <label className="block text-white/60 mb-1">Ribbon Badge</label>
+                          <label className="block text-white/60 mb-1">Top Badge</label>
                           <input
                             type="text"
-                            value={plan.badge}
+                            value={plan.badge || ''}
                             onChange={(e) => updatePlan({ badge: e.target.value })}
                             className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
                           />
@@ -6891,7 +7019,7 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                       </div>
 
                       <div>
-                        <label className="block text-white/60 mb-1">Tagline</label>
+                        <label className="block text-white/60 mb-1">Short Description / Tagline</label>
                         <input
                           type="text"
                           value={plan.tagline}
@@ -6900,13 +7028,13 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                         />
                       </div>
 
-                      <div className="grid grid-cols-3 gap-3 items-end">
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 items-end">
                         <div>
-                          <label className="block text-white/60 mb-1">Join Price ($ USD)</label>
+                          <label className="block text-white/60 mb-1">Price ($ USD)</label>
                           <input
                             type="number"
                             min="0"
-                            step="0.5"
+                            step="0.01"
                             disabled={plan.id === 'free'}
                             value={plan.priceUsd}
                             onChange={(e) =>
@@ -6916,17 +7044,27 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                           />
                         </div>
                         <div>
+                          <label className="block text-white/60 mb-1">Custom Price Label</label>
+                          <input
+                            type="text"
+                            value={plan.priceLabel || ''}
+                            onChange={(e) => updatePlan({ priceLabel: e.target.value })}
+                            placeholder={plan.id === 'custom' ? 'Custom Quote' : 'Auto ($)'}
+                            className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                          />
+                        </div>
+                        <div>
                           <label className="block text-white/60 mb-1">Platform Fee %</label>
                           <input
                             type="number"
                             min="0"
-                            max="80"
+                            max="95"
                             step="1"
                             value={plan.platformFeePercent}
                             onChange={(e) =>
                               updatePlan({
                                 platformFeePercent: Math.min(
-                                  80,
+                                  95,
                                   Math.max(0, Number(e.target.value) || 0),
                                 ),
                               })
@@ -6935,18 +7073,43 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                           />
                         </div>
                         <div>
-                          <label className="block text-white/60 mb-1">Direct Chat</label>
-                          <button
-                            type="button"
-                            onClick={() => updatePlan({ chatEnabled: !plan.chatEnabled })}
-                            className={`w-full rounded-lg border px-3 py-2 font-bold ${
-                              plan.chatEnabled
-                                ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-300'
-                                : 'border-[#FE2C55]/50 bg-[#FE2C55]/15 text-[#FE2C55]'
-                            }`}
+                          <label className="block text-white/60 mb-1">Card Theme</label>
+                          <select
+                            value={plan.accentTone}
+                            onChange={(e) =>
+                              updatePlan({ accentTone: e.target.value as PackageAccentTone })
+                            }
+                            className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
                           >
-                            {plan.chatEnabled ? 'Open Chat' : 'Chat Locked'}
-                          </button>
+                            <option value="slate">Slate (Dark)</option>
+                            <option value="cyan">Cyan</option>
+                            <option value="crimson">Crimson</option>
+                            <option value="gold">Gold</option>
+                            <option value="violet">Violet (Premium)</option>
+                          </select>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-white/60 mb-1">Billing Label</label>
+                          <input
+                            type="text"
+                            value={plan.billingLabel || ''}
+                            onChange={(e) => updatePlan({ billingLabel: e.target.value })}
+                            placeholder="e.g. forever free, membership, per month"
+                            className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-white/60 mb-1">Button Text (CTA)</label>
+                          <input
+                            type="text"
+                            value={plan.ctaText || ''}
+                            onChange={(e) => updatePlan({ ctaText: e.target.value })}
+                            placeholder="e.g. Pay $29.99 & Activate"
+                            className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
+                          />
                         </div>
                       </div>
 
@@ -7627,10 +7790,11 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                                   className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
                                 >
                                   <option value="">Unset (Ask on submit)</option>
-                                  <option value="free">Free (35% Fee)</option>
-                                  <option value="starter">Starter Pro (100% Payout)</option>
-                                  <option value="growth">Growth Pass (100% Payout)</option>
-                                  <option value="vip">VIP All-Access (100% Payout)</option>
+                                  <option value="free">Free Plan (35% Fee)</option>
+                                  <option value="starter">Starter Membership ($29.99 · 100%)</option>
+                                  <option value="growth">Growth Membership ($72 · 100%)</option>
+                                  <option value="vip">VIP Membership ($115 · 100%)</option>
+                                  <option value="custom">Custom Plan Premium (100%)</option>
                                 </select>
                               </div>
                               <div>
@@ -7996,10 +8160,11 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
                                 className="w-full rounded-lg border border-white/15 bg-black px-3 py-2 text-white"
                               >
                                 <option value="">Unset (Ask on submit)</option>
-                                <option value="free">Free (35% Fee)</option>
-                                <option value="starter">Starter Pro (100% Payout)</option>
-                                <option value="growth">Growth Pass (100% Payout)</option>
-                                <option value="vip">VIP All-Access (100% Payout)</option>
+                                <option value="free">Free Plan (35% Fee)</option>
+                                <option value="starter">Starter Membership ($29.99 · 100%)</option>
+                                <option value="growth">Growth Membership ($72 · 100%)</option>
+                                <option value="vip">VIP Membership ($115 · 100%)</option>
+                                <option value="custom">Custom Plan Premium (100%)</option>
                               </select>
                             </div>
                             <div className="text-white/70">

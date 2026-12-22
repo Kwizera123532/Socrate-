@@ -80,12 +80,32 @@ import {
   SETTING_KEY_SOUND_HUB,
 } from './server/soundCampaigns';
 import type {
+  PackageChatOverrideMode,
+  PackageOrderRecord,
+  PackageOrderStatus,
+  PackagePaymentMethod,
+  PackagePlanRecord,
+  PackagesState,
+  PackageTierId,
   PostQualityRating,
   SoundCampaignRecord,
   SoundCampaignStatus,
   SoundHubState,
   WinnerPostRecord,
 } from './server/dbTypes';
+import {
+  CURRENT_PACKAGES_SCHEMA_VERSION,
+  DEFAULT_PACKAGES_STATE,
+  isValidPackagePaymentMethod,
+  isValidPackageTierId,
+  isValidPaidPackageTierId,
+  normalizePackagePaymentMethods,
+  normalizePackagePlans,
+  normalizePackagesState,
+  resolveUserPackageSummary,
+  SETTING_KEY_PACKAGES,
+  validatePackagePaymentDetails,
+} from './server/packages';
 
 interface FetcherLike {
   fetch(request: Request): Promise<Response>;
@@ -1646,15 +1666,17 @@ export default {
       if (method === 'GET' && pathname === '/api/creators/me/dashboard') {
         const auth = await authenticateRequest(request, env, repo, ['creator'], secHeaders);
         if (auth instanceof Response) return auth;
-        const [db, rawComm, rawSoundHub] = await Promise.all([
+        const [db, rawComm, rawSoundHub, rawPkgs] = await Promise.all([
           repo.readCreatorDashboardTables(),
           repo.getSettingJson<CommunityState>(SETTING_KEY_COMMUNITY, EMPTY_COMMUNITY_STATE),
           repo.getSettingJson<SoundHubState>(SETTING_KEY_SOUND_HUB, EMPTY_SOUND_HUB_STATE),
+          repo.getSettingJson<PackagesState>(SETTING_KEY_PACKAGES, DEFAULT_PACKAGES_STATE),
         ]);
         const account = db.creator_accounts.find((c) => c.id === auth.sub);
         if (!account) return json({ error: 'Creator account not found.' }, 404, secHeaders);
         const community = normalizeCommunityState(rawComm);
         const soundHub = normalizeSoundHubState(rawSoundHub);
+        const packagesState = normalizePackagesState(rawPkgs);
 
         const rawPosts = db.creator_posts
           .filter((p) => p.creatorId === account.id)
@@ -1677,7 +1699,10 @@ export default {
 
         return json(
           {
-            profile: enrichCreatorProfile(account, community),
+            profile: {
+              ...enrichCreatorProfile(account, community),
+              packageSummary: resolveUserPackageSummary(packagesState, community, account.id),
+            },
             posts,
             stats: {
               totalPosts: posts.length,
@@ -2101,13 +2126,15 @@ export default {
       if (method === 'GET' && pathname === '/api/artists/me/dashboard') {
         const auth = await authenticateRequest(request, env, repo, ['artist'], secHeaders);
         if (auth instanceof Response) return auth;
-        const [db, rawComm] = await Promise.all([
+        const [db, rawComm, rawPkgs] = await Promise.all([
           repo.readArtistDashboardTables(),
           repo.getSettingJson<CommunityState>(SETTING_KEY_COMMUNITY, EMPTY_COMMUNITY_STATE),
+          repo.getSettingJson<PackagesState>(SETTING_KEY_PACKAGES, DEFAULT_PACKAGES_STATE),
         ]);
         const artist = db.artist_accounts.find((a) => a.id === auth.sub);
         if (!artist) return json({ error: 'Artist account not found.' }, 404, secHeaders);
         const community = normalizeCommunityState(rawComm);
+        const packagesState = normalizePackagesState(rawPkgs);
 
         const submissions = db.artist_submissions
           .filter((s) => s.artistId === artist.id)
@@ -2116,7 +2143,10 @@ export default {
 
         return json(
           {
-            profile: enrichArtistProfile(artist, community),
+            profile: {
+              ...enrichArtistProfile(artist, community),
+              packageSummary: resolveUserPackageSummary(packagesState, community, artist.id),
+            },
             submissions,
             stats: {
               totalSubmissions: submissions.length,
@@ -2533,6 +2563,183 @@ export default {
         const rawSoundHub = await repo.getSettingJson<SoundHubState>(SETTING_KEY_SOUND_HUB, EMPTY_SOUND_HUB_STATE);
         const winners = buildPublicWinnersList(normalizeSoundHubState(rawSoundHub), false);
         return json({ winners }, 200, { ...secHeaders, 'Cache-Control': 'no-store' });
+      }
+
+      // ==================== 5-TIER PACKAGES & FLEXIBLE CHECKOUT ====================
+
+      if (method === 'GET' && pathname === '/api/packages') {
+        const authHeader = request.headers.get('authorization') || '';
+        const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+        const viewer = bearerToken ? await verifySessionToken(bearerToken, env) : null;
+        const [rawPkgs, rawComm] = await Promise.all([
+          repo.getSettingJson<PackagesState>(SETTING_KEY_PACKAGES, DEFAULT_PACKAGES_STATE),
+          repo.getSettingJson<CommunityState>(SETTING_KEY_COMMUNITY, EMPTY_COMMUNITY_STATE),
+        ]);
+        const packagesState = normalizePackagesState(rawPkgs);
+        const community = normalizeCommunityState(rawComm);
+        return json(
+          {
+            plans: packagesState.plans,
+            paymentInstructions: packagesState.paymentInstructions,
+            paymentMethods: packagesState.paymentMethods || [],
+            myPackage: viewer?.sub
+              ? resolveUserPackageSummary(packagesState, community, viewer.sub)
+              : null,
+          },
+          200,
+          { ...secHeaders, 'Cache-Control': 'no-store' },
+        );
+      }
+
+      if (method === 'POST' && pathname === '/api/account/package/select-free') {
+        const auth = await authenticateRequest(request, env, repo, ['creator', 'artist'], secHeaders);
+        if (auth instanceof Response) return auth;
+        const [db, rawComm, rawPkgs] = await Promise.all([
+          repo.readCommunityTables(),
+          repo.getSettingJson<CommunityState>(SETTING_KEY_COMMUNITY, EMPTY_COMMUNITY_STATE),
+          repo.getSettingJson<PackagesState>(SETTING_KEY_PACKAGES, DEFAULT_PACKAGES_STATE),
+        ]);
+        const account = findCommunityUserAccount(db, auth.sub);
+        if (!account) return json({ error: 'Member account not found or suspended.' }, 404, secHeaders);
+        const packagesState = normalizePackagesState(rawPkgs);
+        const freePlan = packagesState.plans.find((p) => p.id === 'free');
+        if (!freePlan || !freePlan.isActive) {
+          return json(
+            { error: 'The Free tier is currently disabled by Admin. Please choose a Paid package.' },
+            400,
+            secHeaders,
+          );
+        }
+        const community = normalizeCommunityState(rawComm);
+        const prevMeta = community.profilesMeta[auth.sub] || {};
+        community.profilesMeta[auth.sub] = {
+          ...prevMeta,
+          selectedPackageId: 'free',
+          packageActivatedAt: new Date().toISOString(),
+        };
+        await repo.saveSettingJson(SETTING_KEY_COMMUNITY, community);
+        const summary = resolveUserPackageSummary(packagesState, community, auth.sub);
+        return json(
+          {
+            ok: true,
+            packageSummary: summary,
+            message: `Free Plan active (${summary.platformFeePercent}% platform fee applies per payout). Upgrade anytime to keep 100%!`,
+          },
+          200,
+          secHeaders,
+        );
+      }
+
+      if (method === 'POST' && pathname === '/api/account/package/purchase') {
+        const auth = await authenticateRequest(request, env, repo, ['creator', 'artist'], secHeaders);
+        if (auth instanceof Response) return auth;
+        const body = await readJsonBody(request);
+        if (!body) return json({ error: 'Invalid JSON request.' }, 400, secHeaders);
+
+        const packageId = cleanText(body.packageId, 30) as PackageTierId;
+        const payMethod = cleanText(body.method, 30) as PackagePaymentMethod;
+        const transactionRef = cleanText(body.transactionRef, 120);
+        const payerNote = cleanText(body.payerNote, 400);
+        const rawCustomAmount = body.customAmountUsd;
+        const customAmountUsd =
+          rawCustomAmount !== undefined && rawCustomAmount !== null && rawCustomAmount !== ''
+            ? Number(rawCustomAmount)
+            : undefined;
+        const rawDetails = (body.paymentDetails || {}) as Record<string, unknown>;
+
+        if (!isValidPaidPackageTierId(packageId)) {
+          return json({ error: 'Select one of the Paid or Custom packages.' }, 400, secHeaders);
+        }
+        if (!isValidPackagePaymentMethod(payMethod)) {
+          return json(
+            { error: 'Select a valid payment method (Mobile Money, Wire Transfer, PayPal, or Card/Other).' },
+            400,
+            secHeaders,
+          );
+        }
+        const validated = validatePackagePaymentDetails(payMethod, rawDetails);
+        if (validated.error || !validated.details) {
+          return json({ error: validated.error || 'Please provide payment sender details.' }, 400, secHeaders);
+        }
+
+        const [db, rawPkgs] = await Promise.all([
+          repo.readCommunityTables(),
+          repo.getSettingJson<PackagesState>(SETTING_KEY_PACKAGES, DEFAULT_PACKAGES_STATE),
+        ]);
+        const account = findCommunityUserAccount(db, auth.sub);
+        if (!account) return json({ error: 'Member account not found or suspended.' }, 404, secHeaders);
+        const packagesState = normalizePackagesState(rawPkgs);
+        const plan = packagesState.plans.find((p) => p.id === packageId);
+        if (!plan || !plan.isActive || plan.id === 'free') {
+          return json({ error: 'Please choose a valid active Paid or Custom package.' }, 400, secHeaders);
+        }
+
+        const isCustomAmount = Boolean(
+          (plan.isCustomQuote || plan.priceUsd <= 0) &&
+            typeof customAmountUsd === 'number' &&
+            Number.isFinite(customAmountUsd) &&
+            customAmountUsd > 0,
+        );
+        const amountUsd = isCustomAmount
+          ? Number(Math.min(100000, customAmountUsd!).toFixed(2))
+          : plan.priceUsd;
+        if (amountUsd <= 0) {
+          return json(
+            { error: `Please enter your proposed USD amount for ${plan.name}.` },
+            400,
+            secHeaders,
+          );
+        }
+
+        const alreadyPending = packagesState.orders.find(
+          (o) =>
+            o.userId === account.id &&
+            o.packageId === plan.id &&
+            o.status === 'pending_admin',
+        );
+        if (alreadyPending) {
+          return json(
+            {
+              error: `You already have a pending payment (${alreadyPending.referenceId}) for ${plan.name} awaiting Admin confirmation.`,
+            },
+            400,
+            secHeaders,
+          );
+        }
+
+        const order: PackageOrderRecord = {
+          id: crypto.randomUUID(),
+          referenceId: makeRef('PKG'),
+          userId: account.id,
+          userRole: account.role,
+          userName: account.stageName,
+          userEmail: account.email,
+          packageId: plan.id,
+          packageName: plan.name,
+          amountUsd,
+          isCustomAmount,
+          method: payMethod,
+          paymentDetails: validated.details,
+          transactionRef: transactionRef || undefined,
+          payerNote: payerNote || undefined,
+          status: 'pending_admin',
+          createdAt: new Date().toISOString(),
+        };
+        packagesState.orders.push(order);
+        if (packagesState.orders.length > 2000) {
+          packagesState.orders = packagesState.orders.slice(-2000);
+        }
+        await repo.saveSettingJson(SETTING_KEY_PACKAGES, packagesState);
+
+        return json(
+          {
+            ok: true,
+            order,
+            message: `Payment submitted (${order.referenceId}) for ${order.packageName} ($${order.amountUsd.toFixed(2)}). Once Admin verifies, your membership activates immediately!`,
+          },
+          201,
+          secHeaders,
+        );
       }
 
       if (method === 'GET' && pathname === '/api/affiliation/me') {
@@ -2978,15 +3185,17 @@ export default {
       if (method === 'GET' && pathname === '/api/admin/overview') {
         const auth = await authenticateRequest(request, env, repo, ['admin'], secHeaders);
         if (auth instanceof Response) return auth;
-        const [db, rawComm, rawAff, rawSoundHub] = await Promise.all([
+        const [db, rawComm, rawAff, rawSoundHub, rawPkgs] = await Promise.all([
           repo.readFullDatabase(),
           repo.getSettingJson<CommunityState>(SETTING_KEY_COMMUNITY, EMPTY_COMMUNITY_STATE),
           repo.getSettingJson<AffiliationState>(SETTING_KEY_AFFILIATION, EMPTY_AFFILIATION_STATE),
           repo.getSettingJson<SoundHubState>(SETTING_KEY_SOUND_HUB, EMPTY_SOUND_HUB_STATE),
+          repo.getSettingJson<PackagesState>(SETTING_KEY_PACKAGES, DEFAULT_PACKAGES_STATE),
         ]);
         const community = normalizeCommunityState(rawComm);
         const affiliation = normalizeAffiliationState(rawAff);
         const soundHub = normalizeSoundHubState(rawSoundHub);
+        const packagesState = normalizePackagesState(rawPkgs);
 
         const artistSubmissions = db.artist_submissions
           .slice()
@@ -3012,6 +3221,7 @@ export default {
             const balances = computeCreatorBalances(c, rawPosts, db.withdrawal_requests);
             return {
               ...enrichCreatorProfile(c, community),
+              packageSummary: resolveUserPackageSummary(packagesState, community, c.id),
               postCount: posts.length,
               liveViews,
               grossEarningsUsd: balances.grossEarningsUsd,
@@ -3028,10 +3238,16 @@ export default {
             const subs = artistSubmissions.filter((s) => s.artistId === a.id);
             return {
               ...enrichArtistProfile(a, community),
+              packageSummary: resolveUserPackageSummary(packagesState, community, a.id),
               submissionCount: subs.length,
               liveViews: subs.reduce((acc, s) => acc + s.liveViews, 0),
             };
           });
+
+        const packageOrders = packagesState.orders
+          .slice()
+          .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+        const pendingPackageOrders = packageOrders.filter((o) => o.status === 'pending_admin').length;
 
         const withdrawalRequests = db.withdrawal_requests
           .slice()
@@ -3104,6 +3320,13 @@ export default {
                 (w) => w.status === 'pending' || w.status === 'approved',
               ).length,
               pendingChatUnlocks,
+              pendingPackageOrders,
+              paidPackageMembersCount:
+                creators.filter((c) => Boolean(c.packageSummary?.isPaidPackage)).length +
+                artists.filter((a) => Boolean(a.packageSummary?.isPaidPackage)).length,
+              pendingCreatorVerifications: creators.filter(
+                (c) => (c.slideVerificationStatus || 'pending') === 'pending',
+              ).length,
               collaborationRequests: db.collaboration_requests.length,
               partnerInquiries: db.industry_partners.length,
               sponsorInquiries: db.sponsorship_inquiries.length,
@@ -3114,6 +3337,10 @@ export default {
               pendingSoundCampaigns: soundHub.campaigns.filter((c) => c.status === 'pending_review').length,
               publishedWinners: soundHub.winners.filter((w) => w.isPublished).length,
             },
+            packagePlans: packagesState.plans,
+            packageOrders,
+            packagePaymentInstructions: packagesState.paymentInstructions,
+            packagePaymentMethods: packagesState.paymentMethods || [],
             soundCampaigns: buildPublicSoundCampaigns(soundHub, db.creator_posts, { includeAllStatuses: true }),
             winners: buildPublicWinnersList(soundHub, true),
             artistSubmissions,
@@ -4869,6 +5096,157 @@ export default {
         row.updatedAt = new Date().toISOString();
         await repo.saveSettingJson(SETTING_KEY_AFFILIATION, affiliation);
         return json({ ok: true, withdrawal: row }, 200, secHeaders);
+      }
+
+      if (method === 'PATCH' && pathname === '/api/admin/packages') {
+        const auth = await authenticateRequest(request, env, repo, ['admin'], secHeaders);
+        if (auth instanceof Response) return auth;
+        const body = await readJsonBody(request);
+        if (!body) return json({ error: 'Invalid JSON request.' }, 400, secHeaders);
+
+        const packagesState = normalizePackagesState(
+          await repo.getSettingJson<PackagesState>(SETTING_KEY_PACKAGES, DEFAULT_PACKAGES_STATE),
+        );
+        packagesState.schemaVersion = CURRENT_PACKAGES_SCHEMA_VERSION;
+        if (Array.isArray(body.plans) && body.plans.length > 0) {
+          const incomingPlans = body.plans as Partial<PackagePlanRecord>[];
+          const merged = packagesState.plans.map((existing) => {
+            const incoming = incomingPlans.find((p) => p && p.id === existing.id);
+            return incoming ? { ...existing, ...incoming, id: existing.id } : existing;
+          });
+          packagesState.plans = normalizePackagePlans(merged, false);
+        }
+        if (typeof body.paymentInstructions === 'string') {
+          packagesState.paymentInstructions =
+            cleanText(body.paymentInstructions, 1200) || packagesState.paymentInstructions;
+        }
+        if (Array.isArray(body.paymentMethods)) {
+          packagesState.paymentMethods = normalizePackagePaymentMethods(body.paymentMethods);
+        }
+        await repo.saveSettingJson(SETTING_KEY_PACKAGES, packagesState);
+        return json(
+          {
+            ok: true,
+            plans: packagesState.plans,
+            paymentInstructions: packagesState.paymentInstructions,
+            paymentMethods: packagesState.paymentMethods || [],
+          },
+          200,
+          secHeaders,
+        );
+      }
+
+      if (method === 'PATCH' && pathname.startsWith('/api/admin/package-orders/')) {
+        const auth = await authenticateRequest(request, env, repo, ['admin'], secHeaders);
+        if (auth instanceof Response) return auth;
+        const id = decodeURIComponent(pathname.slice('/api/admin/package-orders/'.length));
+        const body = await readJsonBody(request);
+        if (!body) return json({ error: 'Invalid JSON request.' }, 400, secHeaders);
+        const status = cleanText(body.status, 30) as PackageOrderStatus;
+        if (!['pending_admin', 'approved', 'declined'].includes(status)) {
+          return json({ error: 'Invalid package order status.' }, 400, secHeaders);
+        }
+
+        const packagesState = normalizePackagesState(
+          await repo.getSettingJson<PackagesState>(SETTING_KEY_PACKAGES, DEFAULT_PACKAGES_STATE),
+        );
+        const order = packagesState.orders.find((o) => o.id === id);
+        if (!order) return json({ error: 'Package order not found.' }, 404, secHeaders);
+
+        order.status = status;
+        if (typeof body.adminNote === 'string') {
+          order.adminNote = cleanText(body.adminNote, 400) || undefined;
+        }
+        order.updatedAt = new Date().toISOString();
+        await repo.saveSettingJson(SETTING_KEY_PACKAGES, packagesState);
+
+        if (status === 'approved') {
+          const community = normalizeCommunityState(
+            await repo.getSettingJson<CommunityState>(SETTING_KEY_COMMUNITY, EMPTY_COMMUNITY_STATE),
+          );
+          const prevMeta = community.profilesMeta[order.userId] || {};
+          community.profilesMeta[order.userId] = {
+            ...prevMeta,
+            selectedPackageId: order.packageId,
+            packageActivatedAt: new Date().toISOString(),
+            chatOverrideMode:
+              prevMeta.chatOverrideMode === 'locked' ? 'auto' : prevMeta.chatOverrideMode,
+          };
+          await repo.saveSettingJson(SETTING_KEY_COMMUNITY, community);
+        }
+        return json({ ok: true, order }, 200, secHeaders);
+      }
+
+      if (
+        method === 'PATCH' &&
+        pathname.startsWith('/api/admin/users/') &&
+        pathname.endsWith('/package')
+      ) {
+        const auth = await authenticateRequest(request, env, repo, ['admin'], secHeaders);
+        if (auth instanceof Response) return auth;
+        const rest = pathname.slice('/api/admin/users/'.length, -'/package'.length);
+        const slashIdx = rest.indexOf('/');
+        if (slashIdx <= 0) return json({ error: 'Valid user role and ID required.' }, 400, secHeaders);
+        const role = rest.slice(0, slashIdx);
+        const userId = decodeURIComponent(rest.slice(slashIdx + 1));
+        if ((role !== 'creator' && role !== 'artist') || !userId) {
+          return json({ error: 'Valid user role and account ID are required.' }, 400, secHeaders);
+        }
+        const body = await readJsonBody(request);
+        if (!body) return json({ error: 'Invalid JSON request.' }, 400, secHeaders);
+
+        const [db, rawComm, rawPkgs] = await Promise.all([
+          repo.readFullDatabase(),
+          repo.getSettingJson<CommunityState>(SETTING_KEY_COMMUNITY, EMPTY_COMMUNITY_STATE),
+          repo.getSettingJson<PackagesState>(SETTING_KEY_PACKAGES, DEFAULT_PACKAGES_STATE),
+        ]);
+        const exists =
+          role === 'creator'
+            ? db.creator_accounts.some((c) => c.id === userId)
+            : db.artist_accounts.some((a) => a.id === userId);
+        if (!exists) return json({ error: 'User account not found.' }, 404, secHeaders);
+
+        const community = normalizeCommunityState(rawComm);
+        const packagesState = normalizePackagesState(rawPkgs);
+        const prevMeta = community.profilesMeta[userId] || {};
+        const nextMeta = { ...prevMeta };
+
+        if (body.packageId === null || body.packageId === '') {
+          delete nextMeta.selectedPackageId;
+          delete nextMeta.packageActivatedAt;
+        } else if (isValidPackageTierId(body.packageId)) {
+          nextMeta.selectedPackageId = body.packageId;
+          nextMeta.packageActivatedAt = new Date().toISOString();
+        }
+        if (
+          body.chatOverrideMode === 'auto' ||
+          body.chatOverrideMode === 'open' ||
+          body.chatOverrideMode === 'locked'
+        ) {
+          nextMeta.chatOverrideMode = body.chatOverrideMode as PackageChatOverrideMode;
+        }
+        if (body.platformFeeOverridePercent === null || body.platformFeeOverridePercent === '') {
+          delete nextMeta.platformFeeOverridePercent;
+        } else if (
+          typeof body.platformFeeOverridePercent === 'number' ||
+          typeof body.platformFeeOverridePercent === 'string'
+        ) {
+          const parsedFee = Number(body.platformFeeOverridePercent);
+          if (Number.isFinite(parsedFee) && parsedFee >= 0 && parsedFee <= 95) {
+            nextMeta.platformFeeOverridePercent = Number(parsedFee.toFixed(2));
+          }
+        }
+        community.profilesMeta[userId] = nextMeta;
+        await repo.saveSettingJson(SETTING_KEY_COMMUNITY, community);
+
+        return json(
+          {
+            ok: true,
+            packageSummary: resolveUserPackageSummary(packagesState, community, userId),
+          },
+          200,
+          secHeaders,
+        );
       }
 
       if (method === 'PATCH' && pathname.startsWith('/api/admin/chat-unlocks/')) {

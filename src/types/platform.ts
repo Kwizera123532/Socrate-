@@ -13,9 +13,37 @@ export type RoutePath =
 
 export type ReviewStatus = 'pending_review' | 'approved' | 'rejected';
 export type SlideVerificationStatus = 'pending' | 'approved' | 'rejected';
-export type PackageTierId = 'free' | 'starter' | 'growth' | 'vip';
+export type PackageTierId = 'free' | 'starter' | 'growth' | 'vip' | 'custom';
+export type PackageAccentTone = 'slate' | 'cyan' | 'crimson' | 'gold' | 'violet';
+export type PackagePaymentMethod = 'mpesa' | 'wire_transfer' | 'paypal' | 'other';
 export type PackageChatOverrideMode = 'auto' | 'open' | 'locked';
 export type PackageOrderStatus = 'pending_admin' | 'approved' | 'declined';
+
+export interface PackagePaymentMethodConfig {
+  id: PackagePaymentMethod;
+  enabled: boolean;
+  label: string;
+  accountTitle?: string;
+  accountValue?: string;
+  extraInfo?: string;
+  instructions?: string;
+}
+
+export interface PackagePaymentDetails {
+  mpesaFullName?: string;
+  mpesaPhone?: string;
+  mpesaNetwork?: string;
+  bankAccountName?: string;
+  bankName?: string;
+  bankAccountNumber?: string;
+  bankSwiftCode?: string;
+  bankCountry?: string;
+  paypalEmail?: string;
+  paypalAccountName?: string;
+  otherChannel?: string;
+  otherSenderName?: string;
+  otherSenderContact?: string;
+}
 
 export interface PackagePlanItem {
   id: PackageTierId;
@@ -23,11 +51,15 @@ export interface PackagePlanItem {
   tagline: string;
   badge?: string;
   priceUsd: number;
+  priceLabel?: string;
+  billingLabel?: string;
+  ctaText?: string;
   platformFeePercent: number;
   chatEnabled: boolean;
-  accentTone: 'slate' | 'cyan' | 'crimson' | 'gold';
+  accentTone: PackageAccentTone;
   features: string[];
   isPopular?: boolean;
+  isCustomQuote?: boolean;
   isActive: boolean;
   sortOrder: number;
 }
@@ -42,8 +74,9 @@ export interface PackageOrderItem {
   packageId: PackageTierId;
   packageName: string;
   amountUsd: number;
-  method: WithdrawalMethod;
-  paymentDetails: WithdrawalPaymentDetails;
+  isCustomAmount?: boolean;
+  method: PackagePaymentMethod;
+  paymentDetails: PackagePaymentDetails;
   transactionRef?: string;
   payerNote?: string;
   status: PackageOrderStatus;

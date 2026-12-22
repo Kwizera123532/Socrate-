@@ -403,7 +403,21 @@ export type ChatAccessMode = 'free' | 'paid';
 
 export type ChatUnlockStatus = 'pending_admin' | 'approved' | 'declined';
 
-export type PackageTierId = 'free' | 'starter' | 'growth' | 'vip';
+export type PackageTierId = 'free' | 'starter' | 'growth' | 'vip' | 'custom';
+
+export type PackageAccentTone = 'slate' | 'cyan' | 'crimson' | 'gold' | 'violet';
+
+export type PackagePaymentMethod = 'mpesa' | 'wire_transfer' | 'paypal' | 'other';
+
+export interface PackagePaymentMethodConfig {
+  id: PackagePaymentMethod;
+  enabled: boolean;
+  label: string;
+  accountTitle?: string;
+  accountValue?: string;
+  extraInfo?: string;
+  instructions?: string;
+}
 
 export type PackageChatOverrideMode = 'auto' | 'open' | 'locked';
 
@@ -415,13 +429,33 @@ export interface PackagePlanRecord {
   tagline: string;
   badge?: string;
   priceUsd: number;
+  priceLabel?: string;
+  billingLabel?: string;
+  ctaText?: string;
   platformFeePercent: number;
   chatEnabled: boolean;
-  accentTone: 'slate' | 'cyan' | 'crimson' | 'gold';
+  accentTone: PackageAccentTone;
   features: string[];
   isPopular?: boolean;
+  isCustomQuote?: boolean;
   isActive: boolean;
   sortOrder: number;
+}
+
+export interface PackagePaymentDetails {
+  mpesaFullName?: string;
+  mpesaPhone?: string;
+  mpesaNetwork?: string;
+  bankAccountName?: string;
+  bankName?: string;
+  bankAccountNumber?: string;
+  bankSwiftCode?: string;
+  bankCountry?: string;
+  paypalEmail?: string;
+  paypalAccountName?: string;
+  otherChannel?: string;
+  otherSenderName?: string;
+  otherSenderContact?: string;
 }
 
 export interface PackageOrderRecord {
@@ -434,8 +468,9 @@ export interface PackageOrderRecord {
   packageId: PackageTierId;
   packageName: string;
   amountUsd: number;
-  method: WithdrawalMethod;
-  paymentDetails: WithdrawalPaymentDetails;
+  isCustomAmount?: boolean;
+  method: PackagePaymentMethod;
+  paymentDetails: PackagePaymentDetails;
   transactionRef?: string;
   payerNote?: string;
   status: PackageOrderStatus;
@@ -445,9 +480,11 @@ export interface PackageOrderRecord {
 }
 
 export interface PackagesState {
+  schemaVersion?: number;
   plans: PackagePlanRecord[];
   orders: PackageOrderRecord[];
   paymentInstructions: string;
+  paymentMethods?: PackagePaymentMethodConfig[];
 }
 
 export interface UserPackageSummary {

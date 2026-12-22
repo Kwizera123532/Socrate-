@@ -112,7 +112,13 @@ import {
   WithdrawalPaymentDetails,
   WithdrawalStatus,
 } from './server/db.js';
-import type { PostQualityRating, SoundCampaignStatus } from './server/dbTypes.js';
+import type { PackagePaymentMethod, PostQualityRating, SoundCampaignStatus } from './server/dbTypes.js';
+import {
+  isValidPackagePaymentMethod,
+  isValidPackageTierId,
+  isValidPaidPackageTierId,
+  validatePackagePaymentDetails,
+} from './server/packages.js';
 import {
   AuthenticatedRequest,
   createSessionToken,
@@ -1011,7 +1017,7 @@ async function createServer() {
       res.json({
         ok: true,
         packageSummary: summary,
-        message: `Free package active (${summary.platformFeePercent}% platform fee applies per payout; chat remains locked until upgrade).`,
+        message: `Free Plan active (${summary.platformFeePercent}% platform fee applies per payout). Upgrade anytime to keep 100%!`,
       });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to activate Free package.' });
@@ -1021,20 +1027,25 @@ async function createServer() {
   app.post('/api/account/package/purchase', requireAuth(['creator', 'artist']), async (req: AuthenticatedRequest, res: Response) => {
     try {
       const packageId = cleanText(req.body?.packageId, 30) as PackageTierId;
-      const method = cleanText(req.body?.method, 30) as WithdrawalMethod;
+      const method = cleanText(req.body?.method, 30) as PackagePaymentMethod;
       const transactionRef = cleanText(req.body?.transactionRef, 120);
       const payerNote = cleanText(req.body?.payerNote, 400);
+      const rawCustomAmount = req.body?.customAmountUsd;
+      const customAmountUsd =
+        rawCustomAmount !== undefined && rawCustomAmount !== null && rawCustomAmount !== ''
+          ? Number(rawCustomAmount)
+          : undefined;
       const rawDetails = (req.body?.paymentDetails || {}) as Record<string, unknown>;
 
-      if (!['starter', 'growth', 'vip'].includes(packageId)) {
-        res.status(400).json({ error: 'Select one of the Paid packages (Starter, Growth, or VIP).' });
+      if (!isValidPaidPackageTierId(packageId)) {
+        res.status(400).json({ error: 'Select one of the Paid or Custom packages.' });
         return;
       }
-      if (!['mpesa', 'wire_transfer', 'paypal'].includes(method)) {
-        res.status(400).json({ error: 'Select M-Pesa, Wire Transfer, or PayPal.' });
+      if (!isValidPackagePaymentMethod(method)) {
+        res.status(400).json({ error: 'Select a valid payment method (Mobile Money, Wire Transfer, PayPal, or Card/Other).' });
         return;
       }
-      const validated = validateWithdrawalPaymentDetails(method, rawDetails);
+      const validated = validatePackagePaymentDetails(method, rawDetails);
       if (validated.error || !validated.details) {
         res.status(400).json({ error: validated.error || 'Please provide payment sender details.' });
         return;
@@ -1045,6 +1056,10 @@ async function createServer() {
         packageId,
         method,
         paymentDetails: validated.details,
+        customAmountUsd:
+          typeof customAmountUsd === 'number' && Number.isFinite(customAmountUsd)
+            ? customAmountUsd
+            : undefined,
         transactionRef,
         payerNote,
       });
@@ -1052,7 +1067,7 @@ async function createServer() {
       res.status(201).json({
         ok: true,
         order,
-        message: `Package order (${order.referenceId}) sent to VYBZ Admin for verification. 100% payouts & Open Chat activate right after approval!`,
+        message: `Payment submitted (${order.referenceId}) for ${order.packageName} ($${order.amountUsd.toFixed(2)}). Once Admin verifies, your membership activates immediately!`,
       });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to submit package order.' });
@@ -2832,7 +2847,14 @@ async function createServer() {
         typeof req.body?.paymentInstructions === 'string'
           ? cleanText(req.body.paymentInstructions, 1200)
           : undefined;
-      const updated = await adminUpdatePackageConfig({ plans, paymentInstructions });
+      const paymentMethods = Array.isArray(req.body?.paymentMethods)
+        ? req.body.paymentMethods
+        : undefined;
+      const updated = await adminUpdatePackageConfig({
+        plans,
+        paymentInstructions,
+        paymentMethods,
+      });
       await logSecurityEvent({
         eventType: 'admin_packages_updated',
         actorRole: 'admin',
@@ -2844,6 +2866,7 @@ async function createServer() {
         ok: true,
         plans: updated.plans,
         paymentInstructions: updated.paymentInstructions,
+        paymentMethods: updated.paymentMethods || [],
       });
     } catch (err) {
       next(err);
@@ -2892,7 +2915,7 @@ async function createServer() {
       const packageId =
         rawPkg === null || rawPkg === ''
           ? null
-          : ['free', 'starter', 'growth', 'vip'].includes(String(rawPkg))
+          : isValidPackageTierId(rawPkg)
             ? (String(rawPkg) as PackageTierId)
             : undefined;
       const chatOverrideMode = ['auto', 'open', 'locked'].includes(String(req.body?.chatOverrideMode))

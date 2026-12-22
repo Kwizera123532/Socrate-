@@ -57,6 +57,9 @@ import {
   PackageChatOverrideMode,
   PackageOrderRecord,
   PackageOrderStatus,
+  PackagePaymentDetails,
+  PackagePaymentMethod,
+  PackagePaymentMethodConfig,
   PackagePlanRecord,
   PackagesState,
   PackageTierId,
@@ -68,8 +71,10 @@ import {
   WinnerPostRecord,
 } from './dbTypes.js';
 import {
+  CURRENT_PACKAGES_SCHEMA_VERSION,
   DEFAULT_PACKAGES_STATE,
   isValidPackageTierId,
+  normalizePackagePaymentMethods,
   normalizePackagePlans,
   normalizePackagesState,
   resolveUserPackageSummary,
@@ -1773,6 +1778,7 @@ export async function getAdminOverviewData() {
     packagePlans: packagesState.plans,
     packageOrders,
     packagePaymentInstructions: packagesState.paymentInstructions,
+    packagePaymentMethods: packagesState.paymentMethods || [],
     soundCampaigns: buildPublicSoundCampaigns(soundHub, db.creator_posts, {
       includeAllStatuses: true,
     }),
@@ -4028,6 +4034,7 @@ export async function getPublicPackagesData(viewerId?: string) {
   return {
     plans: packagesState.plans,
     paymentInstructions: packagesState.paymentInstructions,
+    paymentMethods: packagesState.paymentMethods || [],
     myPackage: viewerId ? resolveUserPackageSummary(packagesState, community, viewerId) : null,
   };
 }
@@ -4062,8 +4069,9 @@ export async function selectFreePackageForUser(userId: string) {
 export async function submitPackageUpgradeOrder(input: {
   userId: string;
   packageId: PackageTierId;
-  method: WithdrawalMethod;
-  paymentDetails: WithdrawalPaymentDetails;
+  method: PackagePaymentMethod;
+  paymentDetails: PackagePaymentDetails;
+  customAmountUsd?: number;
   transactionRef?: string;
   payerNote?: string;
 }): Promise<PackageOrderRecord> {
@@ -4078,8 +4086,21 @@ export async function submitPackageUpgradeOrder(input: {
   }
 
   const plan = packagesState.plans.find((p) => p.id === input.packageId);
-  if (!plan || !plan.isActive || plan.id === 'free' || plan.priceUsd <= 0) {
-    throw new Error('Please choose a valid active Paid package.');
+  if (!plan || !plan.isActive || plan.id === 'free') {
+    throw new Error('Please choose a valid active Paid or Custom package.');
+  }
+
+  const isCustomAmount = Boolean(
+    (plan.isCustomQuote || plan.priceUsd <= 0) &&
+      typeof input.customAmountUsd === 'number' &&
+      Number.isFinite(input.customAmountUsd) &&
+      input.customAmountUsd > 0,
+  );
+  const amountUsd = isCustomAmount
+    ? Number(Math.min(100000, input.customAmountUsd!).toFixed(2))
+    : plan.priceUsd;
+  if (amountUsd <= 0) {
+    throw new Error(`Please enter your proposed USD amount for ${plan.name}.`);
   }
 
   const alreadyPending = packagesState.orders.find(
@@ -4103,7 +4124,8 @@ export async function submitPackageUpgradeOrder(input: {
     userEmail: account.email,
     packageId: plan.id,
     packageName: plan.name,
-    amountUsd: plan.priceUsd,
+    amountUsd,
+    isCustomAmount,
     method: input.method,
     paymentDetails: input.paymentDetails,
     transactionRef: input.transactionRef || undefined,
@@ -4123,17 +4145,22 @@ export async function submitPackageUpgradeOrder(input: {
 export async function adminUpdatePackageConfig(input: {
   plans?: Partial<PackagePlanRecord>[];
   paymentInstructions?: string;
+  paymentMethods?: Partial<PackagePaymentMethodConfig>[];
 }) {
   const packagesState = await getPackagesState();
+  packagesState.schemaVersion = CURRENT_PACKAGES_SCHEMA_VERSION;
   if (Array.isArray(input.plans) && input.plans.length > 0) {
     const merged = packagesState.plans.map((existing) => {
       const incoming = input.plans!.find((p) => p && p.id === existing.id);
       return incoming ? { ...existing, ...incoming, id: existing.id } : existing;
     });
-    packagesState.plans = normalizePackagePlans(merged);
+    packagesState.plans = normalizePackagePlans(merged, false);
   }
   if (typeof input.paymentInstructions === 'string') {
     packagesState.paymentInstructions = input.paymentInstructions.trim() || packagesState.paymentInstructions;
+  }
+  if (Array.isArray(input.paymentMethods)) {
+    packagesState.paymentMethods = normalizePackagePaymentMethods(input.paymentMethods);
   }
   await savePackagesState(packagesState);
   return packagesState;

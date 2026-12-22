@@ -114,6 +114,13 @@
     0 22px 42px -14px rgba(245, 158, 11, 0.25);
 }
 
+.vybz-3d-plinth-violet {
+  box-shadow:
+    0 1px 0 rgba(192, 132, 252, 0.48) inset,
+    0 8px 0 -2px #361358,
+    0 24px 46px -14px rgba(168, 85, 247, 0.34);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .vybz-3d-card,
   .vybz-3d-card:hover,
