@@ -13,7 +13,9 @@ import { ContactPage } from './pages/ContactPage';
 import { AdminPage } from './pages/AdminPage';
 import { PostDetailPage } from './pages/PostDetailPage';
 import { NotFoundPage } from './pages/NotFoundPage';
+import { SocialAppPage } from './pages/SocialAppPage';
 import { useDocumentMeta } from './hooks/useDocumentMeta';
+import { initializeNativeShell, isNativeAndroidApp } from './lib/nativeBridge';
 import {
   AdminSectionPost,
   CategoryItem,
@@ -36,6 +38,7 @@ const VALID_ROUTES = new Set<RoutePath>([
   '/about',
   '/contact',
   '/admin',
+  '/app',
 ]);
 
 const ROUTE_TO_SECTION: Partial<Record<RoutePath, SectionTarget>> = {
@@ -58,9 +61,13 @@ function resolveRoute(pathname: string): RoutePath | '404' {
 }
 
 export default function App() {
-  const [route, setRoute] = useState<RoutePath | '404'>(() =>
-    resolveRoute(window.location.pathname),
-  );
+  const [route, setRoute] = useState<RoutePath | '404'>(() => {
+    const initial = resolveRoute(window.location.pathname);
+    if (initial === '/' && isNativeAndroidApp()) {
+      return '/app';
+    }
+    return initial;
+  });
   const [sampleCreators, setSampleCreators] = useState<PublicCreatorProfile[]>(
     SAMPLE_FEATURED_CREATORS,
   );
@@ -73,6 +80,11 @@ export default function App() {
   const [creatorToken, setCreatorToken] = useState<string | null>(null);
   const [artistToken, setArtistToken] = useState<string | null>(null);
   const [adminToken, setAdminToken] = useState<string | null>(null);
+  const [socialToken, setSocialToken] = useState<string | null>(null);
+
+  useEffect(() => {
+    initializeNativeShell();
+  }, []);
 
   useDocumentMeta(route);
 
@@ -230,6 +242,16 @@ export default function App() {
   const activePageSectionPosts = mappedSection
     ? sectionPosts.filter((p) => p.section === mappedSection)
     : [];
+
+  if (route === '/app') {
+    return (
+      <SocialAppPage
+        token={socialToken}
+        onAuthToken={setSocialToken}
+        onNavigateWebsite={navigate}
+      />
+    );
+  }
 
   return (
     <Layout currentPath={route} onNavigate={navigate} siteConfig={siteConfig}>

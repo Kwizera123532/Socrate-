@@ -62,7 +62,9 @@ import {
   getPublicSiteContent,
   getPublicSoundCampaignsData,
   getPublicWinners,
+  getSocialState,
   getUserAffiliationDashboard,
+  saveSocialState,
   getUserMessageThreads,
   getUserThreadWithPeer,
   listMediaAssets,
@@ -3290,6 +3292,59 @@ async function createServer() {
       });
     } catch {
       res.status(500).json({ error: 'Unable to subscribe right now.' });
+    }
+  });
+
+  // ==================== VYBZ SOCIAL PLATFORM API ====================
+  app.all(['/api/social/*', '/api/admin/social/*'], async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const { handleSocialApiRequest } = await import('./server/socialApi.js');
+      const { hashPassword: hashSocialPw, verifyPassword: verifySocialPw, createSessionToken, verifySessionToken } =
+        await import('./server/auth.js');
+      const nodeCrypto = await import('node:crypto');
+      const urlObj = new URL(req.originalUrl, 'http://localhost');
+      const result = await handleSocialApiRequest({
+        method: req.method,
+        pathname: req.path,
+        query: urlObj.searchParams,
+        body: req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {},
+        authHeader: req.headers.authorization,
+        deps: {
+          loadState: getSocialState,
+          saveState: saveSocialState,
+          loadSoundCampaigns: async () => {
+            const list = await getPublicSoundCampaignsData({ includeAllStatuses: false });
+            return list.map((c) => ({
+              id: c.id,
+              referenceId: c.referenceId,
+              artistStageName: c.artistStageName,
+              artistHandle: c.artistHandle,
+              title: c.title,
+              soundTitle: c.soundTitle,
+              soundUrl: c.soundUrl,
+              coverImageUrl: c.coverImageUrl,
+              accentColor: c.accentColor,
+              prizePoolUsd: c.prizePoolUsd,
+              endsAt: c.endsAt,
+              requirements: c.requirements,
+              status: c.status,
+            }));
+          },
+          hashPassword: hashSocialPw,
+          verifyPassword: verifySocialPw,
+          signToken: (p) => createSessionToken(p),
+          verifyToken: (t) => verifySessionToken(t),
+          sha256Hex: async (input: string) =>
+            nodeCrypto.createHash('sha256').update(input, 'utf8').digest('hex'),
+        },
+      });
+      if (!result) {
+        res.status(404).json({ error: 'API route not found.' });
+        return;
+      }
+      res.status(result.status).json(result.body);
+    } catch (err) {
+      next(err);
     }
   });
 

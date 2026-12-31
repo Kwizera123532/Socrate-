@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">VYBZ NETWORK</string>
+    <string name="title_activity_main">VYBZ NETWORK</string>
+    <string name="package_name">com.vybznetwork.app</string>
+    <string name="custom_url_scheme">com.vybznetwork.app</string>
+</resources>

@@ -4526,3 +4526,13 @@ export async function promoteCreatorPostToWinner(
   });
 }
 
+export async function getSocialState() {
+  const { EMPTY_SOCIAL_STATE, normalizeSocialState, SETTING_KEY_SOCIAL } = await import('./social.js');
+  const raw = await getSettingJson(SETTING_KEY_SOCIAL, EMPTY_SOCIAL_STATE);
+  return normalizeSocialState(raw);
+}
+
+export async function saveSocialState(state: unknown): Promise<void> {
+  const { SETTING_KEY_SOCIAL } = await import('./social.js');
+  await saveSettingJson(SETTING_KEY_SOCIAL, state);
+}

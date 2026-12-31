@@ -1,0 +1,63 @@
+apply plugin: 'com.android.application'
+
+def keystorePropsFile = rootProject.file('keystore.properties')
+def keystoreProps = new Properties()
+if (keystorePropsFile.exists()) {
+    keystoreProps.load(new FileInputStream(keystorePropsFile))
+}
+
+android {
+    namespace 'com.vybznetwork.app'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'com.vybznetwork.app'
+        minSdk 24
+        targetSdk 35
+        versionCode 1
+        versionName '1.0.0'
+        testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
+    }
+
+    signingConfigs {
+        release {
+            def storePath = keystoreProps['storeFile'] ?: System.getenv('VYBZ_KEYSTORE_PATH')
+            def storePass = keystoreProps['storePassword'] ?: System.getenv('VYBZ_KEYSTORE_PASSWORD')
+            def aliasName = keystoreProps['keyAlias'] ?: System.getenv('VYBZ_KEY_ALIAS')
+            def keyPass = keystoreProps['keyPassword'] ?: System.getenv('VYBZ_KEY_PASSWORD')
+            if (storePath && storePass && aliasName && keyPass) {
+                storeFile file(storePath)
+                storePassword storePass
+                keyAlias aliasName
+                keyPassword keyPass
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            if (signingConfigs.release.storeFile != null) {
+                signingConfig signingConfigs.release
+            }
+        }
+        debug {
+            applicationIdSuffix '.debug'
+            debuggable true
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation 'androidx.appcompat:appcompat:1.7.0'
+    implementation 'androidx.coordinatorlayout:coordinatorlayout:1.2.0'
+    implementation 'androidx.core:core-splashscreen:1.0.1'
+    implementation fileTree(include: ['*.jar'], dir: 'libs')
+}

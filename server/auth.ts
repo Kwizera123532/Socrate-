@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Request, Response, NextFunction } from 'express';
 
-export type SessionRole = 'creator' | 'artist' | 'admin';
+export type SessionRole = 'creator' | 'artist' | 'admin' | 'social';
 
 export interface SessionPayload {
   sub: string;
@@ -161,7 +161,10 @@ export function verifySessionToken(token: string): SessionPayload | null {
       !parsed ||
       typeof parsed.sub !== 'string' ||
       !parsed.sub ||
-      (parsed.role !== 'admin' && parsed.role !== 'creator' && parsed.role !== 'artist') ||
+      (parsed.role !== 'admin' &&
+        parsed.role !== 'creator' &&
+        parsed.role !== 'artist' &&
+        parsed.role !== 'social') ||
       typeof parsed.exp !== 'number' ||
       !Number.isFinite(parsed.exp) ||
       parsed.exp <= Date.now()

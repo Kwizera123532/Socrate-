@@ -172,6 +172,11 @@ export const ROUTE_META: Record<RoutePath | '404', PageMeta> = {
     description:
       'VYBZ NETWORK Admin dashboard to review Artist and Creator links, approve live counting, inspect accounts, and process 26th-of-month payouts.',
   },
+  '/app': {
+    title: 'VYBZ Social – Connect, Share Music & Grow | VYBZ NETWORK',
+    description:
+      'Official VYBZ NETWORK social networking app for African artists, creators, groups, stories, messaging, and live music opportunities.',
+  },
   '404': {
     title: 'Page Not Found – VYBZ NETWORK',
     description: 'The requested VYBZ NETWORK page could not be found.',

@@ -8,3 +8,9 @@
 *.log
 .env*
 !.env.example
+# Android release signing secrets — NEVER commit
+*.jks
+*.keystore
+keystore.properties
+android/app/release/
+

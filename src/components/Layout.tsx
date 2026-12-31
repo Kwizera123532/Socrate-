@@ -72,6 +72,7 @@ const NAV_GROUPS: Record<'creators' | 'partners' | 'company', NavGroup> = {
 
 const ALL_PAGES: { label: string; path: RoutePath; group: string }[] = [
   { label: 'Home', path: '/', group: 'Platform' },
+  { label: 'VYBZ Social App', path: '/app', group: 'Platform' },
   { label: 'For Artists', path: '/artists', group: 'Music & Creators' },
   { label: 'Creator Account & Dashboard', path: '/creator-network', group: 'Music & Creators' },
   { label: 'Featured Creators', path: '/featured-creators', group: 'Music & Creators' },
@@ -263,8 +264,16 @@ export function Layout({
             </button>
           </nav>
 
-          {/* Zone 3: Single Primary Action + Mobile Menu Button */}
-          <div className="flex items-center gap-3 shrink-0">
+          {/* Zone 3: Primary Actions + Mobile Menu Button */}
+          <div className="flex items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => navigate('/app')}
+              className="hidden sm:inline-flex items-center justify-center rounded-lg border border-[#25F4EE]/45 bg-[#25F4EE]/10 px-3.5 py-2 text-xs font-bold text-[#25F4EE] hover:bg-[#25F4EE]/20 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#25F4EE]"
+            >
+              Social App
+            </button>
+
             <button
               type="button"
               onClick={() => navigate('/creator-network')}

@@ -9,6 +9,7 @@ export type RoutePath =
   | '/about'
   | '/contact'
   | '/admin'
+  | '/app'
   | `/posts/${string}`;
 
 export type ReviewStatus = 'pending_review' | 'approved' | 'rejected';

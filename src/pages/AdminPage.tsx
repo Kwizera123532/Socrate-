@@ -35,6 +35,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
+import { AdminSocialModerationPanel } from '../components/admin/AdminSocialModerationPanel';
 import {
   AdminSectionPost,
   AffiliationWithdrawalItem,
@@ -9643,6 +9644,11 @@ export function AdminPage({ token, onAuthToken, onSiteContentUpdated }: AdminPag
             </div>
           );
         })()}
+        {token && (
+          <div className="mt-8">
+            <AdminSocialModerationPanel token={token} />
+          </div>
+        )}
       </div>
     </div>
   );

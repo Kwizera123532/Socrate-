@@ -106,6 +106,8 @@ import {
   SETTING_KEY_PACKAGES,
   validatePackagePaymentDetails,
 } from './server/packages';
+import { EMPTY_SOCIAL_STATE, SETTING_KEY_SOCIAL, SocialState } from './server/social';
+import { handleSocialApiRequest } from './server/socialApi';
 
 interface FetcherLike {
   fetch(request: Request): Promise<Response>;
@@ -127,7 +129,7 @@ export interface Env {
   EMAIL_FROM?: string;
 }
 
-type SessionRole = 'creator' | 'artist' | 'admin';
+type SessionRole = 'creator' | 'artist' | 'admin' | 'social';
 
 interface SessionPayload {
   sub: string;
@@ -319,7 +321,10 @@ async function verifySessionToken(token: string, env: Env): Promise<SessionPaylo
       !parsed ||
       typeof parsed.sub !== 'string' ||
       !parsed.sub ||
-      (parsed.role !== 'admin' && parsed.role !== 'creator' && parsed.role !== 'artist') ||
+      (parsed.role !== 'admin' &&
+        parsed.role !== 'creator' &&
+        parsed.role !== 'artist' &&
+        parsed.role !== 'social') ||
       typeof parsed.exp !== 'number' ||
       !Number.isFinite(parsed.exp) ||
       parsed.exp <= Date.now()
@@ -5683,6 +5688,64 @@ export default {
           201,
           secHeaders,
         );
+      }
+
+      // ==================== VYBZ SOCIAL PLATFORM API ====================
+      if (pathname.startsWith('/api/social/') || pathname.startsWith('/api/admin/social/')) {
+        const body =
+          method === 'GET' || method === 'HEAD' || method === 'OPTIONS'
+            ? {}
+            : ((await readJsonBody(request)) || {});
+        const result = await handleSocialApiRequest({
+          method,
+          pathname,
+          query: url.searchParams,
+          body,
+          authHeader: request.headers.get('Authorization'),
+          deps: {
+            loadState: async () =>
+              repo.getSettingJson<SocialState>(SETTING_KEY_SOCIAL, EMPTY_SOCIAL_STATE),
+            saveState: async (nextState) => {
+              await repo.saveSettingJson(SETTING_KEY_SOCIAL, nextState);
+            },
+            loadSoundCampaigns: async () => {
+              const rawHub = await repo.getSettingJson<SoundHubState>(
+                SETTING_KEY_SOUND_HUB,
+                EMPTY_SOUND_HUB_STATE,
+              );
+              const hub = normalizeSoundHubState(rawHub);
+              return buildPublicSoundCampaigns(hub, [], { includeAllStatuses: false }).map((c) => ({
+                id: c.id,
+                referenceId: c.referenceId,
+                artistStageName: c.artistStageName,
+                artistHandle: c.artistHandle,
+                title: c.title,
+                soundTitle: c.soundTitle,
+                soundUrl: c.soundUrl,
+                coverImageUrl: c.coverImageUrl,
+                accentColor: c.accentColor,
+                prizePoolUsd: c.prizePoolUsd,
+                endsAt: c.endsAt,
+                requirements: c.requirements,
+                status: c.status,
+              }));
+            },
+            hashPassword: hashPasswordScrypt,
+            verifyPassword,
+            signToken: (p) => signSessionToken(p, env),
+            verifyToken: (t) => verifySessionToken(t, env),
+            sha256Hex: async (input: string) => {
+              const digest = await crypto.subtle.digest(
+                'SHA-256',
+                new TextEncoder().encode(input),
+              );
+              return toHex(new Uint8Array(digest));
+            },
+          },
+        });
+        if (result) {
+          return json(result.body, result.status, secHeaders);
+        }
       }
 
       return json({ error: 'API route not found.' }, 404, secHeaders);
